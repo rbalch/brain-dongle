@@ -20,6 +20,7 @@ class Config:
     inbox: Path = Path('/var/lib/braindongle/inbox')
     archive: Path = Path('/var/lib/braindongle/archive')
     slack_webhook_file: Path | None = None
+    slack_webhook_credential: str | None = None
     hosts: dict[str, HostConfig] = field(default_factory=dict)
 
 
@@ -53,17 +54,25 @@ def load(path: Path | None = None) -> Config:
     if path.exists():
         with path.open('rb') as f:
             data = tomllib.load(f)
-    _reject_unknown(data, {'database_url', 'inbox', 'archive', 'slack_webhook_file', 'hosts'}, 'top level')
+    _reject_unknown(
+        data,
+        {'database_url', 'inbox', 'archive', 'slack_webhook_file', 'slack_webhook_credential', 'hosts'},
+        'top level',
+    )
     defaults = Config()
     hosts = data.get('hosts', {})
     if not isinstance(hosts, dict):
         raise TypeError('hosts must be a table')
     webhook = _string(data, 'slack_webhook_file', '')
+    credential = _string(data, 'slack_webhook_credential', '')
+    if webhook and credential:
+        raise ValueError('set only one of slack_webhook_file and slack_webhook_credential, not both')
     database_url = _string(data, 'database_url', defaults.database_url)
     return Config(
         database_url=os.environ.get('BDONGLE_DATABASE_URL') or database_url,
         inbox=Path(_string(data, 'inbox', str(defaults.inbox))),
         archive=Path(_string(data, 'archive', str(defaults.archive))),
         slack_webhook_file=Path(webhook) if webhook else None,
+        slack_webhook_credential=credential or None,
         hosts={name: _host(name, table) for name, table in hosts.items()},
     )

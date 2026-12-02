@@ -68,3 +68,21 @@ def test_unknown_host_key_raises(tmp_path: Path) -> None:
 def test_wrong_value_type_raises_naming_key(tmp_path: Path, text: str, key: str) -> None:
     with pytest.raises(ValueError, match=key):
         load(write(tmp_path, text))
+
+
+def test_webhook_credential_loads(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, 'slack_webhook_credential = "slack-webhook"\n'))
+    assert cfg.slack_webhook_credential == 'slack-webhook'
+    assert cfg.slack_webhook_file is None
+
+
+def test_webhook_credential_defaults_to_none(tmp_path: Path) -> None:
+    assert load(write(tmp_path, '')).slack_webhook_credential is None
+
+
+def test_webhook_file_and_credential_together_raise(tmp_path: Path) -> None:
+    text = 'slack_webhook_file = "/x/hook"\nslack_webhook_credential = "slack-webhook"\n'
+    with pytest.raises(
+        ValueError, match=r'slack_webhook_file.*slack_webhook_credential|slack_webhook_credential.*slack_webhook_file'
+    ):
+        load(write(tmp_path, text))
