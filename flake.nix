@@ -12,12 +12,31 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
-  outputs = { self, nixpkgs }:
+  inputs.home-manager = {
+    url = "github:nix-community/home-manager";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { self, nixpkgs, home-manager }:
     let
-      systems = [ "aarch64-darwin" "x86_64-darwin" "aarch64-linux" "x86_64-linux" ];
+      systems = [ "aarch64-darwin" "aarch64-linux" "x86_64-linux" ];
+      linuxSystems = [ "aarch64-linux" "x86_64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f (import nixpkgs { inherit system; }));
     in
     {
+      packages = forAllSystems (pkgs: rec {
+        bdongle = pkgs.callPackage ./nix/package.nix { };
+        default = bdongle;
+      });
+
+      nixosModules.ingest = import ./nix/nixos-ingest.nix self;
+      nixosModules.default = self.nixosModules.ingest;
+      homeManagerModules.shipper = import ./nix/hm-shipper.nix self;
+      homeManagerModules.default = self.homeManagerModules.shipper;
+
+      checks = nixpkgs.lib.genAttrs linuxSystems (system:
+        import ./nix/checks.nix { inherit self nixpkgs home-manager system; });
+
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [

@@ -1,0 +1,69 @@
+"""Config: TOML at $BDONGLE_CONFIG (default /etc/bdongle/config.toml). A missing file means defaults."""
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+DEFAULT_PATH = Path('/etc/bdongle/config.toml')
+
+
+@dataclass(frozen=True)
+class HostConfig:
+    max_silent_nights: int = 1
+
+
+@dataclass(frozen=True)
+class Config:
+    database_url: str = 'postgresql:///braindongle'
+    inbox: Path = Path('/var/lib/braindongle/inbox')
+    archive: Path = Path('/var/lib/braindongle/archive')
+    slack_webhook_file: Path | None = None
+    hosts: dict[str, HostConfig] = field(default_factory=dict)
+
+
+def _reject_unknown(table: dict[str, Any], allowed: set[str], where: str) -> None:
+    unknown = sorted(set(table) - allowed)
+    if unknown:
+        raise ValueError(f'unknown config key(s) in {where}: {", ".join(unknown)}')
+
+
+def _string(table: dict[str, Any], key: str, default: str) -> str:
+    value = table.get(key, default)
+    if type(value) is not str:
+        raise ValueError(f'config key {key} must be a string, got {value!r}')
+    return value
+
+
+def _host(name: str, table: Any) -> HostConfig:
+    if not isinstance(table, dict):
+        raise TypeError(f'[hosts.{name}] must be a table')
+    _reject_unknown(table, {'max_silent_nights'}, f'[hosts.{name}]')
+    nights = table.get('max_silent_nights', 1)
+    if type(nights) is not int:  # an exact check: bool is an int subclass and must not pass
+        raise ValueError(f'max_silent_nights in [hosts.{name}] must be an integer, got {nights!r}')
+    return HostConfig(max_silent_nights=nights)
+
+
+def load(path: Path | None = None) -> Config:
+    if path is None:
+        path = Path(os.environ.get('BDONGLE_CONFIG', str(DEFAULT_PATH)))
+    data: dict[str, Any] = {}
+    if path.exists():
+        with path.open('rb') as f:
+            data = tomllib.load(f)
+    _reject_unknown(data, {'database_url', 'inbox', 'archive', 'slack_webhook_file', 'hosts'}, 'top level')
+    defaults = Config()
+    hosts = data.get('hosts', {})
+    if not isinstance(hosts, dict):
+        raise TypeError('hosts must be a table')
+    webhook = _string(data, 'slack_webhook_file', '')
+    database_url = _string(data, 'database_url', defaults.database_url)
+    return Config(
+        database_url=os.environ.get('BDONGLE_DATABASE_URL') or database_url,
+        inbox=Path(_string(data, 'inbox', str(defaults.inbox))),
+        archive=Path(_string(data, 'archive', str(defaults.archive))),
+        slack_webhook_file=Path(webhook) if webhook else None,
+        hosts={name: _host(name, table) for name, table in hosts.items()},
+    )
