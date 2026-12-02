@@ -65,7 +65,8 @@ Field notes:
 - `kind: negative` is "must NOT do X"; `kind: preserved` is "must CONTINUE to do X".
   Negative space is first-class and gets the same anchoring as any constraint.
 - `enforcement: warn` is the escape hatch for a rule you cannot automate yet. The
-  view marks it advisory. Prefer `block`. A rule with no control at all should be
+  view marks it advisory, but the runner does not: it fails on any non-zero exit,
+  whatever the setting. A `warn` control must print its findings and exit 0. Prefer `block`. A rule with no control at all should be
   rare and justified in the body.
 - `pragma: external` is for artifacts that cannot hold a comment — strict JSON, a
   pinned config. The integrity check matches those by path plus a recorded content

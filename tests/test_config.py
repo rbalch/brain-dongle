@@ -1,0 +1,70 @@
+from pathlib import Path
+
+import pytest
+
+from brain_dongle.config import Config, load
+
+
+def write(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / 'config.toml'
+    path.write_text(text)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv('BDONGLE_CONFIG', raising=False)
+    monkeypatch.delenv('BDONGLE_DATABASE_URL', raising=False)
+
+
+def test_missing_file_gives_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('BDONGLE_CONFIG', str(tmp_path / 'nope.toml'))
+    cfg = load()
+    assert cfg.database_url == 'postgresql:///braindongle'
+    assert cfg.inbox == Path('/var/lib/braindongle/inbox')
+    assert cfg.archive == Path('/var/lib/braindongle/archive')
+    assert cfg.slack_webhook_file is None
+    assert cfg.hosts == {}
+
+
+def test_env_database_url_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = write(tmp_path, 'database_url = "postgresql:///from_file"\n')
+    monkeypatch.setenv('BDONGLE_CONFIG', str(path))
+    assert load().database_url == 'postgresql:///from_file'
+    monkeypatch.setenv('BDONGLE_DATABASE_URL', 'postgresql:///from_env')
+    assert load().database_url == 'postgresql:///from_env'
+
+
+def test_host_max_silent_nights(tmp_path: Path) -> None:
+    path = write(tmp_path, '[hosts.x1]\nmax_silent_nights = 3\n[hosts.other]\n')
+    cfg = load(path)
+    assert isinstance(cfg, Config)
+    assert cfg.hosts['x1'].max_silent_nights == 3
+    assert cfg.hosts['other'].max_silent_nights == 1
+
+
+def test_unknown_top_level_key_raises(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match='bogus'):
+        load(write(tmp_path, 'bogus = 1\n'))
+
+
+def test_unknown_host_key_raises(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match='bogus'):
+        load(write(tmp_path, '[hosts.x1]\nbogus = 1\n'))
+
+
+@pytest.mark.parametrize(
+    ('text', 'key'),
+    [
+        ('[hosts.x1]\nmax_silent_nights = 2.7\n', 'max_silent_nights'),
+        ('[hosts.x1]\nmax_silent_nights = true\n', 'max_silent_nights'),
+        ('[hosts.x1]\nmax_silent_nights = "3"\n', 'max_silent_nights'),
+        ('inbox = 5\n', 'inbox'),
+        ('archive = 5\n', 'archive'),
+        ('database_url = 5\n', 'database_url'),
+        ('slack_webhook_file = 5\n', 'slack_webhook_file'),
+    ],
+)
+def test_wrong_value_type_raises_naming_key(tmp_path: Path, text: str, key: str) -> None:
+    with pytest.raises(ValueError, match=key):
+        load(write(tmp_path, text))

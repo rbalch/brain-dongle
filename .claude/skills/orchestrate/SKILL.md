@@ -1,7 +1,7 @@
 ---
 name: orchestrate
 description: >-
-  Run task files through the build→review→triage loop. For each task, in dependency order: a builder in its own worktree, acceptance tests first, two reviewers, findings mediated by you until approved, then squash, push, and a PR to the spec's epic branch, which you merge there once CI and Copilot are handled. The epic lands on develop by a landing PR from the epic branch itself, always at spec end (or once only human-run work is left) and sooner if it grows (on average 4 to 10 merged PRs as a guide; suggest one to the human when well past that, never force it). Triage findings into the ledger after each task. Use with a task directory or a single task file written by the planner skill.
+  Run task files through the build→review→triage loop. For each task, in dependency order: a builder in its own worktree, acceptance tests first, two reviewers, findings mediated by you until approved, then squash, push, and a PR to the spec's epic branch, which you merge there once reviewed and CI is green. The epic lands on develop by a landing PR from the epic branch itself, which Ryan reviews and merges, always at spec end (or once only human-run work is left) and sooner if it grows (on average 4 to 10 merged PRs as a guide; suggest one to the human when well past that, never force it). develop → main is a release PR, opened only when Ryan asks. Triage findings into the ledger after each task. Use with a task directory or a single task file written by the planner skill.
 ---
 
 # Orchestrate
@@ -29,8 +29,9 @@ ORCHESTRATOR (you, on develop, never inside a worktree)
   ├─ log sightings               one new file per finding and per run under docs/ledger/, in a chore worktree + PR (step 4.4)
   ├─ Bin 2 at three sightings?   dispatch control-author
   ├─ status is derived: open PR = in_review, merged = done (`make tasks`)
-  ├─ reviewed, CI green, Copilot handled → you merge it into the epic (section 8)
-  └─ when the human says, spec end, or only human-run work left   landing PR, epic-<slug> → develop, the human's (section 9)
+  ├─ reviewed, CI green → you merge it into the epic (section 8)
+  ├─ when the human says, spec end, or only human-run work left   landing PR, epic-<slug> → develop, Ryan merges (section 9)
+  └─ only when Ryan asks   release PR, develop → main, Ryan merges (section 10)
 ```
 
 ## Talking to the human
@@ -88,8 +89,8 @@ Read:
   `governance/decisions/` for rules.
 - **`AGENTS.md`** — architecture and the contract.
 - **The flake** (`flake.nix`, committed): check that it lists every tool
-  the Makefile, CI and `pyproject.toml` call for, and add what is missing before dispatching
-  (`AGENTS.md`, *Dev environment*).
+  the Makefile, CI and `pyproject.toml` call for, and add what is missing before dispatching,
+  as a check-in (step 4.4), never in the root checkout (`AGENTS.md`, *Dev environment*).
 - **The ledger's sighting counts** (`docs/ledger/`, built by `make ledger REFS=origin` into `build/ledger.md` after a fetch).
   You cannot apply the rule of three without knowing what already sits at one or two. The
   count is the table's `count` column.
@@ -106,8 +107,7 @@ Re-run before each triage. Each `sights:` item in a run file is one
 independent sighting (accepted limitations follow section 5), and distinct rounds on one PR stay distinct sightings (a finding seen in
 two rounds is listed twice); section 5's same-batch grouping still applies. Counts include
 triage of task PRs not yet merged, or later abandoned, on purpose: a sighting records what a review
-saw, which stays true whatever happens to the task. Section 5 and
-`pr-feedback` step 0 count from the same place; this is the one statement of the rule.
+saw, which stays true whatever happens to the task. This is the one statement of the rule; section 5 counts from it.
 
 Then confirm the starting state:
 
@@ -145,10 +145,10 @@ Then confirm the starting state:
       (step 4.4, the spec-PR exception).
     - **No spec file at all:** if the plan is one held task file alone (no further split)
       whose file already fixes its scope (a Scope, Non-scope and Acceptance, and no
-      open-question text), draft the spec from that file and open that PR, with no planner
+      open-question text), draft the spec from that file, in a `spec-<slug>` worktree off `origin/develop` as `planner` does, and open that PR, with no planner
       session: a planning talk over a decided one-file scope changes nothing. The spec says
       it was drafted that way, its *Decisions* quote the task file, and its PR carries
-      *Choices made* and the suggestion to share it with the team (`planner` step 5); the
+      *Choices made* (`planner` step 5); the
       human's merge approves the plan as usual. Otherwise stop and send the human to
       `planner`.
 
@@ -169,8 +169,7 @@ Then confirm the starting state:
   that both sides added) or in `docs/preferences/` is yours: resolve it by taking
   both sides' entries and recounting sightings (above), run `make entries-check`, and give it the
   step 4.4 reviewer pass. A conflict in
-  code goes to a builder dispatched into that worktree by path, as `pr-feedback` step 4
-  does. Either way it is reviewed before the push. If `make check` is red after the
+  code goes to a builder dispatched into that worktree by path. Either way it is reviewed before the push. If `make check` is red after the
   merge, push nothing to the epic: push the merge as branch `sync-develop-<slug>`
   (`git -C <wt> push origin HEAD:sync-develop-<slug>`), then
   `git -C <wt> reset --hard origin/epic-<slug>` so the worktree matches the epic again;
@@ -178,15 +177,15 @@ Then confirm the starting state:
   merge it under section 8. Last, the epic's tip is green (section 8's local gate); a red one stops every dispatch until it is fixed, except the recovery
   task that fixes it (section 8).
   **A premerge sync.** Work held only behind other PRs' approvals (PRs not yet on `develop`) builds on a
-  premerge of them, not on a wait: a `premerge` branch merges those PRs onto `develop` with merge commits,
+  premerge of them, not on a wait: a `premerge` branch cut from `origin/develop` merges those PRs with merge commits,
   and the epic takes it in like a develop sync, so the held tasks build on what will land under them; once
   the PRs land, `develop` holds the same content. It follows the same rules:
   merge, never rebase; conflicts in `AGENTS.md` and the ledger get the step 4.4 pass; skipped while a landing PR is
-  open. It always goes as a `sync-premerge-<slug>` PR into the epic, never pushed straight to it.
+  ready for review (not a draft). It always goes as a `sync-premerge-<slug>` PR into the epic, never pushed straight to it.
 - Run `make tasks PLAN=tasks/<slug>`. Status is **derived from PR state**, never
   stored in the task file: a merged `<id>:` PR is `done`, an open one is `in_review`,
   every dependency done or in review is `ready`, anything else is `blocked`. A merged PR
-  means merged into the epic; `from develop` in its output means from the epic branch.
+  means merged into the epic.
   Build only
   `ready` tasks, and skip any whose body opens with `> **Blocked:`; report it as held
   (`tasks/README.md`, *A hold is not a status*). **A ready task whose dependency is still `in_review` stacks:** its
@@ -235,7 +234,7 @@ in the brief.
 your current HEAD, `develop`, so the brief always names the base and the builder's first
 command is `git reset --hard <base>`, before `codegraph init`. The base is
 `origin/epic-<slug>`, fetched just before (a fix to a landing PR included); for a
-stacked task, the branch it stacks on. Reuse the same builder via
+stacked task, the branch it stacks on; for a release fix (section 10), `origin/develop`. Reuse the same builder via
 `SendMessage` for fix rounds; its context is warm and the worktree is already set up.
 
 The brief is the task file's **absolute path in the root checkout** (`tasks/` is
@@ -283,11 +282,11 @@ listed: the acceptance-test commit, the `make check` exit code and the Try it ou
 
 ### Model escalation
 
-Workers (every Sonnet pin: the builder, `task-critic`, `thread-judge`, `boundary-reviewer`) run on their pinned Sonnet
+Workers (every Sonnet pin: the builder, `task-critic`, `boundary-reviewer`) run on their pinned Sonnet
 while they are working. Escalate a worker with `model: opus` on the dispatch when the same
 finding survives two fix rounds, the builder's evidence turns out false on
 re-verification, or there are no forward commits after two attempts (these three are the
-builder's triggers). A read-only worker (`task-critic`, `thread-judge`, `boundary-reviewer`)
+builder's triggers). A read-only worker (`task-critic`, `boundary-reviewer`)
 escalates when its report is wrong on the same item twice in a row. Note the escalation
 and why. Drop back to the pin for the next routine round. `reviewer` and `control-author` (the Opus pins)
 run on their frontmatter model every round, never overridden. Otherwise
@@ -333,10 +332,10 @@ reviewer's brief also carries the builder's Try it transcript. Try it is a requi
 check for the reviewer, run from a clean state, like the red proof.
 
 Both briefs name `review_stage: local-build` for ordinary task work and pass prior
-accepted limitations. Fixes made for outside feedback on a PR into `develop` or `main`
+accepted limitations. Fixes Ryan asks for on a landing or release PR (sections 9 and 10)
 use `review_stage: pr-feedback` even when the fix lands through a task PR. Carry this
 stage through every fix and re-review. All reviewers return the risk assessment from
-`AGENTS.md` **Outside PR feedback: worth fixing now?**
+`AGENTS.md` **Ryan's PR asks: worth fixing now?**
 
 Both briefs must demand: verify by execution, not by reading; findings with severity,
 `file:line`, and a concrete failure scenario for anything called a bug; attention to
@@ -424,7 +423,7 @@ On approval, in the worktree, by you or by the builder under your instruction:
    (`worktree-agent-<hash>`); without the rename, `git worktree list` and `make tasks`
    show that instead of the task. The
    worktree folder keeps its tool-given name; find it by branch with `git worktree list --porcelain`.
-   Open the PR with `gh pr create`. Write the body to a file with a quoted heredoc
+   Open the PR with `gh pr create --base <base>` (the base is below). Write the body to a file with a quoted heredoc
    delimiter (`<<'EOF'`) and pass it with `--body-file`: an unquoted heredoc runs every
    backtick in the body as a command. The body is short, in this order:
    a one- or two-sentence summary of what changed and why, linking the spec; one bullet
@@ -459,6 +458,8 @@ On approval, in the worktree, by you or by the builder under your instruction:
    ````
 
    If the task's Try it is `None — <reason>`, the Try it block says so, reason included.
+   **The repo is public:** Try it steps and PR bodies use synthetic fixtures only and never
+   quote real transcripts, shell history, notes or DB rows.
    The task brief stays because `tasks/` is untracked, so **the merged PR is the only
    permanent record of the brief**.
    - **Base is `epic-<slug>`** (a fix for a landing PR that is ready for review included: it bases on the
@@ -470,27 +471,14 @@ On approval, in the worktree, by you or by the builder under your instruction:
      `CT-01`), then a few plain words, not the task's title. `make tasks` matches PRs on
      the prefix only. The task title's extras ("inspectable by hand") can go in the
      commit message, not the PR title or description.
-   - **Reviewers go in the same `gh pr create` call**, never a later step, on every PR this skill, `planner` and
-     `pr-feedback` open (task, chore, control, spec, sync-develop and landing PRs: wherever a step says to open one, this applies). The only exceptions are the two named below: a draft landing PR with live checks open, and the `@copilot` refusal fallback. A landing PR with live checks still open (section 9) is created as a
-     **draft** with `--reviewer @copilot` only: GitHub may refuse human review requests on a draft, so note
-     the human reviewers and request them right after `gh pr ready`, with the `gh pr edit` in section 9's *Live checks* bullet.
-     Always `--reviewer @copilot`: Copilot's review is the one that does not start by itself (CI does). Add the
-     human reviewers too (except on a draft landing PR with live checks open, above), from the standing list you already hold for this human (a personal memory), or, when you
-     hold none, ask once at the first PR of the run: "Do you want to add reviewers to this run's PRs?"
-     (`AskUserQuestion`), and use the answer on every PR of the run. That list, or that answer, is the authorization for
-     review requests; inside a `pr-feedback` run the question is asked the same way, at the first PR it opens. This skill names no
-     one, because the list changes. Afterwards check the issue timeline for each reviewer's `review_requested` event
-     (`gh api --paginate repos/{owner}/{repo}/issues/<n>/timeline --jq '.[]|select(.event=="review_requested")|.requested_reviewer.login'`):
-     Copilot never shows in `reviewRequests`. If this `gh` refuses `@copilot` at creation, no PR was created:
-     run the same `gh pr create` with only the human reviewers, then
-     `gh pr edit <n> --add-reviewer @copilot` on the PR it made, and say so.
-     A draft landing PR with live checks open has no human reviewers to retry with: run the same `gh pr create --draft` with no
-     reviewer, add Copilot with that same `gh pr edit`, and request the human reviewers at `gh pr ready`.
+   - **No reviewers are requested** on any PR this skill or `planner` opens: no `--reviewer`,
+     no `gh pr edit --add-reviewer`. **Always pass `--base` explicitly** in every `gh pr create`
+     (task, chore, control, spec, sync-develop, landing and release PRs): you sit on `develop`, and
+     a missing `--base` lands the PR on the repo default.
 4. **Every check-in you make is its own worktree and PR, on the chore chain.** This is
    where section 5's ledger changes land, with preference files, skill edits, and any
    other file you commit. `develop` is protected, and you never commit on it. Each
-   check-in carries the triage before it. This is the one statement of the rule;
-   `pr-feedback` cites it.
+   check-in carries the triage before it. This is the one statement of the rule.
    - **Base:** a check-in for an epic's work chains inside that epic: the newest open
      `chore-*` PR of ours based in its chain, from any run; if none is open, the epic
      branch. A check-in outside any epic: the newest open `chore-*` PR of ours not in an
@@ -510,12 +498,12 @@ On approval, in the worktree, by you or by the builder under your instruction:
      `planner` step 5), carries no triage, and its branch is `spec-<slug>`, never `chore-*`,
      so nothing chains on it and section 0 never reads the ledger from it. This is the one
      statement of the base.
-   - **Name:** `chore-<id>-triage`, `<id>` lowercased (`t-03`); a `pr-feedback` run uses
-     its PRs' task ids joined (`t-02-t-03`). The commit subject uses the same `<id>`. If that branch or worktree already exists
+   - **Name:** `chore-<id>-triage`, `<id>` lowercased (`t-03`). The commit subject uses the same `<id>`. If that branch or worktree already exists
      under any case (a second check-in for the same id), add the next free suffix, `-2`,
      `-3`, to both.
    - **Review:** a check-in that edits a skill or a preference file gets one
-     `reviewer` pass before the push. Its brief: trace every step, in both skills, that
+     `reviewer` pass before the push. Its brief says it is a check-in (so red proof and Try it
+     are `not_applicable`) and asks it to trace every step, in every skill and agent, that
      reads or writes what the new rule touches. Skipping the build loop for a doc edit
      does not skip this pass. A ledger-only check-in needs none.
    - **Bundle:** when check-ins outside any epic stall waiting on approval, the
@@ -529,13 +517,12 @@ On approval, in the worktree, by you or by the builder under your instruction:
    - Then: `git fetch --prune`, `git worktree add -b <name> .claude/worktrees/<name> origin/<base>` (the fetched tip;
      a local `<base>` may be missing or stale), edit there with
      `git -C <wt>` and absolute paths (never `EnterWorktree`; you stay on `develop`), run
-     `make check`, commit one `chore(<id>): triage` (`pr-feedback`: `chore(<id>): copilot
-     triage`), run the id rule's check again (section 5), push, and open `gh pr create --base <base> --head <name>` with step 3's
-     reviewers (you are on `develop`, so `gh` cannot infer the head). Retarget these like task PRs (section 0),
+     `make check`, commit one `chore(<id>): triage`, run the id rule's check again (section 5), push, and open `gh pr create --base <base> --head <name>`, no reviewers (step 4.3;
+     you are on `develop`, so `gh` cannot infer the head). Retarget these like task PRs (section 0),
      and rebase a stacked one as section 0 says.
    Do not touch the task file; the open PR *is* its status.
 5. Remove nothing. The worktree stays until the PR merges and no child still builds or
-   reviews on its branch (section 8), in case of Copilot's threads or review comments. Whenever a builder returns (first return or a fix round), look at
+   reviews on its branch (section 8), in case of review comments. Whenever a builder returns (first return or a fix round), look at
    `ps` for the wait loops it left behind (an `until` loop on a log file) and stop any whose job is done.
 
 If a decision was authored or changed in this task, its whole supersession diff stays
@@ -571,7 +558,7 @@ and in the added lines of every open PR, drafts and other authors' included
 large diff, `git diff origin/<base>...origin/<head>`, the base from
 `gh pr view <n> --json baseRefName`), and use the next one above all of them (the grep also
 matches citations; that can only raise the next id). **Run it again just before each push** (step
-4.4, `pr-feedback`'s push): a parallel session can take the same id in between.
+4.4): a parallel session can take the same id in between.
 On a recheck, skip your own PR in the loop over open PRs, since its ids are what is under
 test. A collision is an id your PR
 *newly defines*, one not defined at its merge-base with `origin/<base>` (a `DEC-N-*.md` file), that `origin/develop`, an epic
@@ -587,10 +574,10 @@ Run `make -C <wt> views` if a `DEC-N` moved, then `git -C <wt> add -A`, then
 `make -C <wt> check`, then run this check again (its git commands via `git -C <wt>`) before
 pushing.
 This is the one statement of the rule; the steps that write or push ids,
-here and in `planner`, `finding-triage`, `pr-feedback`, `ledger-ops` and the
+here and in `planner`, `finding-triage`, `ledger-ops` and the
 `control-author` agent, cite it.
 
-Accepted limitations from `pr-feedback` retain their scores, evidence, action, and
+Accepted limitations from a `pr-feedback` review (Ryan's asks, sections 9 and 10) retain their scores, evidence, action, and
 thread link in ledger body text. Repeated reports of the same unchanged accepted case
 use `updates:`, not fresh `sights:` toward the rule of three. They do not create a
 follow-up task or control by default. See `docs/ledger/TEMPLATES.md`.
@@ -627,7 +614,11 @@ Only when a Bin 2 finding reaches its **third** logged sighting, and `finding-tr
 looked for the one function the sites share. If there is none, or the human chose a control, dispatch
 `subagent_type: control-author`. If the human chose to fix the shared function instead, file that fix under
 `tasks/<plan>/fixes/` (`tasks/README.md`, *Fixes*) and do not dispatch. The dispatch brief carries the decision's `DEC-N` picked by the id rule
-(section 5). The agent re-verifies the preconditions and refuses if they do
+(section 5) and the absolute path of its worktree: create it before dispatching, like a
+check-in's (step 4.4's *Then*), on branch `control-<dec-n>` off the base step 4.4 names for
+control PRs (`git worktree add -b control-<dec-n> <repo>/.claude/worktrees/control-<dec-n>
+origin/<base>`, then `direnv exec <wt> uv sync --directory <wt>`). The agent never edits the root checkout. You push it and open its PR
+(step 4.4, step 4.3's `--base`). The agent re-verifies the preconditions and refuses if they do
 not hold. Let it refuse. A control that fires on correct code is the most damaging
 failure available here.
 
@@ -641,10 +632,6 @@ the chain in id order so each branch exists before its dependents need it. A tas
 separate branches; merge whichever meets section 8, then re-run `make tasks`, and report
 and stop only if none does.
 
-**Copilot's review threads** go through the `pr-feedback` skill, which runs this same
-fix-and-restack loop across the whole stack. A PR it leaves handled merges into the epic
-(section 8).
-
 **If the human asks for changes on a PR mid-stack**, fix it in its worktree, then
 restack each dependent as section 0 says, and re-run its gate and Try it.
 
@@ -652,7 +639,7 @@ When the batch is finished or blocked, report, outcome first:
 
 - Per task: PR URL, verdict and score, one line of what to try, the findings that
   mattered and their fixes, and the base branch for stacked PRs.
-- What you merged into the epic, and what still waits on Copilot, CI or a parent PR
+- What you merged into the epic, and what still waits on CI or a parent PR
   (section 8). Any landing PR opened this run, and when the next landing is due (section 9).
 - Tasks blocked on a merge, and which PR unblocks them.
 - Tasks held (`> **Blocked:`), each with its condition.
@@ -670,9 +657,9 @@ When the batch is finished or blocked, report, outcome first:
 
 The epic branch needs no human approval, so you merge task, chore and control PRs into
 it. In an `orchestrate` run that needs no confirm: merging into our own epic
-branch is not speaking for the human. A `pr-feedback` run merges the same way, with no
-confirm. This is the one statement; `pr-feedback` cites it. A PR merges when all of
-these hold:
+branch is not speaking for the human. A PR merges when all of these hold; this is the one
+statement for every path that merges (section 0's *Merge what is ready*, step 4.4's chore
+PRs, a landing fix in section 9), and they cite it:
 
 - it passed the review its kind needs: a task PR, our reviewers at 4/5 or more
   (section 3); a check-in that edits a skill or a preference file, its step 4.4 reviewer
@@ -684,32 +671,17 @@ these hold:
   the substance of every original message. Two kinds of PR are the exception, never squashed and
   merged with a merge commit: a `sync-develop-<slug>` or `sync-premerge-<slug>` PR (section 0),
   which carries the synced branch's commits plus the merge, and a landing PR (section 9);
-- Copilot has reviewed it and every thread is handled as `pr-feedback` says: fixed and
-  resolved, declined with a reply, or, past `pr-feedback`'s three-round cap (step 1), settled with the human.
-  A thread waiting on a human decision holds the merge, and so does a human review body
-  that is an inventory item with no final reply (`pr-feedback` step 0; a bare approval is not one);
-- Copilot's review requested after the PR's latest diff change has completed (a conflict-free
-  restack is not a diff change). Human reviewers on the PR do not hold the merge by being
-  requested; only an unsettled human ask does (below). The newest review by
-  `copilot-pull-request-reviewer[bot]`
-  is on the head, or on a commit the head differs from only by a conflict-free restack
-  (`git range-diff` shows no changed patch). Read it with
-  `gh api --paginate repos/{owner}/{repo}/pulls/<n>/reviews --jq '[.[]|select(.user.login=="copilot-pull-request-reviewer[bot]")]|last|.commit_id'`.
-  GitHub does not list Copilot in `reviewRequests`, so a pending request is invisible
-  there: if Copilot was re-requested after the last diff change and has not reviewed that
-  head yet, the condition fails. This is the one statement for every path that merges
-  (section 0's *Merge what is ready*, step 4.4's chore PRs, a landing fix (section 9),
-  `pr-feedback`'s empty-inventory path and step 5); they cite it;
 - its base is `epic-<slug>`. A stacked PR waits for its parent, then is retargeted
   (section 0);
 - no landing PR of this epic is ready for review (a draft does not count, section 9), unless this PR is a fix for it or the triage
   check-in of such a fix (section 9);
-- no human review body, PR comment or unresolved review thread (not ours: leave out our own login) asks for
+- no human review body, PR comment or unresolved review thread asks for
   something before the merge that is still unsettled. Read them with
-  `gh api --paginate repos/{owner}/{repo}/pulls/<n>/reviews`, `.../issues/<n>/comments` and the unresolved
-  human threads of `pr-feedback` step 0's query (an inline comment is in neither of the first two; reading a thread
-  does not change the rule against replying to it).
-  The hold lifts when the human says to merge, or our final reply to it is posted (`pr-feedback` step 0) and the
+  `gh api --paginate repos/{owner}/{repo}/pulls/<n>/reviews`, `.../issues/<n>/comments` and the PR's
+  unresolved review threads (`gh api graphql`, `reviewThreads` with `isResolved`; an inline comment is in
+  neither of the first two). Agents post as Ryan's own GitHub login, so a login cannot tell us apart:
+  every comment or reply an agent posts starts with `[agent]`, and only text without that prefix is his.
+  The hold lifts when the human says to merge, or our final reply to it is posted (a PR reply, section 9) and the
   human has not contradicted it. Merely reading a human's review settles nothing;
 - the epic's tip is green (below). The one exception is the red-epic recovery PR (below):
   reviewed like a task PR, with its own checks green against the failing tip, it merges
@@ -743,11 +715,10 @@ push to an epic branch (`ci.yml` pushes are `main` and `develop` only), so run t
 
 **Waiting is a watcher, not a promise.** Nothing runs between turns, so never say you will check back. After opening a
 PR, or merging into the epic, start a `Monitor` loop that prints a line on each change and exits only on a terminal
-state (CI passed or failed, Copilot's review on the current head, the count of unresolved threads). Write the exit test
+state (CI passed or failed, the count of unresolved threads). Write the exit test
 out in the loop (`while true; ...; case ... exit 0 ...; sleep 45; done`): an `until s=$(...); case ...; do` loop tests
 the `case`'s own status, which is 0 when nothing matches, and ends at once with no output. Read its first line by hand,
-and treat a monitor that ends silent as not a result. A monitor has a ceiling (30 minutes): re-arm it,
-and check that the review it waits for was requested, or it waits for nothing. Prefer it to a blocking
+and treat a monitor that ends silent as not a result. A monitor has a ceiling (30 minutes): re-arm it. Prefer it to a blocking
 `gh pr checks --watch`, which errors at once when no check has registered yet.
 
 **Red-epic recovery.** A red epic stops merging. The fix is a task PR into `epic-<slug>`:
@@ -778,9 +749,9 @@ closes nothing. A landing PR kept as a draft for live checks (below) is exempt f
 `origin/develop` into the epic if it moved (section 0), run
 `direnv exec <wt> make -C <wt> check` in the epic worktree (section 0), confirm the
 epic's tip is green as section 8 checks it, and open
-`gh pr create --base develop --head epic-<slug>` with step 3's reviewers (a landing with live checks still open is a draft with Copilot only: see the *Live checks* bullet below), titled
+`gh pr create --base develop --head epic-<slug>`, no reviewers (step 4.3; a landing with live checks still open is a draft: see the *Live checks* bullet below), titled
 `epic-<slug>: <what it delivers>` (not `<id>:`, which `make tasks` would read as a task).
-This is the only PR of the epic that waits on a human approval. **While it is ready for review (not a draft) the
+This is the only PR of the epic that waits on a human approval: Ryan reviews and merges it, unless he says otherwise. **While it is ready for review (not a draft) the
 epic is frozen**: nothing merges into it except a fix for this landing PR (section 8), so
 the reviewer's diff moves only for fixes they asked for. Tasks keep building and their PRs
 keep getting reviewed; they wait to merge. A landing PR with live checks still open
@@ -792,7 +763,7 @@ until it is marked ready. The body, in this order:
 - one or two sentences of what the spec delivers, linking the spec;
 - **Review for blockers only**: something wrong, unsafe, or hard to undo; never "I would
   have built it differently", since direction and design were settled at the spec PR,
-  before the build. Every piece has already passed two reviewers, CI and Copilot in its
+  before the build. Every piece has already passed two reviewers and CI in its
   own PR. List these as places to look, not a complete list, and ask the reviewer to say
   what is wrong, not what they would prefer:
   correctness, migrations (data rewritten or dropped, order with other plans' migrations),
@@ -808,12 +779,12 @@ until it is marked ready. The body, in this order:
 - **Live checks**, when the work reaches a real model, database or provider:
   list what fake clients could not prove, what each check needs and who runs it, in the
   same section as the list for real review. The PR is still opened at spec end, but as a
-  **draft** (`gh pr create --draft --base develop --head epic-<slug> --reviewer @copilot`; step 3's human reviewers are requested right after `gh pr ready`), and the body says the checks are recommended before it merges, not required. Recommend
+  **draft** (`gh pr create --draft --base develop --head epic-<slug>`), and the body says the checks are recommended before it merges, not required. Recommend
   running them first; when the human asks to merge sooner, run the mark-ready steps below without objection and
   note the open checks in the recap. A draft is not up for review, so the epic is NOT frozen while it
   waits: other PRs merge as usual, and the draft's **Pieces** list is refreshed whenever
   the epic gains a PR. The human is reminded of the open checks in each run's recap. When the
-  checks can actually run, or the human asks to merge sooner, mark it ready: first merge `develop` into the epic if it moved, re-run `make check` and refresh the **Pieces** list; then `gh pr ready <n>`; then request the human reviewers with `gh pr edit <n> --add-reviewer <login>` (`<n>` is the landing PR's number, since you sit on `develop`). The
+  checks can actually run, or the human asks to merge sooner, mark it ready: first merge `develop` into the epic if it moved, re-run `make check` and refresh the **Pieces** list; then `gh pr ready <n>` (`<n>` is the landing PR's number, since you sit on `develop`), with no reviewer request. The
   freeze starts then (only fixes for the landing merge), and only the human decides when
   it merges. A fix a failed live check needs is a fix for this landing PR, so it merges
   into the epic (section 8);
@@ -830,14 +801,32 @@ epic-<slug>`, remove `.claude/worktrees/epic-<slug>` and its local branch, and
 If work goes on (an earlier landing), merge `origin/develop` back into the epic, exactly as
 section 0 does, before any further merge into it.
 
-- **Copilot on a landing PR starts no fix round.** Its threads repeat what the small PRs
-  settled, so each gets an acknowledgement and is resolved, as `pr-feedback` step 1 says (its
-  round cap applies from the first pass). Only a finding requiring a fix under the shared PR risk policy is fixed, the way a human's is.
-- **A fix the human reviewers ask for** is a task PR into `epic-<slug>`: a new task file
-  in the plan's directory, through sections 0 to 8 like any other. The landing PR updates
+- **A fix Ryan asks for** is a task PR into `epic-<slug>`: a new task file
+  in the plan's directory, through sections 0 to 8 like any other, reviewed with `review_stage: pr-feedback`
+  (section 2; the `AGENTS.md` risk policy decides what gets fixed). The landing PR updates
   when it merges. Its triage check-in (step 4.4) counts as part of the fix and merges into
-  the epic before the landing does, so deleting the epic closes nothing. Their comments
-  and review bodies are answered like Copilot's (`pr-feedback` step 0); we never resolve their threads.
+  the epic before the landing does, so deleting the epic closes nothing. Each of his comments
+  and review bodies gets a direct reply in the PR, starting `[agent]` (section 8), with the fix's SHA or the accepted limitation
+  and its score; we never resolve his threads.
+
+## 10. Release: a PR from `develop` to `main`
+
+`main` is what Ryan's NixOS boxes build from. Open this PR **only when Ryan asks**
+(typically at a milestone's end), with
+`gh pr create --base main --head develop`, no reviewers, titled `release: <what it ships>`.
+Ryan merges it with **Create a merge commit**, never squash or rebase, so `main` and `develop`
+share history; you never merge it. The body:
+
+- **Landed epics** since the last release (`git log --merges --first-parent
+  origin/main..origin/develop`), one line each with its landing PR;
+- **What a box running it must know**: migrations, new or changed settings, NixOS module
+  or timer changes, anything to run by hand, in the order to do it; `None` if none;
+- **Rule changes**: every `DEC-N` added or superseded since the last release, one line each.
+
+A fix Ryan asks for here is a PR into `develop` (Ryan merges), built like a task with
+`review_stage: pr-feedback` (section 2): its task file goes under `tasks/<plan>/fixes/`, the builder's
+base is `origin/develop`, and its status is its PR (`make tasks` does not track it). Reply to his comment
+as section 9 does.
 
 ## Hard rules
 
@@ -852,6 +841,7 @@ section 0 does, before any further merge into it.
   open PR that passed review. Rebase rules: section 0.
 - You stay on `develop`. You never `EnterWorktree`; subagents get isolation, you get the
   view from above.
-- You merge into an epic branch, never into `develop` or `main`. Never rebase or
+- You merge into an epic branch, never into `develop` or `main`, and never push or commit
+  to either. Never rebase or
   force-push an epic branch; it is shared. The one exception is an empty epic cut before its
   spec merged, deleted and recut (section 0).

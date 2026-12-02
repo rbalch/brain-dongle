@@ -1,4 +1,4 @@
-.PHONY: help sync shell views views-check governance ledger preferences entries-check controls lint test check tasks
+.PHONY: help sync shell views views-check governance governance-no-suite ledger preferences entries-check controls lint test check tasks
 
 .DEFAULT_GOAL := help
 
@@ -21,8 +21,11 @@ views: ## Regenerate governance/views/RULES.md + registry.json
 views-check: ## Fail if the generated files are stale or hand-edited
 	uv run python governance/scripts/build_views.py --check
 
-governance: ## Integrity + drift check (the linchpin)
+governance: ## Integrity + drift check (the linchpin), including the full control suite (check 9)
 	uv run python governance/scripts/check_governance.py
+
+governance-no-suite: ## Integrity + drift check without check 9; `check` runs the suite itself
+	uv run python governance/scripts/check_governance.py --no-suite
 
 # The ledger and the preferences are one file per entry (docs/ledger, docs/preferences); log_entries.py builds the views.
 # REFS=origin also counts the entries on every fetched origin branch (fetch first); the views are never a gate.
@@ -57,10 +60,11 @@ test: ## Run the test suite
 check: ## The single gate: controls -> views --check -> governance -> ledger entries -> tests
 	$(MAKE) controls
 	$(MAKE) views-check
-	$(MAKE) governance
+	$(MAKE) governance-no-suite
 	$(MAKE) entries-check
 	$(MAKE) test
 
 PLAN ?=
-tasks: ## Task status derived from PR state (make tasks PLAN=tasks/<slug>; every plan if unset)
-	@uv run python scripts/task-status.py $(PLAN)
+EPIC ?=
+tasks: ## Task status derived from PR state (make tasks PLAN=tasks/<slug> [EPIC=<branch>]; every plan if unset)
+	@uv run python scripts/task-status.py $(PLAN) $(if $(EPIC),--epic $(EPIC))

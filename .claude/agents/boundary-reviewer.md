@@ -16,7 +16,7 @@ path you reviewed.
 
 ## Review stage and risk assessment
 
-Read `AGENTS.md` **Outside PR feedback: worth fixing now?** Use its scales and
+Read `AGENTS.md` **Ryan's PR asks: worth fixing now?** Use its scales and
 exceptions; do not define another threshold here. The brief must name `local-build`
 or `pr-feedback` and include prior accepted limitations. If the stage is missing,
 ask the orchestrator for it before issuing a verdict.
@@ -71,7 +71,7 @@ project-specific and declared in `AGENTS.md`; the recurring shapes are:
 - **Bypassed chokepoints.** A guarded path — auth, validation, a single writer — with a
   second route around it.
 - **Config defaults.** An unsafe default that "only affects dev" is still the finding.
-  Check test fixtures and dockerfiles too.
+  Check test fixtures and `flake.nix` / Nix modules too.
 
 ### 3. Evasion
 

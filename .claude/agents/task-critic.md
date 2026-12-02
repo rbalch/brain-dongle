@@ -1,6 +1,6 @@
 ---
 name: task-critic
-description: Reads one task file critically before a builder is dispatched — checks that every symbol it names exists, that no acceptance criterion contradicts the task's own scope, and that every criterion can be expressed as a test against what the fixture can show. Read-only; reports findings, edits nothing. Dispatch from the orchestrate skill, before the builder.
+description: Reads one task file critically before a builder is dispatched — checks that every symbol it names exists, that no acceptance criterion contradicts the task's own scope, and that every criterion can be expressed as a test against what the task's tests and synthetic fixtures (if any) can show. Read-only; reports findings, edits nothing. Dispatch from the orchestrate skill, before the builder.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---
@@ -25,7 +25,7 @@ builder. The brief says which.
 
 Planning defects are a common finding:
 symbols the task named that did not exist, acceptance bullets that contradicted scope,
-criteria no fixture could make fail. Every one was caught by a builder or reviewer after
+criteria no test input could make fail. Every one was caught by a builder or reviewer after
 code existed, at the cost of a fix round or a stalled loop. Each would have taken a
 minute to catch by reading the task file against the tree it names.
 
@@ -33,12 +33,13 @@ minute to catch by reading the task file against the tree it names.
 
 Read the task file in full, then `AGENTS.md`, then run `make preferences` and read `build/preferences.md`
 (the task is checked against them), then every file the task's `depends_on`
-tasks list in their `files:` blocks, plus the fixture under `tests/fixtures/`.
+tasks list in their `files:` blocks, plus the tests and synthetic fixtures the task names (if any).
 
 ### 1. Named symbols exist
 
 Every function, class, method, field, module, fixture, or CLI flag named anywhere in
-**Scope** or **Acceptance** must exist in one of: the fixture target, the files of a
+**Scope** or **Acceptance** must exist in one of: the current tree (including the tests and
+synthetic fixtures the task names, if any), the files of a
 dependency task that `make tasks` reports `done` or `in_review` (read the latter on its PR
 branch: `git show <branch>:<path>`), or this task's own `files:` list (in which
 case it is being created, and that is fine). Grep for each one. A name that exists
@@ -60,7 +61,8 @@ the other one would do.
 ### 3. Every criterion is testable here
 
 Each acceptance bullet must be expressible as a test that can go **red** against the
-fixture and the code that will exist. Two ways this fails: the fixture cannot express the
+tests and synthetic fixtures the task names (if any) and the code that will exist. Two ways
+this fails: no test input the task names can express the
 failure the criterion is about, so a test would pass vacuously; or the criterion asserts
 something no test can observe from outside (a model's judgement, a timing, a "feels
 right"). Name the bullet and say what a test would need that is not there.

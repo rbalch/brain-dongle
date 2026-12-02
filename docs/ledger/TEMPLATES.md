@@ -58,7 +58,7 @@ Two PRs collide only on the same date and title.
 ---
 date: '2026-01-15'               # quoted YYYY-MM-DD, the day of the run
 title: 'T-02 (#12) triage'       # one line, quoted; the file name is its slug
-updates: [F-0115-sightings-per-round]   # finding ids this run adds a note to; [] if none
+updates: []                      # accepted-limitation finding ids reported again unchanged; [] if none
 sights: [F-0115-sightings-per-round]   # one item per independent sighting; a finding seen in two review rounds is listed twice
 ---
 ### T-02 (#12) triage

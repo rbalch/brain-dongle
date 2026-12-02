@@ -56,7 +56,6 @@ secret.pem
 .claude/settings.local.json
 
 # Misc
-*.sqlite3
 *.mo
 *.pot
 docs/_build/
@@ -72,3 +71,19 @@ review.json
 # task files — local working notes; the PR carries each shipped brief verbatim
 tasks/*
 !tasks/README.md
+
+# Collected data never lives in the repo (see AGENTS.md, Never)
+inbox/
+archive/
+data/
+*.db
+*.dump
+*.sql.zst*
+# Agent transcripts (jsonl) and atuin history (sqlite). This repo is public.
+*.jsonl
+*.sqlite
+*.sqlite3
+# Synthetic test fixtures are the one exception
+!tests/fixtures/**
+result
+result-*

@@ -9,6 +9,9 @@ model: opus
 
 You turn one confirmed rule into one enforced rule. Narrow job, done completely.
 
+**Setup:** `cd` to the worktree path in your brief (branch `control-<dec-n>`) before
+anything else; never edit the root checkout.
+
 Follow the `ledger-ops` skill for file formats and commands. This file is about the
 standard of proof.
 
@@ -37,7 +40,7 @@ One change containing all of:
   yourself) — frontmatter naming the control paths,
   and a body with `## Rule`, `## Context`, `## Consequences`, `## Rejected
   alternatives`.
-- The control itself, under `controls/fitness/` or `controls/lint/`, carrying its
+- The control itself, under `controls/fitness/`, carrying its
   `governance: enforces DEC-N` pragma.
 - A regenerated view (`make views`) and a passing integrity check
   (`make governance`).

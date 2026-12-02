@@ -1,0 +1,71 @@
+"""`bdongle status`: per host last ship and per source counts, then the last ingest and quiet nights."""
+
+import argparse
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+import psycopg
+
+from brain_dongle import config, db
+
+
+def _fmt(ts: datetime | None) -> str:
+    return 'never' if ts is None else ts.astimezone(UTC).strftime('%Y-%m-%d %H:%M')
+
+
+def quiet_nights(conn: psycopg.Connection) -> int:
+    """Consecutive UTC dates, newest run backwards, whose newest run is ok with 0 parse errors and had no alert."""
+    runs = conn.execute(
+        """
+        select distinct on (d) (started_at at time zone 'UTC')::date as d, status, parse_errors
+        from ingest_runs
+        order by d desc, started_at desc, id desc
+        """
+    ).fetchall()
+    alerted: set[date] = {r[0] for r in conn.execute("select (sent_at at time zone 'UTC')::date from alerts")}
+    streak = 0
+    expected: date | None = None
+    for day, state, errors in runs:
+        if (expected is not None and day != expected) or state != 'ok' or errors or day in alerted:
+            break
+        streak += 1
+        expected = day - timedelta(days=1)
+    return streak
+
+
+def run(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with db.connect(cfg.database_url) as conn:
+        ships = dict(conn.execute('select host, max(shipped_at) from ships group by host').fetchall())
+        files = conn.execute(
+            'select host, source, count(distinct rel_path) from file_versions group by host, source order by 1, 2'
+        ).fetchall()
+        sessions = {
+            (h, s): n
+            for h, s, n in conn.execute('select host, source, count(*) from sessions group by 1, 2').fetchall()
+        }
+        commands = dict(conn.execute('select host, count(*) from shell_commands group by host').fetchall())
+        hosts = sorted({*cfg.hosts, *ships, *(h for h, _, _ in files)})
+        for host in hosts:
+            print(f'{host}  last ship {_fmt(ships.get(host))}')
+            for h, source, n_files in files:
+                if h != host:
+                    continue
+                if source == 'atuin':
+                    print(f'  {source}: files {n_files}, commands {commands.get(host, 0)}')
+                else:
+                    print(f'  {source}: files {n_files}, sessions {sessions.get((host, source), 0)}')
+        last = conn.execute(
+            'select started_at, status, parse_errors from ingest_runs order by started_at desc, id desc limit 1'
+        ).fetchone()
+        if last is None:
+            print('last ingest never')
+        else:
+            print(f'last ingest {_fmt(last[0])} {last[1]}, {last[2]} parse errors')
+        print(f'quiet nights in a row: {quiet_nights(conn)}')
+    return 0
+
+
+def register(subparsers: Any) -> None:
+    parser = subparsers.add_parser('status', help='hosts, sources, last ingest and quiet nights')
+    parser.set_defaults(handler=run)

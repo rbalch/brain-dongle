@@ -5,10 +5,12 @@ Status is derived, not stored: a task is ``done`` when a PR titled ``<id>: ...``
 has merged, ``in_review`` when one is open, ``ready`` when every dependency is done
 or in review, and ``blocked`` otherwise. A ready task whose dependencies are still in
 review stacks: its branch starts from the newest dependency branch, and the listing
-names that branch. Usage::
+names that branch. Only PRs in the plan's epic stack count: those targeting
+``epic-<slug>`` (override with ``--epic``) or another such PR's branch. Usage::
 
-    make tasks PLAN=tasks/<plan-slug>   # one plan
-    make tasks                          # every plan under tasks/
+    make tasks PLAN=tasks/<plan-slug>                  # one plan
+    make tasks PLAN=tasks/<plan-slug> EPIC=<branch>    # one plan, epic not named epic-<slug>
+    make tasks                                         # every plan under tasks/
 
 Task ids are ``<PREFIX>-NN``. Each plan owns one uppercase prefix (``T``, ``CT``,
 ...) and no two plans share one, because a PR title carries the id alone and
@@ -17,6 +19,7 @@ nothing else says which plan it belongs to. See tasks/README.md.
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import subprocess
@@ -115,17 +118,61 @@ def load_plan(plan: Path, tasks_root: Path = Path('tasks')) -> list[Task]:
     return tasks
 
 
-def pr_index() -> dict[str, dict]:
-    """Map task id -> PR record. Merged beats open beats closed if a task has several."""
+def fetch_prs() -> list[dict]:
+    """The newest 200 PRs in any state, with the branch each one targets."""
     raw = subprocess.run(
-        ['gh', 'pr', 'list', '--state', 'all', '--limit', '200', '--json', 'number,title,state,url,headRefName'],
+        [
+            'gh',
+            'pr',
+            'list',
+            '--state',
+            'all',
+            '--limit',
+            '200',
+            '--json',
+            'number,title,state,url,headRefName,baseRefName',
+        ],
         check=True,
         capture_output=True,
         text=True,
     ).stdout
+    return json.loads(raw)
+
+
+def epic_for(plan: Path) -> str:
+    """The plan's epic branch: ``tasks/<slug>`` lands on ``epic-<slug>``."""
+    return f'epic-{plan.name}'
+
+
+def in_stack(prs: list[dict], epic: str) -> list[dict]:
+    """PRs that target ``epic``, or the head of another PR already in its stack.
+
+    A PR title carries only the task id, so an old plan that used the same prefix would
+    otherwise mark this plan's tasks done. The base branch is what ties a PR to a plan.
+    """
+    bases = {epic}
+    kept: list[dict] = []
+    remaining = list(prs)
+    changed = True
+    while changed:
+        changed = False
+        for pr in list(remaining):
+            if pr.get('baseRefName') in bases:
+                kept.append(pr)
+                remaining.remove(pr)
+                bases.add(pr.get('headRefName', ''))
+                changed = True
+    return kept
+
+
+def pr_index(prs: list[dict], epic: str | None = None) -> dict[str, dict]:
+    """Map task id -> PR record. Merged beats open beats closed if a task has several.
+
+    With ``epic``, only PRs in that epic's stack count; without it, every PR does.
+    """
     rank = {'MERGED': 2, 'OPEN': 1, 'CLOSED': 0}
     index: dict[str, dict] = {}
-    for pr in json.loads(raw):
+    for pr in in_stack(prs, epic) if epic else prs:
         m = PR_TITLE.match(pr['title'])
         if not m:
             continue
@@ -148,7 +195,7 @@ def ancestors(tid: str, by_id: dict[str, Task]) -> set[str]:
 
 
 def stack_on(t: Task, by_id: dict[str, Task], status: dict[str, str]) -> str | None:
-    """The in-review dependency whose branch this task stacks on, or None for develop.
+    """The in-review dependency whose branch this task stacks on, or None for the epic.
 
     A stacked branch holds every in-review task beneath it, so the base is the one
     in-review dependency that has all the others as ancestors. Raises ValueError when
@@ -184,7 +231,7 @@ def derive_status(tasks: list[Task], prs: dict[str, dict]) -> dict[str, str]:
     return status
 
 
-def report(plan: Path, tasks: list[Task], prs: dict[str, dict]) -> None:
+def report(plan: Path, tasks: list[Task], prs: dict[str, dict], epic: str) -> None:
     status = derive_status(tasks, prs)
     by_id = {t.id: t for t in tasks}
     width = max(len(t.title) for t in tasks)
@@ -198,7 +245,7 @@ def report(plan: Path, tasks: list[Task], prs: dict[str, dict]) -> None:
             tail = f'waits on {", ".join(waiting)}'
         elif s == 'ready':
             base = stack_on(t, by_id, status)
-            tail = f'stacks on {base} ({prs[base].get("headRefName", "?")})' if base else 'from develop'
+            tail = f'stacks on {base} ({prs[base].get("headRefName", "?")})' if base else f'from {epic}'
         print(f'{ICON[s]} {t.id}  {s:<10} {t.title:<{width}}  {tail}')
 
     counts = {s: sum(1 for v in status.values() if v == s) for s in ICON}
@@ -209,16 +256,24 @@ def report(plan: Path, tasks: list[Task], prs: dict[str, dict]) -> None:
 
 
 def main(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(description='Print the live status of every task in a plan directory.')
+    parser.add_argument('plan', nargs='?', default='', help='tasks/<slug>; every plan if omitted')
+    parser.add_argument('--epic', default='', help='epic branch the plan targets (default: epic-<slug>)')
+    args = parser.parse_args(argv[1:])
+
     root = Path('tasks')
-    plans = [Path(argv[1])] if len(argv) > 1 and argv[1] else plan_dirs(root)
+    plans = [Path(args.plan)] if args.plan else plan_dirs(root)
     if not plans:
         raise SystemExit('no plans under tasks/; the planner skill writes them')
+    if args.epic and len(plans) > 1:
+        raise SystemExit("--epic names one plan's branch; pass PLAN=tasks/<slug> with it")
     loaded = [(p, load_plan(p, root)) for p in plans]  # validate every plan before calling gh
-    prs = pr_index()
+    prs = fetch_prs()
     for i, (plan, tasks) in enumerate(loaded):
         if i:
             print()
-        report(plan, tasks, prs)
+        epic = args.epic or epic_for(plan)
+        report(plan, tasks, pr_index(prs, epic), epic)
 
 
 if __name__ == '__main__':

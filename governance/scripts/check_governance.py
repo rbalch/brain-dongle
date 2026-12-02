@@ -49,6 +49,7 @@ DEC_REF_RE = re.compile(r'DEC-\d+')
 SKIP_DIRS = frozenset(
     {
         '.git',
+        '.direnv',
         '.venv',
         '.ruff_cache',
         '.pytest_cache',
@@ -59,6 +60,9 @@ SKIP_DIRS = frozenset(
         'build',
     }
 )
+# Repo-relative directories skipped by path rather than name. Orchestrate puts agent
+# worktrees here; each is another branch's checkout, and its pragmas are that branch's.
+SKIP_PATHS = frozenset({'.claude/worktrees'})
 SKIP_SUFFIXES = frozenset({'.md'})
 
 # Set while the control suite is running, so a test that shells out to this script
@@ -89,17 +93,49 @@ def live(decisions: list[Decision]) -> list[Decision]:
     return [decision for decision in decisions if decision.is_live]
 
 
-def scannable_files() -> list[Path]:
-    """Every file a pragma could meaningfully live in. Skips prose and vendored trees."""
+def git_files() -> list[Path] | None:
+    """Tracked plus untracked-but-not-ignored files, or None if REPO_ROOT is not a git root.
+
+    Asking git means .gitignore decides what is content: agent worktrees, caches and
+    collected data are all ignored, so their pragmas never reach this checkout's check.
+    """
+    try:
+        top = subprocess.run(
+            ['git', '-C', str(REPO_ROOT), 'rev-parse', '--show-toplevel'], capture_output=True, text=True, check=False
+        )
+        if top.returncode != 0 or Path(top.stdout.strip()).resolve() != REPO_ROOT.resolve():
+            return None
+        listed = subprocess.run(
+            ['git', '-C', str(REPO_ROOT), 'ls-files', '-co', '--exclude-standard', '-z'],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return [REPO_ROOT / name for name in sorted(set(listed.stdout.split('\0'))) if name]
+
+
+def walked_files() -> list[Path]:
+    """Fallback for a tree that is not a git repo: walk it, skipping vendored and agent dirs."""
     found: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(REPO_ROOT):
-        dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS)
-        for filename in sorted(filenames):
-            path = Path(dirpath) / filename
-            if path.suffix.lower() in SKIP_SUFFIXES:
-                continue
-            found.append(path)
+        here = Path(dirpath)
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if name not in SKIP_DIRS and (here / name).relative_to(REPO_ROOT).as_posix() not in SKIP_PATHS
+        )
+        found.extend(here / filename for filename in sorted(filenames))
     return found
+
+
+def scannable_files() -> list[Path]:
+    """Every file a pragma could meaningfully live in. Skips prose, ignored and vendored trees."""
+    candidates = git_files()
+    if candidates is None:
+        candidates = walked_files()
+    return [path for path in candidates if path.suffix.lower() not in SKIP_SUFFIXES and path.is_file()]
 
 
 def read_text(path: Path) -> str | None:

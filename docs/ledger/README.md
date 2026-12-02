@@ -16,7 +16,7 @@ harness earns its keep. If nearly everything lands in Bin 1 or Bin 3, this is
 complicated linters plus a wiki and we should say so and drop it. Do not judge it by
 "does CI go red."
 
-See the `finding-triage` skill for the procedure and the entry template.
+See the `finding-triage` skill for the procedure; the entry templates are in `TEMPLATES.md`.
 
 **IDs.** An id is dated: `F-MMDD-<slug>` (`H-MMDD-<slug>` for a harness finding), the month and
 day it was first seen and then its title's slug (`TEMPLATES.md`). So `F-0115-...` is not number 115, two findings
