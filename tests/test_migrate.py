@@ -8,7 +8,7 @@ import pytest
 from psycopg import errors
 
 from brain_dongle.db import default_migrations_dir, migrate
-from tests.conftest import assert_test_db
+from tests.conftest import assert_test_db, reset_schema
 
 TS = 'timestamp with time zone'
 
@@ -153,8 +153,7 @@ def test_migrate_applies_then_noop(db: psycopg.Connection) -> None:
 
 
 def test_migrate_on_empty_db_returns_applied(db: psycopg.Connection) -> None:
-    db.execute('drop schema public cascade')
-    db.execute('create schema public')
+    reset_schema(db)
     assert migrate(db, default_migrations_dir()) == ['0001_m1']
     assert migrate(db, default_migrations_dir()) == []
 
@@ -277,7 +276,7 @@ def key_columns(db: psycopg.Connection, contype: str) -> dict[str, set[tuple[str
     rows = db.execute(
         'select c.conrelid::regclass::text, array(select a.attname::text from unnest(c.conkey) with ordinality k(n, o)'
         ' join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.n order by k.o)'
-        " from pg_constraint c where c.contype = %s and c.connamespace = 'public'::regnamespace",
+        ' from pg_constraint c where c.contype = %s and c.connamespace = current_schema()::text::regnamespace',
         (contype,),
     ).fetchall()
     found: dict[str, set[tuple[str, ...]]] = {}
@@ -288,7 +287,7 @@ def key_columns(db: psycopg.Connection, contype: str) -> dict[str, set[tuple[str
 
 def test_column_types(db: psycopg.Connection) -> None:
     rows = db.execute(
-        "select table_name, column_name, data_type from information_schema.columns where table_schema = 'public'"
+        'select table_name, column_name, data_type from information_schema.columns where table_schema = current_schema()'
     ).fetchall()
     actual: dict[str, dict[str, str]] = {}
     for table, column, data_type in rows:
@@ -328,8 +327,7 @@ def test_parent_session_fk_sets_null(db: psycopg.Connection) -> None:
 
 def test_failed_migration_rolls_back_alone(db: psycopg.Connection, tmp_path: Path) -> None:
     shutil.copy(default_migrations_dir() / '0001_m1.sql', tmp_path / '0001_m1.sql')
-    db.execute('drop schema public cascade')
-    db.execute('create schema public')
+    reset_schema(db)
     (tmp_path / '0002_bad.sql').write_text('create table half (x int); select 1/0;')
     (tmp_path / '0003_after.sql').write_text('create table after (x int);')
     with pytest.raises(errors.DivisionByZero):
@@ -343,8 +341,7 @@ def test_migration_and_its_record_commit_together(db: psycopg.Connection, tmp_pa
     # The file succeeds, then the runner's own bookkeeping insert fails (the file already took the version).
     # Without a per-file transaction, `half` would stay behind even though the migration is not recorded.
     shutil.copy(default_migrations_dir() / '0001_m1.sql', tmp_path / '0001_m1.sql')
-    db.execute('drop schema public cascade')
-    db.execute('create schema public')
+    reset_schema(db)
     (tmp_path / '0002_dup.sql').write_text(
         "create table half (x int); insert into schema_migrations (version) values ('0002_dup');"
     )
@@ -356,14 +353,17 @@ def test_migration_and_its_record_commit_together(db: psycopg.Connection, tmp_pa
 
 def test_columns_and_nullability(db: psycopg.Connection) -> None:
     rows = db.execute(
-        "select table_name, column_name, is_nullable from information_schema.columns where table_schema = 'public'"
+        'select table_name, column_name, is_nullable from information_schema.columns where table_schema = current_schema()'
     ).fetchall()
     actual: dict[str, dict[str, bool]] = {}
     for table, column, nullable in rows:
         actual.setdefault(table, {})[column] = nullable == 'YES'
     for table, columns in EXPECTED.items():
         assert actual[table] == columns, table
-    views = [r[0] for r in db.execute("select table_name from information_schema.views where table_schema='public'")]
+    views = [
+        r[0]
+        for r in db.execute('select table_name from information_schema.views where table_schema = current_schema()')
+    ]
     assert 'corrections' in views
 
 
@@ -450,3 +450,26 @@ def test_assert_test_db() -> None:
     for bad in ('postgresql:///braindongle', 'postgresql://u:p@h/braindongle?x=1'):
         with pytest.raises(pytest.UsageError):
             assert_test_db(bad)
+
+
+def test_reset_schema_refuses_a_schema_that_is_not_a_test_schema() -> None:
+    import secrets
+
+    from psycopg import sql
+
+    from brain_dongle.db import connect
+    from tests.conftest import base_url, schema_url
+
+    name = f'x_guard_{secrets.token_hex(3)}'
+    ident = sql.Identifier(name)
+    with connect(base_url()) as admin:
+        admin.execute(sql.SQL('create schema {}').format(ident))
+        try:
+            admin.execute(sql.SQL('create table {}.marker (x int)').format(ident))
+            with connect(schema_url(name)) as conn, pytest.raises(AssertionError, match='refusing to reset'):
+                reset_schema(conn)
+            row = admin.execute('select to_regclass(%s)', (f'{name}.marker',)).fetchone()
+            assert row is not None
+            assert row[0] is not None  # the schema and its table survived
+        finally:
+            admin.execute(sql.SQL('drop schema if exists {} cascade').format(ident))
