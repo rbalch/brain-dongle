@@ -200,3 +200,57 @@ def test_tool_result_operation_aborted_is_interrupted(tmp_path: Path) -> None:
     assert by_id['s1:c1'].outcome == 'interrupted'
     assert by_id['s1:c1'].is_error is True
     assert by_id['s1:c2'].outcome == 'error'
+
+
+def _abort_file(tmp_path: Path, is_error: bool) -> Path:
+    flag = 'true' if is_error else 'false'
+    call = '[{"type":"toolCall","id":"c1","name":"bash","arguments":{}}]'
+    result = (
+        '{"type":"message","id":"r1","parentId":"a1","timestamp":"2026-11-30T10:00:02.000Z",'
+        '"message":{"role":"toolResult","toolCallId":"c1","toolName":"bash",'
+        f'"content":[{{"type":"text","text":"Operation aborted"}}],"isError":{flag}}}}}'
+    )
+    return _write(tmp_path, [SESSION, _asst('a1', None, 'p', 'm', call), result])
+
+
+def test_tool_abort_marks_the_calling_turn_interrupted(tmp_path: Path) -> None:
+    records = _parse(_abort_file(tmp_path, is_error=True))
+    (call,) = [r for r in records if isinstance(r, ToolCall)]
+    (turn,) = [r for r in records if isinstance(r, Turn)]
+    assert call.outcome == 'interrupted'
+    assert turn.interrupted is True
+
+
+def test_same_text_without_is_error_leaves_call_and_turn_alone(tmp_path: Path) -> None:
+    records = _parse(_abort_file(tmp_path, is_error=False))
+    (call,) = [r for r in records if isinstance(r, ToolCall)]
+    (turn,) = [r for r in records if isinstance(r, Turn)]
+    assert call.outcome == 'ok'
+    assert turn.interrupted is False
+
+
+def test_tool_abort_ingests_both_corrections(tmp_path: Path, db: psycopg.Connection, cli_env: CliEnv) -> None:
+    target = cli_env.inbox / 'hostA' / 'pi' / 'proj' / 's.jsonl'
+    target.parent.mkdir(parents=True)
+    shutil.copy(_abort_file(tmp_path, is_error=True), target)
+    assert ingest(cli_env) == 0
+    rows = db.execute('select kind, count(*) from corrections where source = %s group by 1 order by 1', ('pi',))
+    assert rows.fetchall() == [('interrupted_call', 1), ('interrupted_turn', 1)]
+
+
+def test_tool_abort_turn_marks_a_no_result_sibling_call_interrupted(tmp_path: Path) -> None:
+    calls_json = (
+        '[{"type":"toolCall","id":"c1","name":"bash","arguments":{}},'
+        '{"type":"toolCall","id":"c2","name":"bash","arguments":{}}]'
+    )
+    result = (
+        '{"type":"message","id":"r1","parentId":"a1","timestamp":"2026-11-30T10:00:02.000Z",'
+        '"message":{"role":"toolResult","toolCallId":"c1","toolName":"bash",'
+        '"content":[{"type":"text","text":"Operation aborted"}],"isError":true}}'
+    )
+    records = _parse(_write(tmp_path, [SESSION, _asst('a1', None, 'p', 'm', calls_json), result]))
+    by_id = {r.source_call_id: r for r in records if isinstance(r, ToolCall)}
+    (turn,) = [r for r in records if isinstance(r, Turn)]
+    assert by_id['s1:c1'].outcome == 'interrupted'
+    assert by_id['s1:c2'].outcome == 'interrupted'
+    assert turn.interrupted is True

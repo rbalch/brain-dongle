@@ -81,6 +81,18 @@ def _parent(entry: dict[str, Any], by_id: dict[str, dict[str, Any]], session_id:
     return None
 
 
+def _is_tool_abort(result: dict[str, Any] | None) -> bool:
+    return result is not None and bool(result.get('isError')) and _text(result.get('content')) == TOOL_ABORTED_TEXT
+
+
+def _tool_aborted(message: dict[str, Any], results: dict[str, dict[str, Any]]) -> bool:
+    """True when a call in this assistant message came back as an aborted tool result."""
+    return any(
+        b.get('type') == 'toolCall' and b.get('id') is not None and _is_tool_abort(results.get(str(b['id'])))
+        for b in _blocks(message.get('content'))
+    )
+
+
 def _model(provider: Any, model: Any) -> str | None:
     return f'{provider}/{model}' if provider and model else None
 
@@ -112,7 +124,7 @@ def parse(path: Path, ctx: ParseContext) -> Iterator[Record]:
         model = None
         if assistant:
             model = _model(message.get('provider'), message.get('model')) or current_model
-        interrupted = assistant and message.get('stopReason') == ABORTED
+        interrupted = assistant and (message.get('stopReason') == ABORTED or _tool_aborted(message, results))
         turn_id = f'{session_id}:{entry["id"]}'
         ts = _ts(entry.get('timestamp'))
         turns.append(
@@ -141,7 +153,7 @@ def parse(path: Path, ctx: ParseContext) -> Iterator[Record]:
             if result is not None:
                 output = _text(result.get('content'))
                 is_error = bool(result.get('isError'))
-                if is_error and output == TOOL_ABORTED_TEXT:
+                if _is_tool_abort(result):
                     outcome = 'interrupted'
                 else:
                     outcome = 'error' if is_error else 'ok'
