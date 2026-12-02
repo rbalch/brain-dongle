@@ -32,8 +32,8 @@ def count(db: psycopg.Connection, table: LiteralString) -> int:
 
 
 def synthetic_inbox(env: CliEnv) -> None:
-    write(env, 'hostA/claude/p/s1.jsonl', '{"x":1}\n')
-    write(env, 'hostA/claude/p/s2.jsonl', '{"x":2}\n')
+    write(env, 'hostA/noparser/p/s1.jsonl', '{"x":1}\n')
+    write(env, 'hostA/noparser/p/s2.jsonl', '{"x":2}\n')
     write(env, 'hostB/codex/2026/r1.jsonl', '{"x":3}\n')
     write(env, 'hostA/_ship.json', json.dumps(SHIP))
 
@@ -85,7 +85,7 @@ def test_malformed_ship_is_a_parse_error_not_a_crash(
     db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write(cli_env, 'hostA/_ship.json', '{not json')
-    write(cli_env, 'hostA/claude/s.jsonl', 'x\n')
+    write(cli_env, 'hostA/noparser/s.jsonl', 'x\n')
     assert ingest(cli_env) == 0
     assert 'ok: landed 1 files, parsed 0, 1 parse errors' in capsys.readouterr().out
     row = db.execute('select status, parse_errors, error from ingest_runs').fetchone()
