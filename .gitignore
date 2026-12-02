@@ -72,3 +72,11 @@ review.json
 # task files — local working notes; the PR carries each shipped brief verbatim
 tasks/*
 !tasks/README.md
+
+# Collected data never lives in the repo (see AGENTS.md, Never)
+inbox/
+archive/
+data/
+*.db
+*.dump
+*.sql.zst*
