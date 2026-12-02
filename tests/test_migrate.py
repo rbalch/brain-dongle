@@ -83,6 +83,14 @@ EXPECTED: dict[str, dict[str, bool]] = {
         'file_version_id': False,
         'line': True,
     },
+    'pull_attempts': {
+        'id': False,
+        'host': False,
+        'started_at': False,
+        'finished_at': True,
+        'status': False,
+        'error': True,
+    },
     'shell_commands': {
         'id': False,
         'host': False,
@@ -148,13 +156,13 @@ def seed_call(
 
 def test_migrate_applies_then_noop(db: psycopg.Connection) -> None:
     versions = [r[0] for r in db.execute('select version from schema_migrations').fetchall()]
-    assert versions == ['0001_m1']
+    assert versions == ['0001_m1', '0002_pull']
     assert migrate(db, default_migrations_dir()) == []
 
 
 def test_migrate_on_empty_db_returns_applied(db: psycopg.Connection) -> None:
     reset_schema(db)
-    assert migrate(db, default_migrations_dir()) == ['0001_m1']
+    assert migrate(db, default_migrations_dir()) == ['0001_m1', '0002_pull']
     assert migrate(db, default_migrations_dir()) == []
 
 
@@ -235,6 +243,14 @@ TYPES: dict[str, dict[str, str]] = {
         'file_version_id': 'bigint',
         'line': 'integer',
     },
+    'pull_attempts': {
+        'id': 'bigint',
+        'host': 'text',
+        'started_at': TS,
+        'finished_at': TS,
+        'status': 'text',
+        'error': 'text',
+    },
     'shell_commands': {
         'id': 'bigint',
         'host': 'text',
@@ -265,6 +281,7 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     'ships': ('host', 'shipped_at'),
     'ingest_runs': ('id',),
     'alerts': ('id',),
+    'pull_attempts': ('id',),
     'sessions': ('id',),
     'turns': ('id',),
     'tool_calls': ('id',),
@@ -390,6 +407,8 @@ def test_check_constraints(db: psycopg.Connection) -> None:
     db.rollback()
     with pytest.raises(errors.CheckViolation):
         db.execute("insert into ingest_runs (status) values ('bogus')")
+    with pytest.raises(errors.CheckViolation):
+        db.execute("insert into pull_attempts (host, started_at, status) values ('h', now(), 'bogus')")
 
 
 def test_cascade_delete(db: psycopg.Connection) -> None:
