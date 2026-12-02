@@ -66,6 +66,8 @@ def config(cli_env: CliEnv, monkeypatch: pytest.MonkeyPatch) -> CliEnv:
     cli_env.config.write_text(CONFIG)
     monkeypatch.delenv('SERVICE_RESULT', raising=False)
     monkeypatch.delenv('EXIT_STATUS', raising=False)
+    monkeypatch.delenv('MONITOR_SERVICE_RESULT', raising=False)
+    monkeypatch.delenv('MONITOR_EXIT_STATUS', raising=False)
     return cli_env
 
 
@@ -117,6 +119,18 @@ def test_unit_failed(
     monkeypatch.setenv('SERVICE_RESULT', 'success')
     assert alert('--dry-run') == 0
     assert lines(capsys) == []
+
+
+def test_unit_failed_from_monitor_variables(
+    db: psycopg.Connection, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ship(db, 'box', 2)
+    ship(db, 'laptop', 2)
+    run_row(db, 24)
+    monkeypatch.setenv('MONITOR_SERVICE_RESULT', 'exit-code')
+    monkeypatch.setenv('MONITOR_EXIT_STATUS', '1')
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['ingest unit failed: exit-code (exit 1)']
 
 
 def test_unit_failed_not_added_to_failed_run(
@@ -497,3 +511,62 @@ def test_null_errors_print_unknown(db: psycopg.Connection, capsys: pytest.Captur
     run_row(db, 3, 'failed', error=None)
     assert alert('--dry-run') == 0
     assert lines(capsys) == ['ingest failed: unknown', 'box: a failed: unknown']
+
+
+def set_credential(env: CliEnv, content: str | None, name: str = 'slack-webhook') -> Path:
+    """Write the credential into a temp CREDENTIALS_DIRECTORY (nothing when content is None)."""
+    cred_dir = env.root / 'creds'
+    cred_dir.mkdir(exist_ok=True)
+    if content is not None:
+        (cred_dir / name).write_text(content)
+    env.config.write_text(f'slack_webhook_credential = "{name}"\n' + CONFIG)
+    return cred_dir
+
+
+def test_credential_delivers_and_records(
+    db: psycopg.Connection, config: CliEnv, stub_ok: Stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cred_dir = set_credential(config, stub_ok.url + '\n')
+    monkeypatch.setenv('CREDENTIALS_DIRECTORY', str(cred_dir))
+    broken_night(db)
+    assert alert() == 0
+    assert len(stub_ok.posts) == 1
+    assert stub_ok.posts[0][0] == SECRET_PATH
+    assert [r[3] for r in rows(db)] == [True, True, True]
+
+
+def test_credential_without_directory_env_fails_quietly(
+    db: psycopg.Connection,
+    config: CliEnv,
+    stub_ok: Stub,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cred_dir = set_credential(config, stub_ok.url)
+    monkeypatch.delenv('CREDENTIALS_DIRECTORY', raising=False)
+    broken_night(db)
+    assert alert() == 1
+    cap = capsys.readouterr()
+    assert cap.err.strip() != ''
+    for secret in (SECRET_PATH, stub_ok.url, str(cred_dir), str(config.root)):
+        assert secret not in cap.out + cap.err
+    assert stub_ok.posts == []
+    assert [r[3] for r in rows(db)] == [False, False, False]
+
+
+def test_credential_file_missing_fails_quietly(
+    db: psycopg.Connection,
+    config: CliEnv,
+    stub_ok: Stub,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cred_dir = set_credential(config, None)
+    monkeypatch.setenv('CREDENTIALS_DIRECTORY', str(cred_dir))
+    broken_night(db)
+    assert alert() == 1
+    cap = capsys.readouterr()
+    assert cap.err.strip() != ''
+    for secret in (SECRET_PATH, stub_ok.url, str(cred_dir), str(config.root)):
+        assert secret not in cap.out + cap.err
+    assert [r[3] for r in rows(db)] == [False, False, False]

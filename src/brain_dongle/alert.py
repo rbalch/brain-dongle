@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import os
 import unicodedata
 import urllib.error
 import urllib.request
@@ -106,10 +107,21 @@ def collect(
     return found
 
 
-def post(webhook_file: Path | None, lines: list[str]) -> None:
-    """POST the lines to the webhook named in `webhook_file`. Raises DeliveryError without the URL in it."""
+def webhook_path(cfg: Config) -> Path | None:
+    """Where the webhook URL lives: a systemd credential if configured, else the plain file, else nowhere."""
+    if cfg.slack_webhook_credential is None:
+        return cfg.slack_webhook_file
+    directory = os.environ.get('CREDENTIALS_DIRECTORY')
+    if not directory:
+        raise DeliveryError('webhook credential unavailable: CREDENTIALS_DIRECTORY is not set')
+    return Path(directory) / cfg.slack_webhook_credential
+
+
+def post(cfg: Config, lines: list[str]) -> None:
+    """POST the lines to the configured webhook. Raises DeliveryError without the URL or its path in it."""
+    webhook_file = webhook_path(cfg)
     if webhook_file is None:
-        raise DeliveryError('no slack_webhook_file configured')
+        raise DeliveryError('no slack webhook configured')
     try:
         url = webhook_file.read_text().strip()
     except (OSError, UnicodeDecodeError):

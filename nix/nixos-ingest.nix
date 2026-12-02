@@ -23,7 +23,7 @@ let
     archive = ${q cfg.archive}
   ''
   + lib.optionalString (cfg.slackWebhookFile != null) ''
-    slack_webhook_file = ${q cfg.slackWebhookFile}
+    slack_webhook_credential = "slack-webhook"
   ''
   + hostTables;
 in
@@ -54,7 +54,12 @@ in
     slackWebhookFile = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Path to a root-owned file holding the Slack webhook URL. Never read at eval time.";
+      description = ''
+        Path to a root-owned 0600 file holding the Slack webhook URL. systemd reads it as root and
+        passes it to the alert unit only, with LoadCredential. While that unit runs (a few seconds
+        nightly), other processes of the same user may be able to read its credentials directory.
+        Never read at eval time.
+      '';
     };
     resticBackup = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -95,8 +100,24 @@ in
         Type = "oneshot";
         User = cfg.user;
         ExecStart = [ "${exe} db migrate" "${exe} ingest" ];
-        # Runs whether or not ingest succeeded, so a failed night still alerts.
-        ExecStopPost = "${exe} alert";
+      };
+      # Alert runs whether or not ingest succeeded, so a failed night still alerts. It is its own
+      # unit because ExecStopPost has no $CREDENTIALS_DIRECTORY.
+      # A template: with both directives on one target, systemd 262 sets no MONITOR_* variables.
+      onSuccess = [ "bdongle-alert@success.service" ];
+      onFailure = [ "bdongle-alert@failure.service" ];
+    };
+
+    systemd.services."bdongle-alert@" = {
+      description = "Check braindongle health and post alerts to Slack";
+      after = [ "postgresql.service" "network-online.target" ];
+      wants = [ "postgresql.service" "network-online.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        User = cfg.user;
+        ExecStart = "${exe} alert";
+      } // lib.optionalAttrs (cfg.slackWebhookFile != null) {
+        LoadCredential = "slack-webhook:${cfg.slackWebhookFile}";
       };
     };
 
