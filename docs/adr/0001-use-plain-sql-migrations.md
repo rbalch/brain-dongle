@@ -36,7 +36,7 @@ not need yet, and its Python deps come from nixpkgs for the Nix package.
 
 ## Considered Options
 
-1. **Plain SQL + runner**: `migrations/NNNN_<slug>.sql`, applied in order, each in a transaction, recorded in `schema_migrations`.
+1. **Plain SQL + runner**: `src/brain_dongle/migrations/NNNN_<slug>.sql`, applied in order, each in a transaction, recorded in `schema_migrations`.
 2. **alembic**: needs SQLAlchemy, Python migration files, autogenerate against models we do not have.
 3. **yoyo-migrations**: small, but one more dependency for what the runner does.
 4. **dbmate**: a Go binary; one more tool in the flake and on brain-dongle.
@@ -54,7 +54,7 @@ dependency, and the files are the schema docs.
 
 ## Implementation Guidance
 
-* **Affected paths:** `migrations/`, `src/brain_dongle/db.py`, `src/brain_dongle/commands/db.py`
+* **Affected paths:** `src/brain_dongle/migrations/`, `src/brain_dongle/db.py`, `src/brain_dongle/commands/db.py`
 * **Pattern:** one transaction per file; a file once applied is never edited, and a change is a new file.
 * **Anti-pattern:** editing an applied migration; schema changes made outside a migration file.
 

@@ -1,0 +1,452 @@
+import shutil
+from importlib import resources
+from pathlib import Path
+from typing import LiteralString
+
+import psycopg
+import pytest
+from psycopg import errors
+
+from brain_dongle.db import default_migrations_dir, migrate
+from tests.conftest import assert_test_db
+
+TS = 'timestamp with time zone'
+
+# table -> {column: nullable}
+EXPECTED: dict[str, dict[str, bool]] = {
+    'raw_files': {'sha256': False, 'size': False, 'archive_path': False, 'first_seen': False},
+    'file_versions': {
+        'id': False,
+        'host': False,
+        'source': False,
+        'rel_path': False,
+        'sha256': False,
+        'seen_at': False,
+        'parsed_at': True,
+        'parse_error': True,
+    },
+    'ships': {'host': False, 'shipped_at': False, 'shipper_version': True, 'sources': False},
+    'ingest_runs': {
+        'id': False,
+        'started_at': False,
+        'finished_at': True,
+        'status': False,
+        'files_landed': False,
+        'files_parsed': False,
+        'parse_errors': False,
+        'error': True,
+    },
+    'alerts': {'id': False, 'sent_at': False, 'kind': False, 'host': True, 'message': False, 'delivered': False},
+    'sessions': {
+        'id': False,
+        'source': False,
+        'source_session_id': False,
+        'host': False,
+        'parent_session_id': True,
+        'cwd': True,
+        'git_branch': True,
+        'model': True,
+        'title': True,
+        'started_at': True,
+        'ended_at': True,
+        'file_version_id': False,
+        'meta': True,
+    },
+    'turns': {
+        'id': False,
+        'session_id': False,
+        'source': False,
+        'source_turn_id': False,
+        'parent_source_turn_id': True,
+        'seq': False,
+        'role': False,
+        'ts': True,
+        'text': True,
+        'interrupted': False,
+        'model': True,
+        'file_version_id': False,
+        'line': True,
+        'raw': True,
+    },
+    'tool_calls': {
+        'id': False,
+        'turn_id': False,
+        'source': False,
+        'source_call_id': False,
+        'name': False,
+        'input': True,
+        'output': True,
+        'is_error': True,
+        'outcome': False,
+        'denied_by': True,
+        'ts': True,
+        'file_version_id': False,
+        'line': True,
+    },
+    'shell_commands': {
+        'id': False,
+        'host': False,
+        'source_command_id': False,
+        'ts': False,
+        'duration_ms': True,
+        'exit_code': True,
+        'command': False,
+        'cwd': True,
+        'shell_session': True,
+        'hostname': True,
+        'deleted_at': True,
+        'file_version_id': False,
+    },
+}
+
+
+def one(db: psycopg.Connection, sql: LiteralString, params: tuple = ()) -> tuple:
+    row = db.execute(sql, params).fetchone()
+    assert row is not None
+    return row
+
+
+def seed_file_version(db: psycopg.Connection) -> int:
+    db.execute("insert into raw_files (sha256, size, archive_path) values ('abc', 1, '/a') on conflict do nothing")
+    row = one(
+        db, "insert into file_versions (host, source, rel_path, sha256) values ('h', 'claude', 'p', 'abc') returning id"
+    )
+    return row[0]
+
+
+def seed_session(db: psycopg.Connection, fv: int, sid: str = 's1') -> int:
+    row = one(
+        db,
+        "insert into sessions (source, source_session_id, host, file_version_id) values ('claude', %s, 'h', %s)"
+        ' returning id',
+        (sid, fv),
+    )
+    return row[0]
+
+
+def seed_turn(
+    db: psycopg.Connection, session: int, fv: int, tid: str = 't1', role: str = 'user', interrupted: bool = False
+) -> int:
+    row = one(
+        db,
+        'insert into turns (session_id, source, source_turn_id, seq, role, interrupted, file_version_id)'
+        " values (%s, 'claude', %s, 0, %s, %s, %s) returning id",
+        (session, tid, role, interrupted, fv),
+    )
+    return row[0]
+
+
+def seed_call(
+    db: psycopg.Connection, turn: int, fv: int, cid: str = 'c1', outcome: str = 'ok', denied_by: str | None = None
+) -> None:
+    db.execute(
+        'insert into tool_calls (turn_id, source, source_call_id, name, outcome, denied_by, file_version_id)'
+        " values (%s, 'claude', %s, 'Bash', %s, %s, %s)",
+        (turn, cid, outcome, denied_by, fv),
+    )
+
+
+def test_migrate_applies_then_noop(db: psycopg.Connection) -> None:
+    versions = [r[0] for r in db.execute('select version from schema_migrations').fetchall()]
+    assert versions == ['0001_m1']
+    assert migrate(db, default_migrations_dir()) == []
+
+
+def test_migrate_on_empty_db_returns_applied(db: psycopg.Connection) -> None:
+    db.execute('drop schema public cascade')
+    db.execute('create schema public')
+    assert migrate(db, default_migrations_dir()) == ['0001_m1']
+    assert migrate(db, default_migrations_dir()) == []
+
+
+TYPES: dict[str, dict[str, str]] = {
+    'raw_files': {'sha256': 'text', 'size': 'bigint', 'archive_path': 'text', 'first_seen': TS},
+    'file_versions': {
+        'id': 'bigint',
+        'host': 'text',
+        'source': 'text',
+        'rel_path': 'text',
+        'sha256': 'text',
+        'seen_at': TS,
+        'parsed_at': TS,
+        'parse_error': 'text',
+    },
+    'ships': {'host': 'text', 'shipped_at': TS, 'shipper_version': 'text', 'sources': 'jsonb'},
+    'ingest_runs': {
+        'id': 'bigint',
+        'started_at': TS,
+        'finished_at': TS,
+        'status': 'text',
+        'files_landed': 'integer',
+        'files_parsed': 'integer',
+        'parse_errors': 'integer',
+        'error': 'text',
+    },
+    'alerts': {
+        'id': 'bigint',
+        'sent_at': TS,
+        'kind': 'text',
+        'host': 'text',
+        'message': 'text',
+        'delivered': 'boolean',
+    },
+    'sessions': {
+        'id': 'bigint',
+        'source': 'text',
+        'source_session_id': 'text',
+        'host': 'text',
+        'parent_session_id': 'bigint',
+        'cwd': 'text',
+        'git_branch': 'text',
+        'model': 'text',
+        'title': 'text',
+        'started_at': TS,
+        'ended_at': TS,
+        'file_version_id': 'bigint',
+        'meta': 'jsonb',
+    },
+    'turns': {
+        'id': 'bigint',
+        'session_id': 'bigint',
+        'source': 'text',
+        'source_turn_id': 'text',
+        'parent_source_turn_id': 'text',
+        'seq': 'integer',
+        'role': 'text',
+        'ts': TS,
+        'text': 'text',
+        'interrupted': 'boolean',
+        'model': 'text',
+        'file_version_id': 'bigint',
+        'line': 'integer',
+        'raw': 'jsonb',
+    },
+    'tool_calls': {
+        'id': 'bigint',
+        'turn_id': 'bigint',
+        'source': 'text',
+        'source_call_id': 'text',
+        'name': 'text',
+        'input': 'jsonb',
+        'output': 'text',
+        'is_error': 'boolean',
+        'outcome': 'text',
+        'denied_by': 'text',
+        'ts': TS,
+        'file_version_id': 'bigint',
+        'line': 'integer',
+    },
+    'shell_commands': {
+        'id': 'bigint',
+        'host': 'text',
+        'source_command_id': 'text',
+        'ts': TS,
+        'duration_ms': 'bigint',
+        'exit_code': 'integer',
+        'command': 'text',
+        'cwd': 'text',
+        'shell_session': 'text',
+        'hostname': 'text',
+        'deleted_at': TS,
+        'file_version_id': 'bigint',
+    },
+}
+
+UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
+    'file_versions': {('host', 'source', 'rel_path', 'sha256')},
+    'sessions': {('source', 'source_session_id')},
+    'turns': {('source', 'source_turn_id')},
+    'tool_calls': {('source', 'source_call_id')},
+    'shell_commands': {('host', 'source_command_id')},
+}
+
+PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
+    'raw_files': ('sha256',),
+    'file_versions': ('id',),
+    'ships': ('host', 'shipped_at'),
+    'ingest_runs': ('id',),
+    'alerts': ('id',),
+    'sessions': ('id',),
+    'turns': ('id',),
+    'tool_calls': ('id',),
+    'shell_commands': ('id',),
+}
+
+
+def key_columns(db: psycopg.Connection, contype: str) -> dict[str, set[tuple[str, ...]]]:
+    rows = db.execute(
+        'select c.conrelid::regclass::text, array(select a.attname::text from unnest(c.conkey) with ordinality k(n, o)'
+        ' join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.n order by k.o)'
+        " from pg_constraint c where c.contype = %s and c.connamespace = 'public'::regnamespace",
+        (contype,),
+    ).fetchall()
+    found: dict[str, set[tuple[str, ...]]] = {}
+    for table, cols in rows:
+        found.setdefault(table, set()).add(tuple(cols))
+    return found
+
+
+def test_column_types(db: psycopg.Connection) -> None:
+    rows = db.execute(
+        "select table_name, column_name, data_type from information_schema.columns where table_schema = 'public'"
+    ).fetchall()
+    actual: dict[str, dict[str, str]] = {}
+    for table, column, data_type in rows:
+        actual.setdefault(table, {})[column] = data_type
+    for table, columns in TYPES.items():
+        assert actual[table] == columns, table
+
+
+def test_primary_and_unique_keys(db: psycopg.Connection) -> None:
+    primary = key_columns(db, 'p')
+    for table, cols in PRIMARY_KEYS.items():
+        assert primary[table] == {cols}, table
+    unique = key_columns(db, 'u')
+    for table in set(TYPES) | set(unique):
+        assert unique.get(table, set()) == UNIQUE_KEYS.get(table, set()), table
+
+
+def test_parent_session_fk_sets_null(db: psycopg.Connection) -> None:
+    row = one(
+        db,
+        "select confdeltype from pg_constraint where conrelid = 'sessions'::regclass and contype = 'f'"
+        " and conkey = (select array_agg(attnum) from pg_attribute where attrelid = 'sessions'::regclass"
+        " and attname = 'parent_session_id')",
+    )
+    assert row[0] == 'n'
+    fv = seed_file_version(db)
+    parent = seed_session(db, fv, 'p')
+    child = one(
+        db,
+        'insert into sessions (source, source_session_id, host, file_version_id, parent_session_id)'
+        " values ('claude', 'c', 'h', %s, %s) returning id",
+        (fv, parent),
+    )[0]
+    db.execute('delete from sessions where id = %s', (parent,))
+    assert one(db, 'select parent_session_id from sessions where id = %s', (child,))[0] is None
+
+
+def test_failed_migration_rolls_back_alone(db: psycopg.Connection, tmp_path: Path) -> None:
+    shutil.copy(default_migrations_dir() / '0001_m1.sql', tmp_path / '0001_m1.sql')
+    db.execute('drop schema public cascade')
+    db.execute('create schema public')
+    (tmp_path / '0002_bad.sql').write_text('create table half (x int); select 1/0;')
+    (tmp_path / '0003_after.sql').write_text('create table after (x int);')
+    with pytest.raises(errors.DivisionByZero):
+        migrate(db, tmp_path)
+    assert one(db, "select to_regclass('half')")[0] is None
+    assert one(db, "select to_regclass('after')")[0] is None
+    assert [r[0] for r in db.execute('select version from schema_migrations')] == ['0001_m1']
+
+
+def test_migration_and_its_record_commit_together(db: psycopg.Connection, tmp_path: Path) -> None:
+    # The file succeeds, then the runner's own bookkeeping insert fails (the file already took the version).
+    # Without a per-file transaction, `half` would stay behind even though the migration is not recorded.
+    shutil.copy(default_migrations_dir() / '0001_m1.sql', tmp_path / '0001_m1.sql')
+    db.execute('drop schema public cascade')
+    db.execute('create schema public')
+    (tmp_path / '0002_dup.sql').write_text(
+        "create table half (x int); insert into schema_migrations (version) values ('0002_dup');"
+    )
+    with pytest.raises(errors.UniqueViolation):
+        migrate(db, tmp_path)
+    assert one(db, "select to_regclass('half')")[0] is None
+    assert [r[0] for r in db.execute('select version from schema_migrations')] == ['0001_m1']
+
+
+def test_columns_and_nullability(db: psycopg.Connection) -> None:
+    rows = db.execute(
+        "select table_name, column_name, is_nullable from information_schema.columns where table_schema = 'public'"
+    ).fetchall()
+    actual: dict[str, dict[str, bool]] = {}
+    for table, column, nullable in rows:
+        actual.setdefault(table, {})[column] = nullable == 'YES'
+    for table, columns in EXPECTED.items():
+        assert actual[table] == columns, table
+    views = [r[0] for r in db.execute("select table_name from information_schema.views where table_schema='public'")]
+    assert 'corrections' in views
+
+
+def test_unique_session(db: psycopg.Connection) -> None:
+    fv = seed_file_version(db)
+    seed_session(db, fv)
+    with pytest.raises(errors.UniqueViolation):
+        seed_session(db, fv)
+
+
+def test_check_constraints(db: psycopg.Connection) -> None:
+    fv = seed_file_version(db)
+    session = seed_session(db, fv)
+    turn = seed_turn(db, session, fv)
+    db.commit()
+    with pytest.raises(errors.CheckViolation):
+        seed_call(db, turn, fv, 'x1', outcome='bogus')
+    db.rollback()
+    with pytest.raises(errors.CheckViolation):
+        seed_turn(db, session, fv, 'bad', role='bogus')
+    db.rollback()
+    with pytest.raises(errors.CheckViolation):
+        seed_call(db, turn, fv, 'x2', outcome='denied', denied_by='bogus')
+    db.rollback()
+    with pytest.raises(errors.CheckViolation):
+        db.execute("insert into ingest_runs (status) values ('bogus')")
+
+
+def test_cascade_delete(db: psycopg.Connection) -> None:
+    fv = seed_file_version(db)
+    session = seed_session(db, fv)
+    seed_call(db, seed_turn(db, session, fv), fv)
+    db.execute('delete from sessions where id = %s', (session,))
+    assert one(db, 'select count(*) from turns')[0] == 0
+    assert one(db, 'select count(*) from tool_calls')[0] == 0
+
+
+def test_turn_fk_to_file_versions(db: psycopg.Connection) -> None:
+    fv = seed_file_version(db)
+    session = seed_session(db, fv)
+    with pytest.raises(errors.ForeignKeyViolation):
+        seed_turn(db, session, fv + 1000)
+
+
+def test_raw_files_first_seen_default(db: psycopg.Connection) -> None:
+    db.execute("insert into raw_files (sha256, size, archive_path) values ('z', 1, '/z')")
+    row = one(db, "select first_seen is not null and first_seen <= now() from raw_files where sha256 = 'z'")
+    assert row[0] is True
+
+
+def test_corrections_view(db: psycopg.Connection) -> None:
+    fv = seed_file_version(db)
+    session = seed_session(db, fv)
+    turn = seed_turn(db, session, fv, 't1')
+    seed_turn(db, session, fv, 't2', interrupted=True)
+    seed_call(db, turn, fv, 'c1', outcome='denied', denied_by='user')
+    seed_call(db, turn, fv, 'c2', outcome='interrupted')
+    seed_call(db, turn, fv, 'c3', outcome='ok')
+    seed_call(db, turn, fv, 'c4', outcome='error')
+    seed_call(db, turn, fv, 'c5', outcome='unknown')
+    rows = db.execute('select kind, count(*) from corrections group by kind').fetchall()
+    assert dict(rows) == {'denied_call': 1, 'interrupted_call': 1, 'interrupted_turn': 1}
+    assert one(db, 'select count(*) from corrections')[0] == 3
+    ids = {r[0] for r in db.execute("select tool_call_id from corrections where kind <> 'interrupted_turn'")}
+    assert ids == {r[0] for r in db.execute("select id from tool_calls where outcome in ('denied', 'interrupted')")}
+    plain_turn = one(db, "select id from turns where source_turn_id = 't1'")[0]
+    assert (
+        db.execute(
+            "select 1 from corrections where kind = 'interrupted_turn' and turn_id = %s", (plain_turn,)
+        ).fetchone()
+        is None
+    )
+    cols = [d.name for d in db.execute('select * from corrections').description or []]
+    assert cols == ['kind', 'source', 'session_id', 'turn_id', 'tool_call_id', 'ts', 'denied_by']
+
+
+def test_default_migrations_dir_has_0001() -> None:
+    assert (Path(default_migrations_dir()) / '0001_m1.sql').is_file()
+    assert resources.files('brain_dongle').joinpath('migrations', '0001_m1.sql').is_file()
+
+
+def test_assert_test_db() -> None:
+    assert_test_db('postgresql:///braindongle_test')
+    for bad in ('postgresql:///braindongle', 'postgresql://u:p@h/braindongle?x=1'):
+        with pytest.raises(pytest.UsageError):
+            assert_test_db(bad)

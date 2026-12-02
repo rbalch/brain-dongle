@@ -52,7 +52,7 @@ Seams:
 - **Raw is immutable.** Archive files are written once (temp file, fsync, rename) and never
   rewritten. The inbox only grows.
 
-### Schema (one migration, `migrations/0001_m1.sql`)
+### Schema (one migration, `src/brain_dongle/migrations/0001_m1.sql`)
 
 | Table | Key | Holds |
 |---|---|---|
