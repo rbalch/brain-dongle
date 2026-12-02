@@ -1,0 +1,58 @@
+name: CI
+
+# The same gate as `make check`, in the same order, as separate steps so a red build
+# names which stage failed:
+#
+#   controls      prove the rules bite
+#   views --check prove the generated view is current
+#   governance    prove nothing drifted
+#   entries       prove the ledger and preferences entries are well formed
+#   test          prove the harness itself works
+#
+# Do not reorder these. Running `governance` before `controls` would report drift in a
+# tree whose rules were never executed.
+
+# Gitflow with epics: task PRs target epic-<slug> (or, stacked, the branch of the task they
+# depend on), each epic lands on develop by a landing PR, and develop -> main is a human's PR.
+# So every pull request runs the gate, whatever its base. Pushes run only on main and develop:
+# an epic's tip is already checked by the next task PR's run and by its landing PR's run.
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: make check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        # --locked fails rather than silently resolving something new, so CI tests the
+        # dependency set that was committed.
+        run: uv sync --locked
+
+      - name: Controls
+        run: make controls
+
+      - name: Views are current
+        run: uv run python governance/scripts/build_views.py --check
+
+      - name: Governance
+        run: make governance
+
+      - name: Ledger entries
+        run: make entries-check
+
+      - name: Tests
+        run: make test
