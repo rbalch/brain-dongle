@@ -91,7 +91,8 @@ means defaults and no expected hosts). `$BDONGLE_DATABASE_URL` overrides `databa
 database_url = "postgresql:///braindongle"
 inbox = "/var/lib/braindongle/inbox"
 archive = "/var/lib/braindongle/archive"
-slack_webhook_file = "/etc/bdongle/slack-webhook"   # root-owned, readable by ryan; never logged
+slack_webhook_credential = "slack-webhook"   # systemd credential name; never logged
+# slack_webhook_file = "/etc/bdongle/slack-webhook"   # alternative outside systemd; set only one
 [hosts.brain-dongle]
 max_silent_nights = 1
 [hosts.x1]
@@ -145,7 +146,7 @@ features (threads, DMs, replies).
 - Silent-host threshold is per host: 1 night for always-on boxes, 3 for laptops (Ryan; P-1202-alert-thresholds-are-per-host, pending).
 - Boxes pick up the modules only from `main`: release PR first, then the nixos input (Ryan; P-1202-nixos-builds-braindongle-from-main-only, pending).
 - Migrations are plain numbered SQL files with a small runner, not alembic: ADR-0001.
-- Slack goes through an incoming webhook, not a bot. Alerts and the later recap only post. The URL lives in a root-owned file, the same pattern as `/etc/restic-password`.
+- Slack goes through an incoming webhook, not a bot. Alerts and the later recap only post. The URL lives in a root-only (0600) file and reaches the alert unit through systemd `LoadCredential`, so the file stays root-only and only the alert unit receives it. While that unit runs (a few seconds nightly), other processes of the same user may be able to read its credentials directory.
 - The nixos repo takes this flake as an input, the same pattern as ouija: `homeManagerModules.shipper`, `nixosModules.ingest`.
 - The inbox mirrors without `--delete`. Files that age out on a host stay, which closes a data-loss path for about 11 MB a month.
 - The brief's local archive (restic-backed, so it reaches the NAS) replaces the NAS archive in `decisions.md`.
@@ -187,6 +188,7 @@ seven nights.
 - Claude `--resume` may copy message uuids into a new session file, and upsert-by-uuid then
   moves the turn to the newer session. Accepted for M1; revisit with episodes.
 - Which channel the webhook posts to (Ryan, when creating the webhook).
+- Resolved: webhook vs bot. Webhook, chosen by Ryan on 2026-12-02.
 
 ## Epic branch
 

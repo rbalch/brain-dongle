@@ -25,13 +25,19 @@ def run(args: argparse.Namespace) -> int:
     failure: str | None = None
     try:
         with db.connect(cfg.database_url) as conn:
-            found = alert.collect(conn, cfg, now, os.environ.get('SERVICE_RESULT'), os.environ.get('EXIT_STATUS'))
+            found = alert.collect(
+                conn,
+                cfg,
+                now,
+                os.environ.get('SERVICE_RESULT') or os.environ.get('MONITOR_SERVICE_RESULT'),
+                os.environ.get('EXIT_STATUS') or os.environ.get('MONITOR_EXIT_STATUS'),
+            )
             for a in found:
                 print(a.message)
             if args.dry_run or not found:
                 return 0
             try:
-                alert.post(cfg.slack_webhook_file, [a.message for a in found])
+                alert.post(cfg, [a.message for a in found])
             except alert.DeliveryError as exc:
                 failure = str(exc)
             with conn.transaction():

@@ -41,6 +41,7 @@ let
   c = nixos.config;
   cNull = nixosNull.config;
   svc = c.systemd.services.bdongle-ingest;
+  alertSvc = c.systemd.services."bdongle-alert@";
   execStarts = lib.toList svc.serviceConfig.ExecStart;
   configText = c.environment.etc."bdongle/config.toml".text;
   configTextNull = cNull.environment.etc."bdongle/config.toml".text;
@@ -98,12 +99,28 @@ in
       lib.length execStarts == 2
       && has "bdongle db migrate" (lib.elemAt execStarts 0)
       && has "bdongle ingest" (lib.elemAt execStarts 1)))
-    (t "alert in ExecStopPost" (has "bdongle alert" (toString svc.serviceConfig.ExecStopPost)))
+    (t "alert unit runs bdongle alert" (has "bdongle alert" (toString alertSvc.serviceConfig.ExecStart)))
+    (t "alert unit user" (alertSvc.serviceConfig.User == "testuser"))
+    (t "alert unit oneshot" (alertSvc.serviceConfig.Type == "oneshot"))
+    (t "alert unit has no timer" (!(c.systemd.timers ? "bdongle-alert@")))
+    (t "ingest OnSuccess alert" (lib.toList svc.unitConfig.OnSuccess == [ "bdongle-alert@success.service" ]))
+    (t "ingest OnFailure alert" (lib.toList svc.unitConfig.OnFailure == [ "bdongle-alert@failure.service" ]))
+    (t "alert unit after postgres and network" (
+      lib.all (u: lib.elem u alertSvc.after) [ "postgresql.service" "network-online.target" ]))
+    (t "alert unit wants postgres and network" (
+      lib.all (u: lib.elem u alertSvc.wants) [ "postgresql.service" "network-online.target" ]))
+    (t "ingest has no ExecStopPost" (!(svc.serviceConfig ? ExecStopPost)))
+    (t "alert unit LoadCredential" (
+      lib.toList alertSvc.serviceConfig.LoadCredential == [ "slack-webhook:/etc/bdongle/synthetic-webhook" ]))
+    (t "ingest has no LoadCredential" (!(svc.serviceConfig ? LoadCredential)))
     (t "snake_case key" (has "max_silent_nights = 3" configText))
     (t "no camelCase key" (!has "maxSilentNights" configText))
     (t "hosts tables" (has "[hosts.alpha]" configText && has "[hosts.beta]" configText))
-    (t "webhook path present" (has "slack_webhook_file = \"/etc/bdongle/synthetic-webhook\"" configText))
-    (t "webhook key omitted when null" (!has "slack_webhook_file" configTextNull))
+    (t "webhook credential key present" (has "slack_webhook_credential = \"slack-webhook\"" configText))
+    (t "webhook file key absent when set" (!has "slack_webhook_file" configText))
+    (t "webhook keys omitted when null" (
+      !has "slack_webhook_file" configTextNull && !has "slack_webhook_credential" configTextNull))
+    (t "LoadCredential absent when null" (!(cNull.systemd.services."bdongle-alert@".serviceConfig ? LoadCredential)))
     (t "restic keeps existing and adds archive" (
       lib.elem "/var/lib/braindongle/archive" c.services.restic.backups.home.paths
       && lib.elem "/var/lib/synthetic-existing" c.services.restic.backups.home.paths))
