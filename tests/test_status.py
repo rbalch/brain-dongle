@@ -35,7 +35,7 @@ def test_status_rows_and_footer(db: psycopg.Connection, cli_env: CliEnv, capsys:
     cli_env.config.write_text('[hosts.laptop]\nmax_silent_nights = 3\n')
     write(cli_env, 'hostA/claude/p/s1.jsonl', '{"x":1}\n')
     write(cli_env, 'hostA/claude/p/s2.jsonl', '{"x":2}\n')
-    write(cli_env, 'hostA/atuin/history.db', 'db')
+    write(cli_env, 'hostA/atuin/records.db', 'db')
     write(cli_env, 'hostA/_ship.json', json.dumps(SHIP))
     assert ingest(cli_env) == 0
     out = status(capsys).splitlines()
