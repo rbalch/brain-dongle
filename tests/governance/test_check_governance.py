@@ -7,7 +7,11 @@ that always agrees with the build.
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
+
 import check_governance as cg
+import pytest
 
 from .ledger import ControlSpec, Ledger
 
@@ -176,6 +180,32 @@ def test_check_4_finds_a_pragma_outside_the_controls_directory(ledger: Ledger) -
 
     assert codes(failures) == [4]
     assert failures[0].file == 'src/app/sneaky.py'
+
+
+@pytest.mark.parametrize('stray', ['.claude/worktrees/agent-x/controls/fitness/new.py', '.direnv/python/x.py'])
+def test_check_4_skips_agent_worktrees_and_direnv_outside_git(ledger: Ledger, stray: str) -> None:
+    """A worktree is another checkout; its pragmas are that branch's business, not this one's."""
+    ledger.control(stray, PRAGMA.format(id='DEC-1'))
+    ledger.decision('DEC-1', status='draft')
+
+    assert cg.check_4_pragmas_resolve(ledger.load()) == []
+
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+
+
+def test_check_4_in_a_git_repo_scans_tracked_and_untracked_but_not_ignored(ledger: Ledger) -> None:
+    git(ledger.root, 'init', '-q')
+    (ledger.root / '.gitignore').write_text('scratch/\n', encoding='utf-8')
+    ledger.control('scratch/ignored.py', PRAGMA.format(id='DEC-404'))
+    ledger.control('src/untracked.py', PRAGMA.format(id='DEC-405'))
+    ledger.control('src/tracked.py', PRAGMA.format(id='DEC-406'))
+    git(ledger.root, 'add', 'src/tracked.py')
+
+    failures = cg.check_4_pragmas_resolve(ledger.load())
+
+    assert sorted(failure.file or '' for failure in failures) == ['src/tracked.py', 'src/untracked.py']
 
 
 # --- Check 5: content hashes for comment-less controls ---------------------------
@@ -348,3 +378,15 @@ def test_every_failure_names_the_problem_and_a_remedy(ledger: Ledger) -> None:
         assert failure.remedy
         assert rendered.startswith('FAIL [check ')
         assert '->' in rendered
+
+
+def test_no_suite_flag_skips_check_9_only(ledger: Ledger, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`make check` runs the suite itself, so it passes --no-suite to avoid running it twice."""
+    ledger.generate()
+    calls: list[str] = []
+    monkeypatch.setattr(cg, 'check_9_suite_runs', lambda: calls.append('suite') or [])
+
+    assert cg.main(['--no-suite']) == 0
+    assert calls == []
+    assert cg.main([]) == 0
+    assert calls == ['suite']

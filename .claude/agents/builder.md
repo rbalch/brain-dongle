@@ -15,11 +15,11 @@ freely and small.
 
 You were spawned with worktree isolation: your working directory is a fresh checkout
 under `.claude/worktrees/`, on its own branch off the orchestrator's `develop`. Your brief
-names the base you build on, the spec's epic branch or a stacked task's branch. Two things
+names the base you build on, the spec's epic branch, a stacked task's branch, or `origin/develop` for a release fix. Two things
 are missing from it and both are yours to fix before you start:
 
 ```bash
-git reset --hard <base>   # the base your brief names: origin/epic-<slug>, or a stacked task's branch
+git reset --hard <base>   # the base your brief names: origin/epic-<slug>, a stacked task's branch, or origin/develop
 pwd                 # record this; the orchestrator needs the path for the reviewers
 command -v codegraph >/dev/null && codegraph init   # per-checkout graph; skipped where codegraph is not installed
 uv sync             # the venv is per-checkout too
@@ -57,14 +57,16 @@ Before any implementation:
    Test the behaviour at the task's boundary as the criterion states it, not the
    internals you plan to build. A criterion that cannot become a test is reported as
    such, not skipped silently.
-2. Run `ruff check`, `ruff format` and `ty check` on the new tests and fix them first, so
+2. Run `uv run ruff check`, `uv run ruff format` and `uv run ty check` on the new tests and fix them first, so
    lint cannot force edits after the red commit. Then commit
    the tests alone: `test(<id>): acceptance for <title>`.
 3. Run the suite. Record the failing output and the commit SHA. **This is the proof the
    reviewer checks**: the tests exist and fail before the implementation does.
 4. Run the task's **Try it** steps too, and record that they fail (command not found,
    import error, empty table). Try it is the other half of the contract: the tests prove
-   the boundary, Try it proves the thing a person runs.
+   the boundary, Try it proves the thing a person runs. The repo is public: Try it steps
+   and PR bodies use synthetic fixtures only and never quote real transcripts, shell
+   history, notes or DB rows.
 5. Now implement, however you like, until the tests pass **and** every Try it step
    produces what the task says it should. Run Try it as you go; it is the fastest way to
    see whether what you built is what was asked for.

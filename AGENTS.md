@@ -9,9 +9,9 @@ files kept forever, because the dataset, not any model, is the lasting asset: ev
 derived must be rebuildable from raw.
 
 **Project context lives one level up and is required reading before planning:**
-`../AGENTS.md`, then `../docs/README.md` (vision, decisions, architecture sketch, open
-questions, and the full brainstorm log in `../docs/grill.md`). That folder is not in git;
-read it by path. Codex and pi stop at this repo's root, so open those files explicitly.
+`/home/ryan/code/braindongle/AGENTS.md`, then `/home/ryan/code/braindongle/docs/README.md` (vision, decisions, architecture sketch, open
+questions, and the full brainstorm log in `/home/ryan/code/braindongle/docs/grill.md`). That folder is not in git;
+read it by absolute path (relative paths break inside worktrees). Codex and pi stop at this repo's root, so open those files explicitly.
 
 This repo runs a ledger governance harness: architectural rules live as decisions,
 each decision is backed by an executable control, and CI fails on drift. Read
@@ -39,13 +39,14 @@ disagreement.
 ## The contract
 
 - **Never edit code to evade a control.** If a rule blocks you and you think it is
-  wrong, supersede it: author `DEC-N+1`, set the old decision to `status: superseded`
-  with `superseded_by: DEC-N+1`, update the control and its pragma, run `make views`,
+  wrong, supersede it: author a new `DEC-M` (the next free id, `orchestrate` section 5's
+  id rule), set the old decision to `status: superseded` with `superseded_by: DEC-M`, update the control and its pragma, run `make views`,
   commit it together. A human reviews that diff. Changing a rule is a visible act, never
   a silent code tweak.
 - **New rules ship with controls.** A governing rule arrives with an executable control
   and its `governance: enforces DEC-N` pragma in the same change, or is explicitly
-  marked `enforcement: warn` with a justification.
+  marked `enforcement: warn` with a justification (a warn control prints its findings and
+  exits 0; the runner fails on any non-zero exit, `ledger-ops`).
 - **One behavior, one decision.** State a rule in exactly one decision and reference its
   ID elsewhere. Never restate a rule in two places.
 - **Do not author rules speculatively.** When asked to add a rule, apply the triage in
@@ -77,8 +78,8 @@ finding into the ledger instead of letting it evaporate.
   ├─ log sightings as new files under docs/ledger/ — orchestrator only, as its own PR on the chore chain
   ├─ a Bin 2 finding on its third sighting → control-author
   ├─ next task: dependencies merged, or stacked on their open PR's branch
-  ├─ reviewed, CI green, Copilot handled → you merge the PR into the epic branch
-  └─ at spec end, or sooner if it grows (~4–10 merged PRs, a guide) → a landing PR, epic → develop, the human approves
+  ├─ reviewed, CI green → you merge the PR into the epic branch
+  └─ at spec end, or sooner if it grows (~4–10 merged PRs, a guide) → a landing PR, epic → develop, Ryan merges
 ```
 
 **Tests at the acceptance boundary come first.** The task file's acceptance criteria
@@ -99,9 +100,12 @@ that depends on an open task stacks: it branches off that task's reviewed branch
 its PR targets it. Nothing builds on an unbuilt or unreviewed branch. The epic lands
 on `develop` by a landing PR from the epic branch itself, at spec end or sooner if it grows
 (`orchestrate` section 9 has the guide and the draft-landing exemption). Landing
-PRs are the only PRs of the epic a human approves, reviewed for blockers only, rule and
-security changes aside; push back on direction at the spec, before the build.
-`develop` to `main` is a human's PR. The flow is in the `orchestrate` skill.
+PRs are the only PRs of the epic a human approves: Ryan reviews and merges them, for
+blockers only, rule and security changes aside; push back on direction at the spec,
+before the build. No PR requests reviewers. `main` is what Ryan's NixOS boxes build from:
+`develop` → `main` is a release PR, opened only when Ryan asks (`orchestrate` section 10),
+and Ryan merges it. Agents never push, commit or merge to `main` or `develop`. Work starts
+from `develop`. The flow is in the `orchestrate` skill.
 
 **The triage step is the point, and it is the one people skip.** A loop that fixes
 findings and forgets them is exactly the problem the harness exists to solve: the
@@ -117,8 +121,6 @@ Skipping triage means running the experiment while discarding the data.
 | `builder` (agent) | One task, in a worktree. Acceptance tests first. Never evades a control. |
 | `boundary-reviewer` (agent) | Live rules and this project's architectural seams. Reports; never edits. |
 | `reviewer` (agent) | Red-then-green proof, correctness, tests, maintainability. Owns `review.md` / `review.json`. |
-| `pr-feedback` (skill) | Copilot threads on open PRs: judge, fix, restack the stack, reply, resolve, merge into the epic, triage. |
-| `thread-judge` (agent) | One PR's Copilot threads: reproduce each, recommend fix or decline. Edits nothing. |
 | `finding-triage` (skill) | Sort one dislike into a bin. Apply the rule of three. |
 | `control-author` (agent) | Turn a thrice-sighted Bin 2 finding into a decision plus control. |
 | `ledger-ops` (skill) | Harness mechanics: author, supersede, add a control, debug a red gate. |
@@ -148,7 +150,7 @@ change was made.
 
 ## Architectural shape
 
-Planned shape (nothing is built yet; `../docs/architecture-sketch.md` has the full
+Planned shape (nothing is built yet; `/home/ryan/code/braindongle/docs/architecture-sketch.md` has the full
 picture). Two machines do different work, and every stage is idempotent.
 
 ```
@@ -188,6 +190,8 @@ Spark over HTTP, and brain-dongle code never needs a GPU.
 - Never put live Postgres data on the NAS (SMB). The NAS gets dumps and archives only.
 - Never commit real collected data: transcripts, shell history, notes, dumps, or excerpts
   of them. The repo is public. Test fixtures are synthetic, written by hand or generated.
+  Try it steps and PR bodies use synthetic fixtures only and never quote real transcripts,
+  shell history, notes or DB rows.
 - Never add infrastructure the data doesn't need yet (no k8s, no Kafka, no extra services).
 - Never hand-edit a generated file (`governance/views/**`, `governance/registry.json`).
 - Never edit a control to make a failing change pass.
@@ -210,7 +214,7 @@ export the modules it imports (Home Manager shipper, NixOS ingest), the same pat
 on `:8080`. Hosts reach home over LAN or Tailscale. NAS is mounted over SMB at `/mnt/unas`.
 atuin is live on brain-dongle and cortex (DB at `~/.atuin/data/history.db`).
 
-**First milestone (proposed, see `../docs/decisions.md`).** Nightly collector + raw store:
+**First milestone (proposed, see `/home/ryan/code/braindongle/docs/decisions.md`).** Nightly collector + raw store:
 Claude Code, pi and Codex transcripts plus atuin history from all hosts, landed, archived
 and parsed into records. Done = seven quiet nights and `bdongle status` showing counts per
 host and source. No episodes, vectors or lessons yet.
@@ -240,10 +244,10 @@ abandoned 2023-2025 project; its history was wiped and nothing carries over.
   the answer reaches past the case at hand. Use the list to propose, not only to answer:
   when planning, suggest what it implies that the human has not asked for.
 
-### Outside PR feedback: worth fixing now?
+### Ryan's PR asks: worth fixing now?
 
 Every review brief names its stage: `local-build` or `pr-feedback`. Use `pr-feedback`
-for outside feedback on a PR targeting `develop` or `main`, including landing PRs,
+for fixes Ryan asks for on a landing or release PR (`orchestrate` sections 9 and 10),
 and for every review of the resulting fixes. A fix made on a task branch for such a
 PR keeps that stage. Local builds and ordinary task PRs into epic branches use
 `local-build`: keep their current fix loop and 5/5 target.

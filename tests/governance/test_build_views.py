@@ -210,6 +210,55 @@ def test_check_reports_a_diff_naming_the_file(ledger: Ledger, capsys: pytest.Cap
     assert 'make views' in captured
 
 
+# --- Enum fields ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('field', 'decision_kwargs', 'control_kwargs', 'allowed'),
+    [
+        ('status', {'status': 'acepted'}, {}, 'accepted, draft, superseded'),
+        ('kind', {'kind': 'constriant'}, {}, 'constraint, negative, preserved'),
+        ('type', {}, {'type': 'fitness'}, 'config, fitness_fn, lint, policy, test'),
+        ('enforcement', {}, {'enforcement': 'blocks'}, 'block, warn'),
+        ('pragma', {}, {'pragma': 'suported'}, 'external, supported'),
+    ],
+)
+def test_a_typo_in_an_enum_field_is_rejected(
+    ledger: Ledger, field: str, decision_kwargs: dict, control_kwargs: dict, allowed: str
+) -> None:
+    """A misspelt value must fail loudly: `status: acepted` would silently drop the rule."""
+    path = ledger.decision('DEC-1', controls=[ControlSpec(path='a.py', **control_kwargs)], **decision_kwargs)
+    bad = next(iter({**decision_kwargs, **control_kwargs}.values()))
+
+    with pytest.raises(bv.DecisionError) as excinfo:
+        bv.parse_decision(path)
+
+    message = str(excinfo.value)
+    assert path.name in message
+    assert f'`{field}`' in message
+    assert repr(bad) in message
+    assert allowed in message
+
+
+def test_every_documented_enum_value_parses(ledger: Ledger) -> None:
+    for i, (status, kind) in enumerate([('accepted', 'constraint'), ('draft', 'negative'), ('accepted', 'preserved')]):
+        ledger.decision(f'DEC-{i}', status=status, kind=kind)
+    ledger.decision('DEC-8', status='superseded', superseded_by='DEC-0')
+    controls = [
+        ControlSpec(path=f'{t}.py', type=t, enforcement=e, pragma=p)
+        for t, e, p in [
+            ('lint', 'block', 'supported'),
+            ('fitness_fn', 'warn', 'external'),
+            ('test', 'block', 'supported'),
+            ('policy', 'block', 'supported'),
+            ('config', 'warn', 'external'),
+        ]
+    ]
+    ledger.decision('DEC-9', controls=controls)
+
+    assert len(ledger.load()) == 5
+
+
 # --- Malformed decisions --------------------------------------------------------
 
 

@@ -139,3 +139,45 @@ def test_no_plan_arg_means_every_plan(tmp_path: Path) -> None:
     write_task(tmp_path / 'tasks' / 'beta', 'B-01')
     (tmp_path / 'tasks' / 'README.md').write_text('# tasks')
     assert [p.name for p in ts.plan_dirs(tmp_path / 'tasks')] == ['alpha', 'beta']
+
+
+def pr(number: int, title: str, state: str, base: str, head: str) -> dict:
+    return {'number': number, 'title': title, 'state': state, 'baseRefName': base, 'headRefName': head, 'url': ''}
+
+
+def test_pr_index_ignores_prs_from_another_plan_with_the_same_prefix() -> None:
+    """An old plan's merged `T-01:` must not mark a new plan's T-01 done."""
+    prs = [
+        pr(1, 'T-01: old plan', 'MERGED', 'epic-old', 't-01-old'),
+        pr(2, 'T-02: old plan', 'MERGED', 'epic-old', 't-02-old'),
+        pr(3, 'T-01: new plan', 'OPEN', 'epic-new', 't-01-new'),
+    ]
+    index = ts.pr_index(prs, epic='epic-new')
+    assert {tid: p['number'] for tid, p in index.items()} == {'T-01': 3}
+
+
+def test_pr_index_follows_a_stack_above_the_epic() -> None:
+    prs = [
+        pr(1, 'T-01: a', 'OPEN', 'epic-new', 't-01'),
+        pr(2, 'T-02: b', 'OPEN', 't-01', 't-02'),
+        pr(3, 'T-03: c', 'OPEN', 't-02', 't-03'),
+        pr(4, 'T-04: elsewhere', 'MERGED', 'develop', 't-04'),
+    ]
+    assert sorted(ts.pr_index(prs, epic='epic-new')) == ['T-01', 'T-02', 'T-03']
+
+
+def test_pr_index_without_an_epic_keeps_every_base() -> None:
+    prs = [pr(1, 'T-01: a', 'CLOSED', 'epic-a', 'x'), pr(2, 'T-01: a again', 'MERGED', 'epic-b', 'y')]
+    assert ts.pr_index(prs)['T-01']['number'] == 2
+
+
+def test_epic_defaults_to_the_plan_slug(tmp_path: Path) -> None:
+    assert ts.epic_for(tmp_path / 'tasks' / 'ingest') == 'epic-ingest'
+
+
+def test_ready_task_with_no_open_dependency_starts_from_the_epic(capsys: pytest.CaptureFixture[str]) -> None:
+    tasks = [ts.Task(id='T-01', title='a', depends_on=[])]
+    ts.report(Path('tasks/ingest'), tasks, {}, epic='epic-ingest')
+    out = capsys.readouterr().out
+    assert 'from epic-ingest' in out
+    assert 'develop' not in out

@@ -56,7 +56,6 @@ secret.pem
 .claude/settings.local.json
 
 # Misc
-*.sqlite3
 *.mo
 *.pot
 docs/_build/
@@ -80,3 +79,9 @@ data/
 *.db
 *.dump
 *.sql.zst*
+# Agent transcripts (jsonl) and atuin history (sqlite). This repo is public.
+*.jsonl
+*.sqlite
+*.sqlite3
+# Synthetic test fixtures are the one exception
+!tests/fixtures/**

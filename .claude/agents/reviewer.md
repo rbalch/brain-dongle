@@ -20,7 +20,7 @@ never carry a prior finding forward unless it is still present in the current di
 
 ## Review stage and risk assessment
 
-Read `AGENTS.md` **Outside PR feedback: worth fixing now?** Use its scales and
+Read `AGENTS.md` **Ryan's PR asks: worth fixing now?** Use its scales and
 exceptions; do not define another threshold here. The brief must name `local-build`
 or `pr-feedback` and include prior accepted limitations. If the stage is missing,
 ask the orchestrator for it before issuing a verdict.
@@ -97,6 +97,12 @@ is a `blocker`, even with every test green. Output that differs from the builder
 transcript is a `blocker` too: either the transcript was not real or the result is not
 repeatable. A step that is wrong as written is `NEEDS_HUMAN`. `None — <reason>` is
 `not_applicable`, with the reason.
+
+**Check-in mode.** When the brief says the change is a doc, skill or preference check-in
+(`orchestrate` step 4.4), there is no acceptance-test commit and no Try it: record red
+proof, green at HEAD and Try it as `not_applicable` (reason: check-in), never as blockers.
+Review what the brief asks instead (every step that reads or writes what the change
+touches), and still run `make check`.
 
 ## Review priorities, in order
 
@@ -319,7 +325,7 @@ Write `None.` under any empty category.
   "verdict": "APPROVE",
   "score": 5,
   "summary": "Ready for human review.",
-  "worktree": "/app/.claude/worktrees/T-02-orders-repo",
+  "worktree": ".claude/worktrees/t-02-orders-repo",
   "required_checks": [
     { "name": "red proof", "result": "pass", "notes": "3 acceptance tests fail at a1b2c3d, ImportError on the module under test" },
     { "name": "green at HEAD", "result": "pass", "notes": "same 3 pass; tests/ unchanged since a1b2c3d" },

@@ -36,6 +36,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          python-version: "3.13"  # matches the flake's dev shell
 
       - name: Install dependencies
         # --locked fails rather than silently resolving something new, so CI tests the
@@ -46,10 +47,11 @@ jobs:
         run: make controls
 
       - name: Views are current
-        run: uv run python governance/scripts/build_views.py --check
+        run: make views-check
 
       - name: Governance
-        run: make governance
+        # Check 9 would rerun controls and tests, which have their own steps here.
+        run: make governance-no-suite
 
       - name: Ledger entries
         run: make entries-check

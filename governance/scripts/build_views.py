@@ -47,6 +47,15 @@ DECISION_ID_RE = re.compile(r'\ADEC-(?P<number>\d+)\Z')
 STATUS_ACCEPTED = 'accepted'
 ENFORCEMENT_BLOCK = 'block'
 
+# The documented value sets (ledger-ops skill, docs/governance-harness.md). Anything else
+# is a typo, and a typo here silently changes what is enforced: `status: acepted` drops
+# a rule from the view, `pragma: suported` skips its pragma check.
+ALLOWED_STATUS = frozenset({'draft', STATUS_ACCEPTED, 'superseded'})
+ALLOWED_KIND = frozenset({'constraint', 'negative', 'preserved'})
+ALLOWED_TYPE = frozenset({'lint', 'fitness_fn', 'test', 'policy', 'config'})
+ALLOWED_ENFORCEMENT = frozenset({ENFORCEMENT_BLOCK, 'warn'})
+ALLOWED_PRAGMA = frozenset({'supported', 'external'})
+
 
 class DecisionError(Exception):
     """A decision file could not be parsed. Carries the path and the reason."""
@@ -128,6 +137,13 @@ def _require(condition: bool, path: Path, message: str) -> None:
         raise DecisionError(f'{relative(path)}: {message}')
 
 
+def _one_of(value: Any, allowed: frozenset[str], path: Path, where: str) -> str:
+    """Return the stripped value, or raise naming the file, the field and the allowed set."""
+    text = str(value).strip()
+    _require(text in allowed, path, f'{where} is {text!r}; expected one of {", ".join(sorted(allowed))}')
+    return text
+
+
 def _normalise_optional(value: Any) -> str | None:
     """Treat YAML null, an empty string, and the literal 'null' as absent."""
     if value is None:
@@ -165,15 +181,16 @@ def parse_control(raw: Any, decision_id: str, path: Path) -> Control:
     _require('path' in raw, path, f'{decision_id}: a control is missing `path`')
     for field in ('type', 'enforcement', 'pragma'):
         _require(field in raw, path, f'{decision_id}: control `{raw["path"]}` is missing `{field}`')
+    where = f'{decision_id}: control `{raw["path"]}`'
     sha256 = _normalise_optional(raw.get('sha256'))
     if sha256 is not None:
         sha256 = sha256.lower()
     return Control(
         decision=decision_id,
         path=str(raw['path']).strip(),
-        type=str(raw['type']).strip(),
-        enforcement=str(raw['enforcement']).strip(),
-        pragma=str(raw['pragma']).strip(),
+        type=_one_of(raw['type'], ALLOWED_TYPE, path, f'{where} `type`'),
+        enforcement=_one_of(raw['enforcement'], ALLOWED_ENFORCEMENT, path, f'{where} `enforcement`'),
+        pragma=_one_of(raw['pragma'], ALLOWED_PRAGMA, path, f'{where} `pragma`'),
         sha256=sha256,
     )
 
@@ -211,8 +228,8 @@ def parse_decision(path: Path) -> Decision:
         id=decision_id,
         number=int(id_match.group('number')),
         title=str(frontmatter['title']).strip(),
-        status=str(frontmatter['status']).strip(),
-        kind=str(frontmatter['kind']).strip(),
+        status=_one_of(frontmatter['status'], ALLOWED_STATUS, path, f'{decision_id}: `status`'),
+        kind=_one_of(frontmatter['kind'], ALLOWED_KIND, path, f'{decision_id}: `kind`'),
         created=str(_normalise_optional(frontmatter.get('created')) or ''),
         superseded_by=_normalise_optional(frontmatter.get('superseded_by')),
         rule=flatten(rule),

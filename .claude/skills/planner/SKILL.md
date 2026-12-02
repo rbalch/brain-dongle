@@ -44,7 +44,8 @@ enough to break into tasks, and to surface what they have not said.
   preference decides a question, take it and list it under *Decisions* in the spec, citing its id.
   Read the list for ideas too: propose what it implies that the human has not raised.
   Distill each answer the human gives into a new or rewritten file under `docs/preferences/` before writing up,
-  with a date + slug id (`docs/preferences/TEMPLATES.md`).
+  with a date + slug id (`docs/preferences/TEMPLATES.md`), in the check-in worktree of step 5,
+  never the root checkout.
 - **Ask what the human wants to inspect.** Every artifact the work produces — a
   database, files on disk, outbound calls, logs, an in-memory model — and how they want
   to look at it. Each one gets a way to look: a CLI command, a `make` target, a script,
@@ -60,12 +61,18 @@ enough to break into tasks, and to surface what they have not said.
   `AGENTS.md` or a rule in `RULES.md` is raised here, never discovered by a builder.
 - **Check every fact the plan asserts, while you plan.** Open the API a task will call
   and read its signatures; check a new dependency's current version, not the one you
-  remember; run `nvidia-smi` or `docker ps` when the plan names a GPU or a host port;
+  remember. This box has no GPU and no Docker: LLM work runs on the DGX Spark at
+  `dgx.braindongle.com:8081/v1` (`curl` its `/v1/models`), and Postgres is local (`psql braindongle`);
   dry-run each Try it query against the data. Unchecked facts are a common
   planning finding. A fact about a dependency
   task that is not built yet cannot be checked; mark it as a guess in the task file.
 
 Stop iterating when the human says the plan is agreed. Do not write files before that.
+Then write every tracked file (spec, ADR) straight into a `spec-<slug>` worktree, never the
+root checkout, so the root stays clean for `orchestrate`: `git fetch --prune && git worktree
+add -b spec-<slug> .claude/worktrees/spec-<slug> origin/develop`, then edit by absolute path.
+Preference files go the same way, in their own check-in worktree (step 5). Task files are
+untracked and stay in the root's `tasks/`.
 Do not ask "shall I write it up?" as a substitute for finishing the conversation.
 
 ## 2. The spec — `docs/specs/<slug>.md`
@@ -90,7 +97,9 @@ The plan in prose, for a human to read and for tasks to link back to. Short. Sec
 
 Follow the format in `tasks/README.md` exactly. First pick the plan's id prefix: `T` if
 no other plan exists, otherwise a short uppercase prefix from the slug that no directory
-under `tasks/` already uses (`critic-tooling` → `CT`). Every id in the plan carries that
+under `tasks/` already uses (`critic-tooling` → `CT`) and no PR has used, open or closed
+(`gh pr list --state all --search "<PREFIX>-01 in:title"` is empty), since an old plan's
+task directory may be gone while its PRs still match in `make tasks`. Every id in the plan carries that
 prefix, and the PR titles will too. Per task:
 
 - **Self-contained.** A builder gets the task file, `AGENTS.md` and `RULES.md`, nothing
@@ -185,18 +194,18 @@ Report the spec path, the task ids with their dependency edges and one line each
 what the human can try after it merges, which tasks can run in parallel with which, the
 critic's `DEFERRED` items per task, and the ADR path if any.
 
-**Suggest sharing the spec with the team before the build.** That is the time for
-direction and design pushback; the landing PRs are reviewed for blockers only.
-At hand-off, open the spec and any ADR as a PR against `develop`, from a `spec-<slug>`
-worktree off `origin/develop` (`orchestrate` step 4.4, the spec-PR exception: base always
-`develop`, no triage, never `chore-*`), created with the reviewers `orchestrate` step 3 describes; give the human that PR's spec link to share. That PR
+**The spec PR is the time for direction and design pushback**; the landing PRs are
+reviewed for blockers only. At hand-off, commit the spec and any ADR in the `spec-<slug>`
+worktree (step 1's end) and open them as a PR with `gh pr create --base develop --head
+spec-<slug>` (`orchestrate` step 4.4, the spec-PR exception: base always `develop`, no
+triage, never `chore-*`; step 4.3: no reviewers requested); give the human its spec link. That PR
 is the human's approval of the plan. The task files stay untracked (`tasks/README.md`), so
 they are not in it. The plan's new preference files go in a check-in on the chore chain
-outside any epic (step 4.4), which also waits on a human merge; dispatch does not wait on
+outside any epic (`orchestrate` step 4.4, its own worktree from the start), which also waits on a human merge; dispatch does not wait on
 it, and the spec cites those preference ids as pending until it lands. Do not cut `epic-<slug>`
 yet: it is cut from `develop` only after the spec PR has merged there, so the epic starts
-with the approved spec (`orchestrate` section 0). No task is dispatched before that. Say so in one line and leave the posting to the human: agents do not post to
-Slack or anywhere else for them.
+with the approved spec (`orchestrate` section 0). No task is dispatched before that. Say so
+in one line. Agents do not post to Slack or anywhere else for the human.
 
 Then the two ways to run it:
 
