@@ -86,3 +86,36 @@ def test_webhook_file_and_credential_together_raise(tmp_path: Path) -> None:
         ValueError, match=r'slack_webhook_file.*slack_webhook_credential|slack_webhook_credential.*slack_webhook_file'
     ):
         load(write(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    'bad',
+    [
+        'ftp://x',
+        'ssh://',
+        'ssh://h:0',
+        'ssh://h/x',
+        'ssh://h:65536',
+        'ssh://:22',
+        'Local',
+        'ssh://-oFoo/',
+        'ssh://ryan@-x',
+    ],
+)
+def test_bad_pull_target(tmp_path: Path, bad: str) -> None:
+    with pytest.raises(ValueError, match=r'pull in \[hosts\.h\] must be'):
+        load(write(tmp_path, f'[hosts.h]\npull = "{bad}"\n'))
+
+
+@pytest.mark.parametrize('good', ['local', 'ssh://cortex', 'ssh://ryan@cortex:2222', 'ssh://cortex/'])
+def test_good_pull_target(tmp_path: Path, good: str) -> None:
+    assert load(write(tmp_path, f'[hosts.h]\npull = "{good}"\n')).hosts['h'].pull == good
+
+
+def test_pull_defaults_to_none(tmp_path: Path) -> None:
+    assert load(write(tmp_path, '[hosts.h]\n')).hosts['h'].pull is None
+
+
+def test_ssh_key_is_unknown(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match='ssh_key'):
+        load(write(tmp_path, 'ssh_key = "/x"\n'))
