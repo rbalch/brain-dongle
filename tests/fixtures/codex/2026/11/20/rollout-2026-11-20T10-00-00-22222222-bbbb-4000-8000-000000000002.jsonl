@@ -1,0 +1,18 @@
+{"timestamp": "2026-11-20T10:00:00.000Z", "type": "session_meta", "payload": {"id": "22222222-bbbb-4000-8000-000000000002", "timestamp": "2026-11-20T10:00:00.000Z", "cwd": "/work/proj", "originator": "codex_cli_rs", "cli_version": "0.120.0", "model_provider": "openai", "git": {"commit_hash": "def456", "branch": "feat/x", "repository_url": "https://example.invalid/p.git"}}}
+{"timestamp": "2026-11-20T10:00:01.000Z", "type": "turn_context", "payload": {"turn_id": "turn-1", "cwd": "/work/proj", "model": "gpt-test"}}
+{"timestamp": "2026-11-20T10:00:02.000Z", "type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-1"}}
+{"timestamp": "2026-11-20T10:00:03.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>\n  <cwd>/work/proj</cwd>\n</environment_context>"}]}}
+{"timestamp": "2026-11-20T10:00:04.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "check the repo"}]}}
+{"timestamp": "2026-11-20T10:00:05.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\": [\"ls\", \"-la\"]}", "call_id": "new-call-1"}}
+{"timestamp": "2026-11-20T10:00:06.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "new-call-1", "output": "{\"output\": \"clean\", \"metadata\": {\"exit_code\": 0, \"duration_seconds\": 0.1}}"}}
+{"timestamp": "2026-11-20T10:00:07.000Z", "type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "input": "*** Begin Patch\n*** End Patch", "call_id": "new-call-2", "status": "completed"}}
+{"timestamp": "2026-11-20T10:00:08.000Z", "type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "new-call-2", "output": [{"type": "input_text", "text": "Done"}, {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]}}
+{"timestamp": "2026-11-20T10:00:09.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "checked"}]}}
+{"timestamp": "2026-11-20T10:00:10.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "run lint"}]}}
+{"timestamp": "2026-11-20T10:00:11.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\": [\"make\", \"lint\"]}", "call_id": "new-call-3"}}
+{"timestamp": "2026-11-20T10:00:12.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "new-call-3", "output": "{\"output\": \"lint errors\", \"metadata\": {\"exit_code\": 1, \"duration_seconds\": 0.1}}"}}
+{"timestamp": "2026-11-20T10:00:13.000Z", "type": "response_item", "payload": {"type": "future_item", "x": 1}}
+{"timestamp": "2026-11-20T10:00:14.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "lint failed"}]}}
+{"timestamp": "2026-11-20T10:00:15.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "now deploy"}]}}
+{"timestamp": "2026-11-20T10:00:16.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\": [\"make\", \"deploy\"]}", "call_id": "new-call-4"}}
+{"timestamp": "2026-11-20T10:00:17.000Z", "type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted", "turn_id": "turn-3"}}

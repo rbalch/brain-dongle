@@ -34,7 +34,7 @@ def count(db: psycopg.Connection, table: LiteralString) -> int:
 def synthetic_inbox(env: CliEnv) -> None:
     write(env, 'hostA/noparser/p/s1.jsonl', '{"x":1}\n')
     write(env, 'hostA/noparser/p/s2.jsonl', '{"x":2}\n')
-    write(env, 'hostB/codex/2026/r1.jsonl', '{"x":3}\n')
+    write(env, 'hostB/noparser/2026/r1.jsonl', '{"x":3}\n')
     write(env, 'hostA/_ship.json', json.dumps(SHIP))
 
 
