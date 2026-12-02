@@ -1,0 +1,13 @@
+{"id": "11111111-aaaa-4000-8000-000000000001", "timestamp": "2025-08-10T09:00:00.000Z", "instructions": "synthetic instructions", "git": {"commit_hash": "abc123", "branch": "main", "repository_url": "https://example.invalid/r.git"}}
+{"timestamp": "2025-08-10T09:00:01.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>\n  <cwd>/work/old</cwd>\n</environment_context>"}]}}
+{"timestamp": "2025-08-10T09:00:02.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "list the files"}]}}
+{"timestamp": "2025-08-10T09:00:03.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\": [\"ls\"]}", "call_id": "old-call-1"}}
+{"timestamp": "2025-08-10T09:00:04.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "old-call-1", "output": "{\"output\": \"a\\nb\", \"metadata\": {\"exit_code\": 0, \"duration_seconds\": 0.1}}"}}
+{"timestamp": "2025-08-10T09:00:05.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "two files"}]}}
+{"timestamp": "2025-08-10T09:00:06.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "now run the tests"}]}}
+{"timestamp": "2025-08-10T09:00:07.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\": [\"make\", \"test\"]}", "call_id": "old-call-2"}}
+{"timestamp": "2025-08-10T09:00:08.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "old-call-2", "output": "{\"output\": \"FAILED\", \"metadata\": {\"exit_code\": 1, \"duration_seconds\": 0.1}}"}}
+{"timestamp": "2025-08-10T09:00:09.000Z", "type": "mystery_line", "payload": {"x": 1}}
+{"timestamp": "2025-08-10T09:00:10.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "tests failed"}]}}
+{"timestamp": "2025-08-10T09:00:11.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "never mind, stop"}]}}
+{"timestamp": "2025-08-10T09:00:12.000Z", "type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}
