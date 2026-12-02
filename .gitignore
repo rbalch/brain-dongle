@@ -85,3 +85,5 @@ data/
 *.sqlite3
 # Synthetic test fixtures are the one exception
 !tests/fixtures/**
+result
+result-*
