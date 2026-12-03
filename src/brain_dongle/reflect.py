@@ -64,7 +64,9 @@ LESSON_SYSTEM = (
     'about a project or system), "decision" (a choice made, with its reason), "preference" (how the human likes '
     'things done), "behavior" (how the agent should act or work), "workflow" (a sequence of steps or a process). '
     'Pick its scope: "repo" (scope_value is the project), "language" (scope_value is the language), "org" '
-    '(scope_value is the organisation) or "global" (scope_value is empty). If it is not a correction, set '
+    '(scope_value is the organisation) or "global" (scope_value is empty). Only a lesson that applies everywhere '
+    'is global: choose "global" on purpose. For any other scope, give the place in scope_value; a lesson with '
+    'no place is rejected. If it is not a correction, set '
     'is_correction to false and leave lesson and scope_value empty. Answer with JSON; why is one short sentence.'
 )
 
@@ -187,10 +189,12 @@ def _normalise(raw: dict[str, Any]) -> tuple[bool, str | None, str | None, str |
         or scope_type not in SCOPES
     ):
         raise LLMError('bad response: invalid lesson')
-    value = scope_value.strip() if isinstance(scope_value, str) else ''
-    if scope_type == 'global' or not value:
-        scope_type, value = 'global', None
-    return True, lesson.strip()[:LESSON_MAX], kind, scope_type, value or None
+    value = None
+    if scope_type != 'global':
+        value = scope_value.strip() if isinstance(scope_value, str) else ''
+        if not value:
+            raise LLMError('bad response: invalid lesson')
+    return True, lesson.strip()[:LESSON_MAX], kind, scope_type, value
 
 
 def reflect(chat: Chat, ctx: Context) -> Reflection:
@@ -204,7 +208,7 @@ def reflect(chat: Chat, ctx: Context) -> Reflection:
             raise LLMError('bad response: invalid signal')
         why = screen['why']
         if not isinstance(why, str):
-            raise LLMError('bad response: invalid signal')
+            raise LLMError('bad response: invalid why')
     model, version = chat.model, PROMPT_VERSION
     if signal == 'none':
         return Reflection(ctx.episode_id, model, version, signal, False, None, None, None, None, why)

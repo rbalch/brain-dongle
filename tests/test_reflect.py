@@ -219,20 +219,72 @@ def test_empty_lesson_is_refused(db: psycopg.Connection, cli_env: CliEnv, capsys
         fake.stop()
 
 
-def test_repo_scope_without_a_value_becomes_global(
-    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
-) -> None:
-    reply = {**CORRECTION, 'scope_type': 'repo', 'scope_value': ' '}
+def run_lesson(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], reply: dict[str, Any], *flags: str
+) -> tuple[int, str, str]:
     fake = serve({'screen': {'signal': 'pushback', 'why': 'w'}, 'lesson': reply})
     try:
         (e,) = seed(db, ['ask'])
         point(cli_env, fake)
-        code, _, _ = reflect_cmd(capsys, str(e))
-        assert code == 0
-        row = stored(db)[0]
-        assert row[7:9] == ('global', None)
+        return reflect_cmd(capsys, str(e), *flags)
     finally:
         fake.stop()
+
+
+@pytest.mark.parametrize(
+    ('scope_type', 'value'),
+    [
+        *[('repo', v) for v in ['', '   ', None, 42, ['a']]],
+        ('language', ''),
+        ('org', ''),
+    ],
+)
+def test_scoped_lesson_without_a_place_is_refused(
+    db: psycopg.Connection,
+    cli_env: CliEnv,
+    capsys: pytest.CaptureFixture[str],
+    scope_type: str,
+    value: Any,
+) -> None:
+    code, _out, err = run_lesson(db, cli_env, capsys, {**CORRECTION, 'scope_type': scope_type, 'scope_value': value})
+    assert code == 1
+    assert err.strip() == 'bdongle reflect: bad response: invalid lesson'
+    assert stored(db) == []
+
+
+def test_scoped_lesson_with_the_key_missing_is_refused(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reply = {k: v for k, v in CORRECTION.items() if k != 'scope_value'} | {'scope_type': 'repo'}
+    code, _out, err = run_lesson(db, cli_env, capsys, reply)
+    assert code == 1
+    assert err.strip() == 'bdongle reflect: bad response: missing scope_value'
+    assert stored(db) == []
+
+
+def test_scope_value_is_stored_stripped(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = run_lesson(db, cli_env, capsys, {**CORRECTION, 'scope_type': 'repo', 'scope_value': ' demo '})
+    assert code == 0
+    assert '[repo:demo]' in out
+    assert stored(db)[0][7:9] == ('repo', 'demo')
+
+
+@pytest.mark.parametrize('value', ['', None, 'demo'])
+def test_explicit_global_stores_a_null_place(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], value: Any
+) -> None:
+    code, _out, _ = run_lesson(db, cli_env, capsys, {**CORRECTION, 'scope_type': 'global', 'scope_value': value})
+    assert code == 0
+    assert stored(db)[0][7:9] == ('global', None)
+
+
+def test_lesson_prompt_tells_the_model_to_choose_global_on_purpose(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _code, out, _ = run_lesson(db, cli_env, capsys, CORRECTION, '--prompt')
+    assert 'choose "global" on purpose' in out
 
 
 def test_not_a_correction_nulls_the_lesson(
@@ -456,7 +508,7 @@ def test_screen_why_that_is_not_a_string_is_refused(
         point(cli_env, fake)
         code, _out, err = reflect_cmd(capsys, str(e))
         assert code == 1
-        assert err.strip() == 'bdongle reflect: bad response: invalid signal'
+        assert err.strip() == 'bdongle reflect: bad response: invalid why'
         assert stored(db) == []
     finally:
         fake.stop()
