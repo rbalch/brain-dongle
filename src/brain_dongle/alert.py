@@ -1,37 +1,23 @@
-"""Nightly health checks and the Slack webhook post behind `bdongle alert`."""
+"""Nightly health checks and the Slack post behind `bdongle alert`."""
 
-import http.client
-import json
-import os
 import unicodedata
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import psycopg
 
+from brain_dongle import secrets, slack
 from brain_dongle.config import Config
 
 WINDOW = timedelta(hours=26)
 UNFINISHED_AFTER = timedelta(hours=6)
 NIGHT = timedelta(hours=24)
 TEXT_CAP = 200
-POST_TIMEOUT = 10
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect is a failed delivery: never follow it."""
-
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None
 
 
 class DeliveryError(Exception):
-    """The webhook post failed. The message is safe to print: it never holds the URL."""
+    """The Slack post failed. The message is safe to print: it never holds a token."""
 
 
 @dataclass(frozen=True)
@@ -129,34 +115,17 @@ def collect(
     return found
 
 
-def webhook_path(cfg: Config) -> Path | None:
-    """Where the webhook URL lives: a systemd credential if configured, else the plain file, else nowhere."""
-    if cfg.slack_webhook_credential is None:
-        return cfg.slack_webhook_file
-    directory = os.environ.get('CREDENTIALS_DIRECTORY')
-    if not directory:
-        raise DeliveryError('webhook credential unavailable: CREDENTIALS_DIRECTORY is not set')
-    return Path(directory) / cfg.slack_webhook_credential
-
-
 def post(cfg: Config, lines: list[str]) -> None:
-    """POST the lines to the configured webhook. Raises DeliveryError without the URL or its path in it."""
-    webhook_file = webhook_path(cfg)
-    if webhook_file is None:
-        raise DeliveryError('no slack webhook configured')
+    """Post the lines to the configured channel as the bot. Raises DeliveryError with no token in it."""
     try:
-        url = webhook_file.read_text().strip()
-    except (OSError, UnicodeDecodeError):
-        raise DeliveryError('webhook file missing or unreadable') from None
-    parsed = urlparse(url)
-    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
-        raise DeliveryError('webhook URL is not an http(s) URL')
-    body = json.dumps({'text': 'braindongle\n' + '\n'.join(lines)}).encode()
-    request = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json'}, method='POST')
+        token = secrets.load(cfg).slack_bot_token
+    except secrets.SecretsError as exc:
+        raise DeliveryError(str(exc)) from None
+    if token is None:
+        raise DeliveryError('no slack_bot_token in secrets')
+    if cfg.slack_channel is None:
+        raise DeliveryError('no slack_channel configured')
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=POST_TIMEOUT):
-            pass
-    except urllib.error.HTTPError as exc:
-        raise DeliveryError(f'webhook POST failed: HTTP {exc.code}') from None
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
-        raise DeliveryError(f'webhook POST failed: {type(exc).__name__}') from None
+        slack.post(slack.client(token), cfg.slack_channel, 'braindongle\n' + '\n'.join(lines))
+    except slack.SlackError as exc:
+        raise DeliveryError(f'slack post failed: {exc}') from None

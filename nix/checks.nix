@@ -29,14 +29,16 @@ let
           hosts.beta.maxSilentNights = 3;
           hosts.cortex.pull = "ssh://cortex";
           hosts.dongle.pull = "local";
-          slackWebhookFile = "/etc/bdongle/synthetic-webhook";
+          secretsFile = "/etc/bdongle/synthetic-secrets.toml";
+          slackChannel = "CFAKE00001";
         };
       }
     ];
   };
   nixosNull = nixos.extendModules {
     modules = [{
-      services.bdongle-ingest.slackWebhookFile = lib.mkForce null;
+      services.bdongle-ingest.secretsFile = lib.mkForce null;
+      services.bdongle-ingest.slackChannel = lib.mkForce null;
       services.bdongle-ingest.resticBackup = lib.mkForce null;
     }];
   };
@@ -47,6 +49,9 @@ let
         beta.maxSilentNights = 3;
       };
     }];
+  };
+  nixosBadChannel = nixos.extendModules {
+    modules = [{ services.bdongle-ingest.slackChannel = lib.mkForce "general"; }];
   };
   nixosBadPull = nixos.extendModules {
     modules = [{ services.bdongle-ingest.hosts.bad.pull = "ftp://x"; }];
@@ -63,6 +68,7 @@ let
   pullSvc = c.systemd.services.bdongle-pull;
   pullExecs = lib.toList pullSvc.serviceConfig.ExecStart;
   pullTimer = c.systemd.timers.bdongle-pull.timerConfig;
+  badChannelText = nixosBadChannel.config.environment.etc."bdongle/config.toml".text;
   badPullText = nixosBadPull.config.environment.etc."bdongle/config.toml".text;
   cNull = nixosNull.config;
   svc = c.systemd.services.bdongle-ingest;
@@ -103,15 +109,23 @@ in
       lib.all (u: lib.elem u alertSvc.wants) [ "postgresql.service" "network-online.target" ]))
     (t "ingest has no ExecStopPost" (!(svc.serviceConfig ? ExecStopPost)))
     (t "alert unit LoadCredential" (
-      lib.toList alertSvc.serviceConfig.LoadCredential == [ "slack-webhook:/etc/bdongle/synthetic-webhook" ]))
+      lib.toList alertSvc.serviceConfig.LoadCredential == [ "secrets:/etc/bdongle/synthetic-secrets.toml" ]))
     (t "ingest has no LoadCredential" (!(svc.serviceConfig ? LoadCredential)))
     (t "snake_case key" (has "max_silent_nights = 3" configText))
     (t "no camelCase key" (!has "maxSilentNights" configText))
     (t "hosts tables" (has "[hosts.alpha]" configText && has "[hosts.beta]" configText))
-    (t "webhook credential key present" (has "slack_webhook_credential = \"slack-webhook\"" configText))
-    (t "webhook file key absent when set" (!has "slack_webhook_file" configText))
-    (t "webhook keys omitted when null" (
-      !has "slack_webhook_file" configTextNull && !has "slack_webhook_credential" configTextNull))
+    (t "secrets credential key present" (has "secrets_credential = \"secrets\"" configText))
+    (t "slack channel key present" (has "slack_channel = \"CFAKE00001\"" configText))
+    (t "secrets file path never in config" (!has "synthetic-secrets" configText))
+    (t "secrets and channel keys omitted when null" (
+      !has "secrets_credential" configTextNull && !has "slack_channel" configTextNull))
+    (t "channel and secrets keys sit before the host tables" (
+      lib.hasInfix "slack_channel" (lib.head (lib.splitString "[hosts." configText))
+      && lib.hasInfix "secrets_credential" (lib.head (lib.splitString "[hosts." configText))))
+    (t "no slack_webhook text in config" (!has "slack_webhook" configText && !has "slack_webhook" configTextNull))
+    (t "bad slackChannel fails at eval" (!(builtins.tryEval (builtins.deepSeq badChannelText badChannelText)).success))
+    (t "pull and ingest never get LoadCredential" (
+      !(svc.serviceConfig ? LoadCredential) && !(pullSvc.serviceConfig ? LoadCredential)))
     (t "LoadCredential absent when null" (!(cNull.systemd.services."bdongle-alert@".serviceConfig ? LoadCredential)))
     (t "restic keeps existing and adds archive" (
       lib.elem "/var/lib/braindongle/archive" c.services.restic.backups.home.paths

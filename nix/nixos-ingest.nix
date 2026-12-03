@@ -31,8 +31,11 @@ let
     inbox = ${q cfg.inbox}
     archive = ${q cfg.archive}
   ''
-  + lib.optionalString (cfg.slackWebhookFile != null) ''
-    slack_webhook_credential = "slack-webhook"
+  + lib.optionalString (cfg.secretsFile != null) ''
+    secrets_credential = "secrets"
+  ''
+  + lib.optionalString (cfg.slackChannel != null) ''
+    slack_channel = ${q cfg.slackChannel}
   ''
   + hostTables;
 in
@@ -74,15 +77,21 @@ in
       default = "01..06:00";
       description = "Time part of a systemd OnCalendar for `bdongle pull --all`, after `*-*-*` (e.g. `01..06:00`).";
     };
-    slackWebhookFile = lib.mkOption {
+    secretsFile = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = ''
-        Path to a root-owned 0600 file holding the Slack webhook URL. systemd reads it as root and
-        passes it to the alert unit only, with LoadCredential. While that unit runs (a few seconds
-        nightly), other processes of the same user may be able to read its credentials directory.
-        Never read at eval time.
+        Path to the root-owned 0600 TOML secrets file (Slack tokens). systemd reads it as root and
+        passes it to the alert unit only, with LoadCredential. Never read at eval time. While that
+        unit runs (a few seconds nightly), other processes of the same user may be able to read its
+        credentials directory.
       '';
+    };
+    slackChannel = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "[CG][A-Z0-9]{8,}");
+      default = null;
+      example = "C0123456789";
+      description = "ID of the Slack channel the alert posts to.";
     };
     resticBackup = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -139,8 +148,8 @@ in
         Type = "oneshot";
         User = cfg.user;
         ExecStart = "${exe} alert";
-      } // lib.optionalAttrs (cfg.slackWebhookFile != null) {
-        LoadCredential = "slack-webhook:${cfg.slackWebhookFile}";
+      } // lib.optionalAttrs (cfg.secretsFile != null) {
+        LoadCredential = "secrets:${cfg.secretsFile}";
       };
     };
 
