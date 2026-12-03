@@ -1,4 +1,5 @@
-# NixOS module: nightly `bdongle db migrate`, `ingest` and `alert` on brain-dongle.
+# NixOS module on brain-dongle: hourly `bdongle pull --all` (01:00-06:00) from the hosts that set `pull`,
+# then nightly `db migrate`, `ingest` and `alert`.
 # Imported as inputs.braindongle.nixosModules.default, like ouija.
 self:
 { config, lib, pkgs, ... }:
@@ -16,8 +17,16 @@ let
 
       [hosts.${key name}]
       max_silent_nights = ${toString h.maxSilentNights}
+    '' + lib.optionalString (h.pull != null) ''
+      pull = ${q h.pull}
     '')
     cfg.hosts);
+  pulling = lib.any (h: h.pull != null) (lib.attrValues cfg.hosts);
+  pullUnit = "bdongle-pull.service";
+  pullTarget = lib.types.addCheck lib.types.str
+    (v: v == "local" || lib.hasPrefix "ssh://" v) // {
+      description = ''"local" or a string starting with "ssh://"'';
+    };
   configText = ''
     inbox = ${q cfg.inbox}
     archive = ${q cfg.archive}
@@ -47,9 +56,23 @@ in
           default = 1;
           description = "Nights without a heartbeat before alerting.";
         };
+        options.pull = lib.mkOption {
+          type = lib.types.nullOr pullTarget;
+          default = null;
+          example = "ssh://cortex";
+          description = ''
+            Where `bdongle pull` fetches this host from: "local" or "ssh://<host>" (ssh as the
+            job's user, with that user's own ssh setup). Null means the host is not pulled.
+          '';
+        };
       });
       default = { };
-      description = "Hosts expected to ship, by name.";
+      description = "Hosts expected to report, by name. Those with `pull` set are pulled hourly.";
+    };
+    pullTimes = lib.mkOption {
+      type = lib.types.strMatching "[0-9][0-9](\\.\\.[0-9][0-9])?:[0-5][0-9]";
+      default = "01..06:00";
+      description = "Time part of a systemd OnCalendar for `bdongle pull --all`, after `*-*-*` (e.g. `01..06:00`).";
     };
     slackWebhookFile = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -72,7 +95,7 @@ in
     inbox = lib.mkOption {
       type = lib.types.str;
       default = "/var/lib/braindongle/inbox";
-      description = "Where shippers rsync to.";
+      description = "Where `bdongle pull` writes.";
     };
     archive = lib.mkOption {
       type = lib.types.str;
@@ -130,6 +153,32 @@ in
       };
     };
     }
+    (lib.mkIf pulling {
+      # Runs as the user on purpose: the job uses that user's ~/.ssh, so no sandboxing hides it.
+      systemd.services.bdongle-pull = {
+        description = "Pull host snapshots into the braindongle inbox";
+        after = [ "postgresql.service" "network-online.target" ];
+        wants = [ "postgresql.service" "network-online.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.user;
+          ExecStart = [ "${exe} db migrate" "${exe} pull --all" ];
+        };
+      };
+      systemd.timers.bdongle-pull = {
+        description = "Hourly bdongle pull";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnCalendar = "*-*-* ${cfg.pullTimes}:00";
+          Persistent = true;
+        };
+      };
+      # Starting ingest pulls in its own pull job and waits for it; a pull already running merges.
+      systemd.services.bdongle-ingest = {
+        after = [ pullUnit ];
+        wants = [ pullUnit ];
+      };
+    })
     (lib.mkIf (cfg.resticBackup != null) {
       services.restic.backups.${cfg.resticBackup}.paths = [ cfg.archive ];
     })

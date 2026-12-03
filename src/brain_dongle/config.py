@@ -1,6 +1,7 @@
 """Config: TOML at $BDONGLE_CONFIG (default /etc/bdongle/config.toml). A missing file means defaults."""
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,6 +13,7 @@ DEFAULT_PATH = Path('/etc/bdongle/config.toml')
 @dataclass(frozen=True)
 class HostConfig:
     max_silent_nights: int = 1
+    pull: str | None = None
 
 
 @dataclass(frozen=True)
@@ -37,14 +39,28 @@ def _string(table: dict[str, Any], key: str, default: str) -> str:
     return value
 
 
+PULL_SSH = re.compile(r'^ssh://(?:[^@/:\s]+@)?(?P<host>[^@/:\s-][^@/:\s]*)(?::(?P<port>\d+))?/?$')
+
+
+def _pull(name: str, value: Any) -> str | None:
+    if value is None:
+        return None
+    if type(value) is str and value == 'local':
+        return value
+    match = PULL_SSH.match(value) if type(value) is str else None
+    if match is None or (match['port'] is not None and not 1 <= int(match['port']) <= 65535):
+        raise ValueError(f'pull in [hosts.{name}] must be "local" or ssh://[user@]host[:port], got {value!r}')
+    return value
+
+
 def _host(name: str, table: Any) -> HostConfig:
     if not isinstance(table, dict):
         raise TypeError(f'[hosts.{name}] must be a table')
-    _reject_unknown(table, {'max_silent_nights'}, f'[hosts.{name}]')
+    _reject_unknown(table, {'max_silent_nights', 'pull'}, f'[hosts.{name}]')
     nights = table.get('max_silent_nights', 1)
     if type(nights) is not int:  # an exact check: bool is an int subclass and must not pass
         raise ValueError(f'max_silent_nights in [hosts.{name}] must be an integer, got {nights!r}')
-    return HostConfig(max_silent_nights=nights)
+    return HostConfig(max_silent_nights=nights, pull=_pull(name, table.get('pull')))
 
 
 def load(path: Path | None = None) -> Config:

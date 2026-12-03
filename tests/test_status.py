@@ -39,10 +39,10 @@ def test_status_rows_and_footer(db: psycopg.Connection, cli_env: CliEnv, capsys:
     write(cli_env, 'hostA/_ship.json', json.dumps(SHIP))
     assert ingest(cli_env) == 0
     out = status(capsys).splitlines()
-    assert out[0] == 'hostA  last ship 2026-12-03 01:00'
+    assert out[0] == 'hostA  last pull 2026-12-03 01:00'
     assert out[1] == '  atuin: files 1, commands 0'
     assert out[2] == '  claude: files 2, sessions 0'
-    assert out[3] == 'laptop  last ship never'
+    assert out[3] == 'laptop  last pull never'
     footer = [line for line in out if line.startswith('last ingest')]
     assert len(footer) == 1
     assert footer[0].endswith(' ok, 0 parse errors')
@@ -90,3 +90,102 @@ def test_quiet_nights_errors_and_running_break(
     assert 'quiet nights in a row: 1' in status(capsys)
     run(db, '2026-11-04', state='running')
     assert 'quiet nights in a row: 0' in status(capsys)
+
+
+def attempt(db: psycopg.Connection, host: str, status: str, error: str | None = None, hour: int = 2) -> None:
+    db.execute(
+        'insert into pull_attempts (host, started_at, status, error) values (%s, %s, %s, %s)',
+        (host, datetime.fromisoformat(f'2026-12-03T{hour:02d}:30:00+00:00'), status, error),
+    )
+
+
+def host_lines(out: str, host: str) -> list[str]:
+    """The host line plus the attempt line directly under it, if any."""
+    all_lines = out.splitlines()
+    i = next(i for i, line in enumerate(all_lines) if line.startswith(f'{host}  last pull'))
+    return [all_lines[i], *[x for x in all_lines[i + 1 : i + 2] if x.startswith('  last attempt')]]
+
+
+def test_status_ok_attempt_has_no_attempt_line(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(cli_env, 'hostA/_ship.json', json.dumps(SHIP))
+    assert ingest(cli_env) == 0
+    attempt(db, 'hostA', 'ok')
+    assert host_lines(status(capsys), 'hostA') == ['hostA  last pull 2026-12-03 01:00']
+    assert 'last attempt' not in status(capsys)
+
+
+def test_status_unreachable_attempt_line(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli_env.config.write_text('[hosts.cortex]\nmax_silent_nights = 1\n')
+    err = 'ssh: connect to host cortex port 22: Connection timed out'
+    attempt(db, 'cortex', 'unreachable', err)
+    assert host_lines(status(capsys), 'cortex') == [
+        'cortex  last pull never',
+        f'  last attempt 2026-12-03 02:30 unreachable: {err}',
+    ]
+
+
+def test_status_running_attempt_no_error(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    attempt(db, 'cortex', 'running')
+    assert '  last attempt 2026-12-03 02:30 running\n' in status(capsys)
+
+
+def test_status_error_cleaned(db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]) -> None:
+    attempt(db, 'cortex', 'failed', 'first\x1b[31m line\nsecond line')
+    out = status(capsys)
+    assert '  last attempt 2026-12-03 02:30 failed: first[31m line\n' in out
+    assert 'second' not in out
+    assert '\x1b' not in out
+
+
+def test_status_whitespace_or_null_error_has_no_colon(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    attempt(db, 'cortex', 'failed', '  \n ')
+    attempt(db, 'laptop', 'failed', None)
+    out = status(capsys)
+    assert '  last attempt 2026-12-03 02:30 failed\n' in out
+    assert out.count('2026-12-03 02:30 failed\n') == 2
+    assert 'None' not in out
+
+
+def test_status_configured_host_with_nothing(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli_env.config.write_text('[hosts.laptop]\nmax_silent_nights = 3\n')
+    out = status(capsys)
+    assert host_lines(out, 'laptop') == ['laptop  last pull never']
+    assert 'last attempt' not in out
+
+
+def test_status_host_only_in_pull_attempts_listed(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    attempt(db, 'ghost', 'failed', 'boom')
+    assert host_lines(status(capsys), 'ghost') == [
+        'ghost  last pull never',
+        '  last attempt 2026-12-03 02:30 failed: boom',
+    ]
+
+
+def test_status_newest_attempt_by_id_not_time(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    attempt(db, 'cortex', 'ok', hour=9)  # lower id, later time
+    attempt(db, 'cortex', 'failed', 'boom', hour=1)  # higher id wins
+    assert '  last attempt 2026-12-03 01:30 failed: boom\n' in status(capsys)
+    attempt(db, 'cortex', 'ok', hour=0)
+    assert 'last attempt' not in status(capsys)
+
+
+def test_status_attempt_time_is_utc_whatever_the_session_zone(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('PGTZ', 'America/New_York')  # the CLI connects after this, so its session is New York
+    attempt(db, 'cortex', 'failed', 'boom', hour=2)  # 02:30 UTC is 21:30 the evening before in New York
+    assert '  last attempt 2026-12-03 02:30 failed: boom\n' in status(capsys)
