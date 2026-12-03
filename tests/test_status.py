@@ -4,7 +4,8 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 
-from brain_dongle import cli
+from brain_dongle import cli, config
+from brain_dongle.commands import status as status_cmd
 from tests.conftest import CliEnv
 from tests.test_land import ingest, write
 
@@ -189,3 +190,12 @@ def test_status_attempt_time_is_utc_whatever_the_session_zone(
     monkeypatch.setenv('PGTZ', 'America/New_York')  # the CLI connects after this, so its session is New York
     attempt(db, 'cortex', 'failed', 'boom', hour=2)  # 02:30 UTC is 21:30 the evening before in New York
     assert '  last attempt 2026-12-03 02:30 failed: boom\n' in status(capsys)
+
+
+def test_render_matches_run_output(db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]) -> None:
+    cli_env.config.write_text('[hosts.laptop]\nmax_silent_nights = 3\n')
+    write(cli_env, 'hostA/claude/p/s1.jsonl', '{"x":1}\n')
+    write(cli_env, 'hostA/_ship.json', json.dumps(SHIP))
+    assert ingest(cli_env) == 0
+    printed = status(capsys).splitlines()
+    assert status_cmd.render(db, config.load()) == printed

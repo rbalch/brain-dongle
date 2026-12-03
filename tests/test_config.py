@@ -133,3 +133,22 @@ def test_slack_and_secrets_keys_parse(tmp_path: Path) -> None:
 def test_bad_slack_and_secrets_keys(tmp_path: Path, text: str, key: str) -> None:
     with pytest.raises(ValueError, match=key):
         load(write(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        'slack_allowed_users = ["ryan"]\n',
+        'slack_allowed_users = "UFAKEUSER1"\n',
+        'slack_allowed_users = ["UFAKEUSER1\\n"]\n',
+    ],
+)
+def test_bad_slack_allowed_users(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValueError, match='slack_allowed_users must be a list of Slack user IDs'):
+        load(write(tmp_path, text))
+
+
+def test_slack_allowed_users_parse_and_default(tmp_path: Path) -> None:
+    assert load(write(tmp_path, '')).slack_allowed_users == ()
+    cfg = load(write(tmp_path, 'slack_allowed_users = ["UFAKEUSER1", "WFAKEUSER2"]\n'))
+    assert cfg.slack_allowed_users == ('UFAKEUSER1', 'WFAKEUSER2')

@@ -32,12 +32,17 @@ def client(token: str) -> WebClient:
     return WebClient(token=token, timeout=TIMEOUT)
 
 
-def _error(exc: Exception) -> SlackError:
+def short_error(exc: Exception) -> str:
+    """The Slack error code when `exc` is a SlackApiError with a plain code, else the exception type name."""
     if isinstance(exc, SlackApiError):
         code = exc.response.get('error')
         if isinstance(code, str) and ERROR_CODE.fullmatch(code):
-            return SlackError(code)
-    return SlackError(type(exc).__name__)
+            return code
+    return type(exc).__name__
+
+
+def _error(exc: Exception) -> SlackError:
+    return SlackError(short_error(exc))
 
 
 def _field(reply: Any, key: str) -> str:

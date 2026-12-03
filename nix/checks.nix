@@ -31,6 +31,7 @@ let
           hosts.dongle.pull = "local";
           secretsFile = "/etc/bdongle/synthetic-secrets.toml";
           slackChannel = "CFAKE00001";
+          slackAllowedUsers = [ "UFAKEUSER1" ];
         };
       }
     ];
@@ -41,6 +42,12 @@ let
       services.bdongle-ingest.slackChannel = lib.mkForce null;
       services.bdongle-ingest.resticBackup = lib.mkForce null;
     }];
+  };
+  nixosNoUsers = nixos.extendModules {
+    modules = [{ services.bdongle-ingest.slackAllowedUsers = lib.mkForce [ ]; }];
+  };
+  nixosBadUser = nixos.extendModules {
+    modules = [{ services.bdongle-ingest.slackAllowedUsers = lib.mkForce [ "ryan" ]; }];
   };
   nixosNoPull = nixos.extendModules {
     modules = [{
@@ -70,6 +77,9 @@ let
   pullTimer = c.systemd.timers.bdongle-pull.timerConfig;
   badChannelText = nixosBadChannel.config.environment.etc."bdongle/config.toml".text;
   badPullText = nixosBadPull.config.environment.etc."bdongle/config.toml".text;
+  badUserText = nixosBadUser.config.environment.etc."bdongle/config.toml".text;
+  cNoUsers = nixosNoUsers.config;
+  slackSvc = c.systemd.services.bdongle-slack;
   cNull = nixosNull.config;
   svc = c.systemd.services.bdongle-ingest;
   alertSvc = c.systemd.services."bdongle-alert@";
@@ -127,6 +137,20 @@ in
     (t "pull and ingest never get LoadCredential" (
       !(svc.serviceConfig ? LoadCredential) && !(pullSvc.serviceConfig ? LoadCredential)))
     (t "LoadCredential absent when null" (!(cNull.systemd.services."bdongle-alert@".serviceConfig ? LoadCredential)))
+    (t "slack unit user" (slackSvc.serviceConfig.User == "testuser"))
+    (t "slack unit simple" (slackSvc.serviceConfig.Type == "simple"))
+    (t "slack unit ExecStart" (has "bdongle slack serve" (toString slackSvc.serviceConfig.ExecStart)))
+    (t "slack unit Restart" (slackSvc.serviceConfig.Restart == "always" && slackSvc.serviceConfig.RestartSec == 30))
+    (t "slack unit LoadCredential" (
+      lib.toList slackSvc.serviceConfig.LoadCredential == [ "secrets:/etc/bdongle/synthetic-secrets.toml" ]))
+    (t "slack unit wantedBy multi-user" (lib.elem "multi-user.target" slackSvc.wantedBy))
+    (t "slack unit after and wants postgres and network" (
+      lib.all (u: lib.elem u slackSvc.after && lib.elem u slackSvc.wants) [ "postgresql.service" "network-online.target" ]))
+    (t "no slack unit without allowed users" (!(cNoUsers.systemd.services ? bdongle-slack)))
+    (t "no slack unit without secrets or channel" (!(cNull.systemd.services ? bdongle-slack)))
+    (t "slack_allowed_users rendered" (has "slack_allowed_users = [\"UFAKEUSER1\"]" configText))
+    (t "slack_allowed_users omitted when empty" (!has "slack_allowed_users" cNoUsers.environment.etc."bdongle/config.toml".text))
+    (t "bad slackAllowedUsers fails at eval" (!(builtins.tryEval (builtins.deepSeq badUserText badUserText)).success))
     (t "restic keeps existing and adds archive" (
       lib.elem "/var/lib/braindongle/archive" c.services.restic.backups.home.paths
       && lib.elem "/var/lib/synthetic-existing" c.services.restic.backups.home.paths))
