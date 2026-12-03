@@ -1,4 +1,4 @@
-"""`bdongle status`: per host last ship and per source counts, then the last ingest and quiet nights."""
+"""`bdongle status`: per host last pull and per source counts, then the last ingest and quiet nights."""
 
 import argparse
 from datetime import UTC, date, datetime, timedelta
@@ -7,6 +7,7 @@ from typing import Any
 import psycopg
 
 from brain_dongle import config, db
+from brain_dongle.alert import last_attempts
 
 
 def _fmt(ts: datetime | None) -> str:
@@ -45,9 +46,14 @@ def run(args: argparse.Namespace) -> int:
             for h, s, n in conn.execute('select host, source, count(*) from sessions group by 1, 2').fetchall()
         }
         commands = dict(conn.execute('select host, count(*) from shell_commands group by host').fetchall())
-        hosts = sorted({*cfg.hosts, *ships, *(h for h, _, _ in files)})
+        attempts = last_attempts(conn)
+        seen = [h for (h,) in conn.execute('select distinct host from pull_attempts').fetchall()]
+        hosts = sorted({*cfg.hosts, *ships, *(h for h, _, _ in files), *seen})
         for host in hosts:
-            print(f'{host}  last ship {_fmt(ships.get(host))}')
+            print(f'{host}  last pull {_fmt(ships.get(host))}')
+            if host in attempts:
+                started, state, reason = attempts[host]
+                print(f'  last attempt {_fmt(started)} {state}' + (f': {reason}' if reason else ''))
             for h, source, n_files in files:
                 if h != host:
                     continue

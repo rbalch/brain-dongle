@@ -51,6 +51,14 @@ def _stamp(ts: datetime) -> str:
     return ts.astimezone(UTC).strftime('%Y-%m-%d %H:%M UTC')
 
 
+def last_attempts(conn: psycopg.Connection) -> dict[str, tuple[datetime, str, str]]:
+    """Per host, the newest pull attempt by id that is not ok: (started_at, status, cleaned error)."""
+    rows = conn.execute(
+        'select distinct on (host) host, started_at, status, error from pull_attempts order by host, id desc'
+    ).fetchall()
+    return {host: (started, state, clean(error or '')) for host, started, state, error in rows if state != 'ok'}
+
+
 def _source_errors(host: str, sources: Any) -> list[Alert]:
     if not isinstance(sources, dict):
         return []
@@ -89,15 +97,29 @@ def collect(
         found.append(Alert('no_ingest', None, f'ingest has not run since {since}'))
 
     last_ship = dict(conn.execute('select host, max(shipped_at) from ships group by host').fetchall())
+    attempts = last_attempts(conn)
+
+    def attempt_suffix(host: str) -> str:
+        if host not in attempts:
+            return ''
+        started, state, reason = attempts[host]
+        return f'; last attempt {_stamp(started)} {state}' + (f': {reason}' if reason else '')
+
     for host in sorted(cfg.hosts):
         last = last_ship.get(host)
         if last is None:
-            found.append(Alert('silent_host', host, f'{host} has never shipped'))
+            found.append(Alert('silent_host', host, f'{host} has never been pulled{attempt_suffix(host)}'))
             continue
         nights = (now - last) // NIGHT
         if nights > cfg.hosts[host].max_silent_nights:
             day = last.astimezone(UTC).date().isoformat()
-            found.append(Alert('silent_host', host, f'{host} has not shipped for {nights} nights (last {day})'))
+            found.append(
+                Alert(
+                    'silent_host',
+                    host,
+                    f'{host} has not been pulled for {nights} nights (last {day}){attempt_suffix(host)}',
+                )
+            )
     for host in sorted(cfg.hosts):
         beat = conn.execute(
             'select sources from ships where host = %s order by shipped_at desc limit 1', (host,)

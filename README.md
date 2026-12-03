@@ -20,8 +20,9 @@ every host ──nightly rsync──▶ brain-dongle (Postgres + pgvector, all n
 - **Storage:** PostgreSQL 18 + pgvector on brain-dongle (`psql braindongle`), declared in
   `~/code/nixos/hosts/brain-dongle/postgres.nix`. Raw files are kept forever; everything
   derived can be rebuilt.
-- **Deployment:** this repo's flake will export the modules `~/code/nixos` imports: a Home
-  Manager module that ships files from each host, and a NixOS module for ingest on brain-dongle.
+- **Deployment:** brain-dongle pulls from each host over ssh as ryan, with ryan's own ssh
+  setup (ADR-0002); hosts install nothing. This repo's flake exports the NixOS module
+  `~/code/nixos` imports for pull and ingest on brain-dongle.
 
 ## Getting started
 
@@ -53,4 +54,4 @@ system.
 | `governance/` | Decisions, generated rules view (`governance/views/RULES.md`) |
 | `controls/` | Executable checks that enforce the rules |
 | `src/brain_dongle/` | The package (CLI entry point will be `bdongle`) |
-| `flake.nix` | Dev shell; later the NixOS / Home Manager modules |
+| `flake.nix` | Dev shell, package, NixOS module |

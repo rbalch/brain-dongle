@@ -154,7 +154,7 @@ Planned shape (nothing is built yet; `/home/ryan/code/braindongle/docs/architect
 picture). Two machines do different work, and every stage is idempotent.
 
 ```
-every host ──rsync 01:00──▶ brain-dongle inbox/<host>/<source>/   (native files, untouched)
+brain-dongle ──hourly pull 01–06──▶ its inbox/<host>/<source>/   (native files, untouched)
                                    │ 03:00 ingest
                                    ▼
              land (content-hash → raw_files + local archive)
@@ -167,14 +167,14 @@ every host ──rsync 01:00──▶ brain-dongle inbox/<host>/<source>/   (nat
                      DGX Spark: inference, reflection, training (LLM work only)
 ```
 
-Seams worth guarding: shippers only read on hosts; raw is never mutated; parsers are per
+Seams worth guarding: pulls only read on hosts; raw is never mutated; parsers are per
 tool and are the only code that knows a tool's native format; all LLM calls go to the
 Spark over HTTP, and brain-dongle code never needs a GPU.
 
 ## Always
 
 - Keep raw data forever and immutable; make every derived layer rebuildable from it.
-- Make every job idempotent: re-shipping a file or re-running a night changes nothing.
+- Make every job idempotent: re-pulling a file or re-running a night changes nothing.
 - Key records by each tool's own ids (Claude Code message uuid, atuin row id).
 - Tolerate missing nights: hosts asleep, the Spark busy, a job skipped.
 - Keep the dataset model-agnostic: neutral chat format, templates applied at train time.
@@ -206,8 +206,8 @@ something he has corrected before) falls. Audience: Ryan only.
 **Stack.** Python 3.13 + uv, dev shell from `flake.nix`. PostgreSQL 18 + pgvector 0.8 is
 already running on brain-dongle as a NixOS service (`~/code/nixos/hosts/brain-dongle/postgres.nix`):
 database `braindongle`, owned by `ryan`, peer auth on the local socket, nightly dump picked
-up by restic. Hosts and timers are declared in `~/code/nixos`; this repo's flake will
-export the modules it imports (Home Manager shipper, NixOS ingest), the same pattern as ouija.
+up by restic. Hosts and timers are declared in `~/code/nixos`; this repo's flake
+exports the NixOS module it imports (pull timer and ingest), the same pattern as ouija.
 
 **Environment.** brain-dongle: 52 cores, 125 GB RAM, no GPU. DGX Spark serves
 `inkling-2-mini` at `dgx.braindongle.com:8081/v1` (first training target) and Qwen/Nemotron
@@ -327,7 +327,7 @@ tool any other way. This is the one statement of the rule; the skills and agents
 
 | File | For | Committed |
 |---|---|---|
-| `flake.nix` | Dev shell (and later the NixOS / Home Manager modules). | yes |
+| `flake.nix` | Dev shell, package and the NixOS module (pull timer, ingest). | yes |
 | `.envrc` | `use flake`. No values. | no (local) |
 | `.env` | Project settings, if any appear (e.g. a Slack webhook URL). | no |
 | `.envrc.local` | Only you: personal tokens (`GH_TOKEN`), per-machine overrides. | no |

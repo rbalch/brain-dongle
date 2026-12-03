@@ -176,7 +176,7 @@ def test_silent_laptop_thresholds(db: psycopg.Connection, capsys: pytest.Capture
     db.execute("delete from ships where host = 'laptop'")
     ship(db, 'laptop', 4 * 24 + 1)
     assert alert('--dry-run') == 0
-    assert lines(capsys) == ['laptop has not shipped for 4 nights (last 2026-12-06)']
+    assert lines(capsys) == ['laptop has not been pulled for 4 nights (last 2026-12-06)']
 
 
 def test_silent_always_on_host(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
@@ -184,14 +184,14 @@ def test_silent_always_on_host(db: psycopg.Connection, capsys: pytest.CaptureFix
     ship(db, 'laptop', 2)
     ship(db, 'box', 2 * 24 + 1)
     assert alert('--dry-run') == 0
-    assert lines(capsys) == ['box has not shipped for 2 nights (last 2026-12-08)']
+    assert lines(capsys) == ['box has not been pulled for 2 nights (last 2026-12-08)']
 
 
 def test_never_shipped(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
     run_row(db, 10)
     ship(db, 'laptop', 2)
     assert alert('--dry-run') == 0
-    assert lines(capsys) == ['box has never shipped']
+    assert lines(capsys) == ['box has never been pulled']
 
 
 def test_parse_errors(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
@@ -298,7 +298,11 @@ def test_post_delivers_and_records(
     broken_night(db)
     assert alert() == 0
     out = lines(capsys)
-    expected = ['ingest failed: boom', 'box has never shipped', 'laptop has not shipped for 5 nights (last 2026-12-05)']
+    expected = [
+        'ingest failed: boom',
+        'box has never been pulled',
+        'laptop has not been pulled for 5 nights (last 2026-12-05)',
+    ]
     assert out == expected
     assert len(stub_ok.posts) == 1
     path, body, ctype = stub_ok.posts[0]
@@ -570,3 +574,77 @@ def test_credential_file_missing_fails_quietly(
     for secret in (SECRET_PATH, stub_ok.url, str(cred_dir), str(config.root)):
         assert secret not in cap.out + cap.err
     assert [r[3] for r in rows(db)] == [False, False, False]
+
+
+def attempt(db: psycopg.Connection, host: str, status: str, error: str | None = None, ago_h: float = 5) -> None:
+    db.execute(
+        'insert into pull_attempts (host, started_at, status, error) values (%s, %s, %s, %s)',
+        (host, hours_ago(ago_h), status, error),
+    )
+
+
+def test_silent_host_names_unreachable_attempt(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
+    run_row(db, 10)
+    ship(db, 'laptop', 2)
+    ship(db, 'box', 2 * 24 + 1)
+    attempt(db, 'box', 'unreachable', 'ssh: connect to host box port 22: Connection timed out')
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == [
+        (
+            'box has not been pulled for 2 nights (last 2026-12-08); '
+            'last attempt 2026-12-10 07:00 UTC unreachable: ssh: connect to host box port 22: Connection timed out'
+        )
+    ]
+
+
+def test_silent_host_newer_ok_attempt_no_suffix(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
+    run_row(db, 10)
+    ship(db, 'laptop', 2)
+    ship(db, 'box', 2 * 24 + 1)
+    attempt(db, 'box', 'unreachable', 'nope', ago_h=30)
+    attempt(db, 'box', 'ok', ago_h=40)  # higher id wins even though older
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['box has not been pulled for 2 nights (last 2026-12-08)']
+
+
+def test_never_pulled_with_failed_attempt(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
+    run_row(db, 10)
+    ship(db, 'laptop', 2)
+    attempt(db, 'box', 'failed', 'bad\x07 thing\nsecond')
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['box has never been pulled; last attempt 2026-12-10 07:00 UTC failed: bad thing']
+
+
+def test_running_attempt_counts_and_empty_error_has_no_colon(
+    db: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_row(db, 10)
+    ship(db, 'laptop', 2)
+    attempt(db, 'box', 'running')
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['box has never been pulled; last attempt 2026-12-10 07:00 UTC running']
+    db.execute("delete from pull_attempts where host = 'box'")
+    attempt(db, 'box', 'failed', '  \n  ')
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['box has never been pulled; last attempt 2026-12-10 07:00 UTC failed']
+    db.execute("update pull_attempts set error = null where host = 'box'")
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['box has never been pulled; last attempt 2026-12-10 07:00 UTC failed']
+
+
+def test_attempt_on_unconfigured_host_adds_no_alert(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
+    healthy(db)
+    attempt(db, 'ghost', 'failed', 'x')
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == []
+
+
+def test_attempt_stamp_is_utc_whatever_the_session_zone(
+    db: psycopg.Connection, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('PGTZ', 'America/New_York')  # the CLI connects after this, so its session is New York
+    run_row(db, 10)
+    ship(db, 'laptop', 2)
+    attempt(db, 'box', 'failed', 'boom', ago_h=5)  # 07:00 UTC is 02:00 in New York
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['box has never been pulled; last attempt 2026-12-10 07:00 UTC failed: boom']
