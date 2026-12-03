@@ -1,0 +1,180 @@
+"""`bdongle label`: draw the gold set, label it, list the labels."""
+
+import argparse
+import sys
+from datetime import UTC, datetime
+from typing import Any
+
+import psycopg
+
+from brain_dongle import config, db, gold
+from brain_dongle.commands.episodes import print_episode
+from brain_dongle.commands.show import clean
+
+NEXT_MAX = 2000
+KINDS = {'f': 'fact', 'd': 'decision', 'p': 'preference', 'b': 'behavior', 'w': 'workflow'}
+
+
+def _err(message: str) -> int:
+    print(f'bdongle label: {message}', file=sys.stderr)
+    return 1
+
+
+def _draw(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with db.connect(cfg.database_url) as conn:
+        row = conn.execute('select count(*) from gold_sample').fetchone()
+        have = row[0] if row else 0
+        if have and not args.redraw:
+            return _err(f'gold set already drawn ({have} episodes); use --redraw')
+        with conn.transaction():
+            conn.execute('delete from gold_sample')
+            counts = gold.draw(
+                conn,
+                now=datetime.now(UTC),
+                seed=args.seed,
+                corrected=args.corrected,
+                pushback=args.pushback,
+                random=args.random,
+            )
+    total = sum(counts.values())
+    print(f'drew {total}: corrected {counts["corrected"]}, pushback {counts["pushback"]}, random {counts["random"]}')
+    return 0
+
+
+def _ask(prompt: str) -> str | None:
+    """One line from stdin, or None at end of input."""
+    try:
+        return input(prompt)
+    except EOFError:
+        return None
+
+
+def _label_one(conn: psycopg.Connection, episode_id: int) -> str:
+    """Ask about one episode. Returns 'saved', 'skipped' or 'quit'."""
+    while True:
+        answer = _ask('correction? [y/n/s/q] ')
+        if answer is None or answer.strip().lower() == 'q':
+            return 'quit'
+        answer = answer.strip().lower()
+        if answer == 's':
+            return 'skipped'
+        if answer == 'n':
+            gold.save(conn, episode_id, False, None, None)
+            return 'saved'
+        if answer == 'y':
+            break
+    lesson = ''
+    while not lesson:
+        reply = _ask('lesson: ')
+        if reply is None:
+            return 'quit'
+        lesson = reply.strip()
+    kind = None
+    while kind is None:
+        reply = _ask('kind [f/d/p/b/w]: ')
+        if reply is None:
+            return 'quit'
+        kind = KINDS.get(reply.strip().lower())
+    gold.save(conn, episode_id, True, lesson, kind)
+    return 'saved'
+
+
+def _present(conn: psycopg.Connection, header: str, episode_id: int) -> None:
+    print(header)
+    print_episode(conn, episode_id)
+    nxt = conn.execute(
+        'select n.ask_text from episodes e join episodes n on n.session_id = e.session_id and n.seq = e.seq + 1'
+        ' where e.id = %s',
+        (episode_id,),
+    ).fetchone()
+    print(f'next message: {clean(nxt[0], limit=NEXT_MAX) if nxt else "-"}')
+
+
+def _sample_counts(conn: psycopg.Connection) -> tuple[int, int]:
+    row = conn.execute(
+        'select count(*), count(l.episode_id) from gold_sample s left join gold_labels l using (episode_id)'
+    ).fetchone()
+    assert row is not None
+    return row[1], row[0]
+
+
+def _label(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with db.connect(cfg.database_url) as conn:
+        done = 0
+        if args.episode is not None:
+            exists = conn.execute('select 1 from episodes where id = %s', (args.episode,)).fetchone()
+            if exists is None:
+                return _err(f'no episode {args.episode}')
+            _present(conn, f'episode {args.episode}', args.episode)
+            done = 1 if _label_one(conn, args.episode) == 'saved' else 0
+        else:
+            total = conn.execute('select count(*) from gold_sample').fetchone()
+            if total is None or total[0] == 0:
+                return _err('no gold set; run bdongle label draw')
+            todo = conn.execute(
+                'select s.episode_id, s.stratum, s.position from gold_sample s'
+                ' left join gold_labels l using (episode_id) where l.episode_id is null order by s.position'
+            ).fetchall()
+            for episode_id, stratum, position in todo:
+                if conn.execute('select 1 from episodes where id = %s', (episode_id,)).fetchone() is None:
+                    continue
+                _present(conn, f'[{position}/{total[0]}] episode {episode_id} ({stratum})', episode_id)
+                outcome = _label_one(conn, episode_id)
+                done += outcome == 'saved'
+                if outcome == 'quit':
+                    break
+        labeled, size = _sample_counts(conn)
+    print(f'labeled {done} this run, {labeled} of {size} in the sample')
+    return 0
+
+
+def _list(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with db.connect(cfg.database_url) as conn:
+        rows = conn.execute(
+            """
+            select s.episode_id, s.stratum, l.is_correction, l.kind, l.lesson,
+                   exists (select 1 from episodes e where e.id = s.episode_id)
+            from gold_sample s left join gold_labels l using (episode_id) order by s.position
+            """
+        ).fetchall()
+        extras = conn.execute(
+            """
+            select l.episode_id, 'extra', l.is_correction, l.kind, l.lesson,
+                   exists (select 1 from episodes e where e.id = l.episode_id)
+            from gold_labels l where l.episode_id not in (select episode_id from gold_sample) order by l.labeled_at,
+                 l.episode_id
+            """
+        ).fetchall()
+        labeled, size = _sample_counts(conn)
+    for episode_id, stratum, is_correction, kind, lesson, exists in [*rows, *extras]:
+        verdict = '-' if is_correction is None else ('yes' if is_correction else 'no')
+        gone = '' if exists else ' missing'
+        print(f'{episode_id}{gone} {stratum} {verdict} {clean(kind) or "-"} {clean(lesson) or "-"}')
+    print(f'labeled {labeled} of {size}')
+    return 0
+
+
+def _non_negative(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError('must be 0 or more')
+    return number
+
+
+def register(subparsers: Any) -> None:
+    parser = subparsers.add_parser('label', help='label a fixed sample of episodes (the gold set)')
+    parser.add_argument('--episode', type=int, help='label this one episode (in the sample or not)')
+    parser.set_defaults(handler=_label)
+    sub = parser.add_subparsers(dest='label_command', metavar='<subcommand>')
+    draw = sub.add_parser('draw', help='draw the stratified sample')
+    draw.add_argument('--seed', type=int, default=1)
+    draw.add_argument('--corrected', type=_non_negative, default=20)
+    draw.add_argument('--pushback', type=_non_negative, default=15)
+    draw.add_argument('--random', type=_non_negative, default=15)
+    draw.add_argument('--redraw', action='store_true', help='replace the sample (labels are kept)')
+    draw.set_defaults(handler=_draw)
+    listing = sub.add_parser('list', help='list the sample and its labels')
+    listing.set_defaults(handler=_list)
