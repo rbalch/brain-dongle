@@ -37,6 +37,19 @@ class BuildResult:
 
 
 @dataclass(frozen=True)
+class EpisodeRow:
+    id: int
+    started_at: datetime | None
+    source: str
+    host: str
+    project: str | None
+    turns: int
+    tool_calls: int
+    corrections: int
+    ask_text: str
+
+
+@dataclass(frozen=True)
 class Filters:
     project: str | None
     since: date | None
@@ -216,6 +229,30 @@ def _build_session(conn: psycopg.Connection, session_id: int) -> tuple[int, int]
     return len(ids), not_asks
 
 
+_FILL_SEARCH = """
+    update episodes e set search =
+        setweight(to_tsvector('english', left(e.ask_text, 50000)), 'A')
+        || setweight(to_tsvector('english', left(coalesce(e.final_text, ''), 50000)), 'B')
+        || setweight(to_tsvector('english', left(concat_ws(E'\\n',
+            (select string_agg(t.text, E'\\n' order by t.session_id <> e.session_id, t.session_id, t.seq, t.id)
+             from (select t.* from turns t
+                   where t.session_id = e.session_id and t.seq between e.first_seq and e.last_seq
+                   union all
+                   select t.* from episode_subagents x join turns t on t.session_id = x.session_id
+                   where x.episode_id = e.id) t),
+            (select string_agg(concat_ws(E'\\n', c.name, c.input::text, c.output), E'\\n'
+                               order by t.session_id <> e.session_id, t.session_id, t.seq, t.id, c.id)
+             from (select t.* from turns t
+                   where t.session_id = e.session_id and t.seq between e.first_seq and e.last_seq
+                   union all
+                   select t.* from episode_subagents x join turns t on t.session_id = x.session_id
+                   where x.episode_id = e.id) t
+             join tool_calls c on c.turn_id = t.id)
+        ), 250000)), 'C')
+    where e.id = %s
+"""
+
+
 def _write(
     conn: psycopg.Connection,
     session_id: int,
@@ -269,6 +306,8 @@ def _write(
         ids.append(row[0])
         for sub in subs:
             conn.execute('insert into episode_subagents (session_id, episode_id) values (%s, %s)', (sub.id, row[0]))
+    for episode_id in ids:
+        conn.execute(_FILL_SEARCH, (episode_id,))
     for k, episode_id in enumerate(ids):
         conn.execute('update episodes set prev_episode_id = %s where id = %s', (ids[k - 1] if k else None, episode_id))
     return ids

@@ -2,8 +2,7 @@
 
 import argparse
 import sys
-from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from typing import Any, LiteralString, cast
 
 import psycopg
@@ -11,21 +10,9 @@ from psycopg import sql
 
 from brain_dongle import config, db, episodes
 from brain_dongle.commands.show import INPUT_MAX, TEXT_MAX, _clock, _fmt, _label, _non_negative, clean, summarize
+from brain_dongle.episodes import EpisodeRow
 
 ASK_MAX = 120
-
-
-@dataclass(frozen=True)
-class EpisodeRow:
-    id: int
-    started_at: datetime | None
-    source: str
-    host: str
-    project: str | None
-    turns: int
-    tool_calls: int
-    corrections: int
-    ask_text: str
 
 
 def format_line(row: EpisodeRow, marker: str = '') -> str:
