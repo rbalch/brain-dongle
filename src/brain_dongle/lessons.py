@@ -295,3 +295,89 @@ def apply(
         _event(conn, old.id, 'replace', ep, detail)
         lesson_id = _insert(conn, r, new_status, detail, supersedes=old.id)
         return Applied(action, lesson_id, new_status)
+
+
+class LessonNotFound(Exception):
+    def __init__(self, lesson_id: int) -> None:
+        super().__init__(f'no lesson {lesson_id}')
+        self.lesson_id = lesson_id
+
+
+def _scope_ok(scope: tuple[str, str | None]) -> tuple[str, str | None]:
+    scope_type, value = scope
+    if scope_type not in reflect.SCOPES:
+        raise ValueError(f'bad scope type {scope_type!r}')
+    if scope_type == 'global':
+        if value is not None:
+            raise ValueError('a global scope takes no value')
+        return 'global', None
+    if value is None or not value.strip():
+        raise ValueError(f'scope {scope_type} needs a value')
+    return scope_type, value.strip()
+
+
+def edit(
+    conn: psycopg.Connection,
+    lesson_id: int,
+    *,
+    rule: str | None = None,
+    kind: str | None = None,
+    scope: tuple[str, str | None] | None = None,
+    status: str | None = None,
+) -> list[str]:
+    """Change fields of a lesson by hand. Returns the names that changed; a hand edit is final for the reflector."""
+    if rule is not None and not rule.strip():
+        raise ValueError('rule is empty')
+    if kind is not None and kind not in reflect.KINDS:
+        raise ValueError(f'bad kind {kind!r}')
+    if status is not None and status not in OFFERED_STATUSES:
+        raise ValueError(f'bad status {status!r}')
+    new_scope = _scope_ok(scope) if scope is not None else None
+    with conn.transaction():
+        row = conn.execute(
+            'select rule, kind, scope_type, scope_value, status from lessons where id = %s for update', (lesson_id,)
+        ).fetchone()
+        if row is None:
+            raise LessonNotFound(lesson_id)
+        cur_rule, cur_kind, cur_type, cur_value, cur_status = row
+        if status is not None and cur_status == 'replaced':
+            raise ValueError(f'lesson {lesson_id} was replaced; edit its successor')
+        changed: list[str] = []
+        if rule is not None and rule.strip() != cur_rule:
+            conn.execute('update lessons set rule = %s, embed_sha256 = null where id = %s', (rule.strip(), lesson_id))
+            changed.append('rule')
+        if kind is not None and kind != cur_kind:
+            conn.execute('update lessons set kind = %s where id = %s', (kind, lesson_id))
+            changed.append('kind')
+        if new_scope is not None and new_scope != (cur_type, cur_value):
+            conn.execute('update lessons set scope_type = %s, scope_value = %s where id = %s', (*new_scope, lesson_id))
+            changed.append('scope')
+        if status is not None and status != cur_status:
+            conn.execute('update lessons set status = %s where id = %s', (status, lesson_id))
+            changed.append('status')
+        if not changed:
+            return []
+        conn.execute('update lessons set human_edited = true, updated_at = now() where id = %s', (lesson_id,))
+        changed.sort()
+        conn.execute(
+            "insert into lesson_events (lesson_id, action, detail) values (%s, 'edit', %s)",
+            (lesson_id, ', '.join(changed)),
+        )
+        return changed
+
+
+def kill(conn: psycopg.Connection, lesson_id: int, reason: str | None = None) -> str:
+    """Veto a lesson. Returns 'killed', 'already killed', or 'replaced' (a replaced lesson is never killed)."""
+    with conn.transaction():
+        row = conn.execute('select status from lessons where id = %s for update', (lesson_id,)).fetchone()
+        if row is None:
+            raise LessonNotFound(lesson_id)
+        if row[0] == 'killed':
+            return 'already killed'
+        if row[0] == 'replaced':
+            return 'replaced'
+        conn.execute("update lessons set status = 'killed', updated_at = now() where id = %s", (lesson_id,))
+        conn.execute(
+            "insert into lesson_events (lesson_id, action, detail) values (%s, 'kill', %s)", (lesson_id, reason or None)
+        )
+        return 'killed'
