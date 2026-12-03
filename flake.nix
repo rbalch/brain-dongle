@@ -2,9 +2,8 @@
   # brain-dongle: the code for braindongle (collector, ingest, parsers, bdongle CLI,
   # MCP server). Project context lives one level up, in ../AGENTS.md and ../docs/.
   #
-  # Today this flake only provides the dev shell. Later it will also export the
-  # modules ~/code/nixos imports: a Home Manager module for the per-host shipper
-  # and a NixOS module for ingest on brain-dongle (same pattern as ouija).
+  # This flake exports the bdongle package, the NixOS module ~/code/nixos imports for
+  # pull and ingest on brain-dongle (same pattern as ouija), and the dev shell.
   #
   # Add every tool the project calls outside uv to `packages`. Never install a tool
   # any other way.
@@ -12,12 +11,7 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
-  inputs.home-manager = {
-    url = "github:nix-community/home-manager";
-    inputs.nixpkgs.follows = "nixpkgs";
-  };
-
-  outputs = { self, nixpkgs, home-manager }:
+  outputs = { self, nixpkgs }:
     let
       systems = [ "aarch64-darwin" "aarch64-linux" "x86_64-linux" ];
       linuxSystems = [ "aarch64-linux" "x86_64-linux" ];
@@ -31,11 +25,9 @@
 
       nixosModules.ingest = import ./nix/nixos-ingest.nix self;
       nixosModules.default = self.nixosModules.ingest;
-      homeManagerModules.shipper = import ./nix/hm-shipper.nix self;
-      homeManagerModules.default = self.homeManagerModules.shipper;
 
       checks = nixpkgs.lib.genAttrs linuxSystems (system:
-        import ./nix/checks.nix { inherit self nixpkgs home-manager system; });
+        import ./nix/checks.nix { inherit self nixpkgs system; });
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {

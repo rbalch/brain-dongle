@@ -22,7 +22,7 @@ python313Packages.buildPythonApplication {
 
   nativeBuildInputs = [ makeWrapper ];
 
-  # bdongle ship calls rsync --mkpath (rsync >= 3.2.3) over ssh. The SQL migrations
+  # bdongle pull needs rsync and ssh. The SQL migrations
   # ship inside the wheel (brain_dongle/migrations) and are found via importlib.resources.
   postFixup = ''
     wrapProgram $out/bin/bdongle --prefix PATH : ${lib.makeBinPath [ rsync openssh ]}
