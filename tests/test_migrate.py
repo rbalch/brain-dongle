@@ -154,15 +154,20 @@ def seed_call(
     )
 
 
+def shipped_versions() -> list[str]:
+    return sorted(p.stem for p in default_migrations_dir().glob('*.sql'))
+
+
 def test_migrate_applies_then_noop(db: psycopg.Connection) -> None:
     versions = [r[0] for r in db.execute('select version from schema_migrations').fetchall()]
-    assert versions == ['0001_m1', '0002_pull']
+    assert versions == shipped_versions()
+    assert '0003_episodes' in versions
     assert migrate(db, default_migrations_dir()) == []
 
 
 def test_migrate_on_empty_db_returns_applied(db: psycopg.Connection) -> None:
     reset_schema(db)
-    assert migrate(db, default_migrations_dir()) == ['0001_m1', '0002_pull']
+    assert migrate(db, default_migrations_dir()) == shipped_versions()
     assert migrate(db, default_migrations_dir()) == []
 
 
@@ -273,6 +278,7 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
     'turns': {('source', 'source_turn_id')},
     'tool_calls': {('source', 'source_call_id')},
     'shell_commands': {('host', 'source_command_id')},
+    'episodes': {('ask_turn_id',)},
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {

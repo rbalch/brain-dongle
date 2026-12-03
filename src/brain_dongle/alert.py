@@ -13,6 +13,7 @@ from brain_dongle.config import Config
 WINDOW = timedelta(hours=26)
 UNFINISHED_AFTER = timedelta(hours=6)
 NIGHT = timedelta(hours=24)
+EMBED_GRACE = timedelta(hours=48)
 TEXT_CAP = 200
 
 
@@ -112,6 +113,15 @@ def collect(
         ).fetchone()
         if beat is not None:
             found.extend(_source_errors(host, beat[0]))
+    if cfg.embed_url and cfg.embed_model:
+        waiting = conn.execute(
+            'select count(*), min(built_at) from episodes e where e.built_at < %s and not exists'
+            ' (select 1 from embeddings m where m.text_sha256 = e.embed_sha256 and m.model = %s)',
+            (now - EMBED_GRACE, cfg.embed_model),
+        ).fetchone()
+        if waiting is not None and waiting[0] > 0:
+            since = waiting[1].astimezone(UTC).date().isoformat()
+            found.append(Alert('embed_behind', None, f'embedding behind: {waiting[0]} episodes waiting since {since}'))
     return found
 
 

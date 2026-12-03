@@ -11,11 +11,13 @@ import pytest
 from brain_dongle import cli
 from brain_dongle.alert import clean
 from tests.conftest import CliEnv
+from tests.episode_fixtures import mk_session, mk_turn
 from tests.fakeslack import FakeSlack
 
 NOW_ISO = '2026-12-10T12:00:00Z'
 NOW = datetime.fromisoformat(NOW_ISO)
 CONFIG = '[hosts.box]\nmax_silent_nights = 1\n\n[hosts.laptop]\nmax_silent_nights = 3\n'
+EMBED = 'embed_url = "http://embed.invalid:8082/v1/"\nembed_model = "synthetic-embed"\n'
 TOKEN = 'xoxb-synthetic'
 CHANNEL = 'CFAKE00001'
 
@@ -531,3 +533,94 @@ def test_attempt_stamp_is_utc_whatever_the_session_zone(
     attempt(db, 'box', 'failed', 'boom', ago_h=5)  # 07:00 UTC is 02:00 in New York
     assert alert('--dry-run') == 0
     assert lines(capsys) == ['box has never been pulled; last attempt 2026-12-10 07:00 UTC failed: boom']
+
+
+def episode(db: psycopg.Connection, tag: str, built_h: float, embedded_for: str | None = None) -> None:
+    """One episode built `built_h` hours ago; with `embedded_for`, embedded for that model."""
+    session = mk_session(db, f'sess-{tag}')
+    ask = mk_turn(db, session, 1, 'user', 'synthetic ask')
+    sha = None
+    if embedded_for is not None:
+        sha = f'sha-{tag}'
+        vec = '[1' + ',0' * 2047 + ']'
+        db.execute(
+            'insert into embeddings (text_sha256, model, embedding) values (%s, %s, %s::public.halfvec)',
+            (sha, embedded_for, vec),
+        )
+    db.execute(
+        'insert into episodes (session_id, ask_turn_id, seq, ask_text, first_seq, last_seq, turns, tool_calls,'
+        ' corrections, built_at, embed_sha256) values (%s, %s, 1, %s, 1, 1, 1, 0, 0, %s, %s)',
+        (session, ask, 'synthetic ask', hours_ago(built_h), sha),
+    )
+
+
+def test_embed_behind_after_48_hours(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(EMBED + CONFIG)
+    healthy(db)
+    episode(db, 'a', 49)
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['embedding behind: 1 episodes waiting since 2026-12-08']
+
+
+def test_embed_not_behind_at_47_hours(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(EMBED + CONFIG)
+    healthy(db)
+    episode(db, 'a', 47)
+    assert alert() == 0
+    assert capsys.readouterr().out == ''
+    assert rows(db) == []
+
+
+def test_embedded_for_another_model_counts_as_waiting(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(EMBED + CONFIG)
+    healthy(db)
+    episode(db, 'a', 49, embedded_for='some-other-model')
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['embedding behind: 1 episodes waiting since 2026-12-08']
+
+
+def test_embed_not_configured_no_alert(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
+    healthy(db)
+    episode(db, 'a', 49)
+    assert alert() == 0
+    assert capsys.readouterr().out == ''
+    assert rows(db) == []
+
+
+def test_embedded_old_episode_is_not_waiting(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(EMBED + CONFIG)
+    healthy(db)
+    episode(db, 'a', 72, embedded_for='synthetic-embed')
+    assert alert() == 0
+    assert capsys.readouterr().out == ''
+    assert rows(db) == []
+
+
+def test_embed_behind_counts_and_dates_the_oldest(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(EMBED + CONFIG)
+    healthy(db)
+    episode(db, 'a', 72)
+    episode(db, 'b', 120)
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['embedding behind: 2 episodes waiting since 2026-12-05']
+
+
+def test_one_embedded_episode_does_not_hide_a_waiting_one(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(EMBED + CONFIG)
+    healthy(db)
+    episode(db, 'done', 72, embedded_for='synthetic-embed')
+    episode(db, 'waiting', 49)
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['embedding behind: 1 episodes waiting since 2026-12-08']

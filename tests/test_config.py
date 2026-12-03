@@ -152,3 +152,56 @@ def test_slack_allowed_users_parse_and_default(tmp_path: Path) -> None:
     assert load(write(tmp_path, '')).slack_allowed_users == ()
     cfg = load(write(tmp_path, 'slack_allowed_users = ["UFAKEUSER1", "WFAKEUSER2"]\n'))
     assert cfg.slack_allowed_users == ('UFAKEUSER1', 'WFAKEUSER2')
+
+
+def test_embed_keys_default_none(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, ''))
+    assert cfg.embed_url is None
+    assert cfg.embed_model is None
+
+
+def test_embed_keys_parse_and_slash_is_appended(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, 'embed_url = "http://127.0.0.1:8082/v1"\nembed_model = "m"\n'))
+    assert cfg.embed_url == 'http://127.0.0.1:8082/v1/'
+    assert cfg.embed_model == 'm'
+    cfg = load(write(tmp_path, 'embed_url = "https://h/v1/"\nembed_model = "m"\n'))
+    assert cfg.embed_url == 'https://h/v1/'
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        'embed_url = "http://h/v1/"\n',
+        'embed_model = "m"\n',
+        'embed_url = "http://h/v1/"\nembed_model = ""\n',
+    ],
+    ids=['url-alone', 'model-alone', 'url-with-empty-model'],
+)
+def test_embed_one_without_the_other(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValueError, match=r'(?s)(?=.*embed_url)(?=.*embed_model)') as caught:
+        load(write(tmp_path, text))
+    assert 'unknown' not in str(caught.value)
+
+
+def test_embed_url_needs_http(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r'http://.*https://|https?://'):
+        load(write(tmp_path, 'embed_url = "ftp://h/v1/"\nembed_model = "m"\n'))
+
+
+def test_embed_empty_strings_are_unset(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, 'embed_url = ""\nembed_model = ""\n'))
+    assert cfg.embed_url is None
+    assert cfg.embed_model is None
+
+
+def test_embed_url_without_host_is_a_value_error(tmp_path: Path) -> None:
+    for url in ('http://[::1/v1/', 'http:///v1/'):
+        with pytest.raises(ValueError, match=r'http://.*https://.*host'):
+            load(write(tmp_path, f'embed_url = "{url}"\nembed_model = "m"\n'))
+
+
+def test_embed_url_error_does_not_echo_credentials(tmp_path: Path) -> None:
+    with pytest.raises(ValueError) as caught:
+        load(write(tmp_path, 'embed_url = "ftp://user:pw@h/"\nembed_model = "m"\n'))
+    assert 'pw' not in str(caught.value)
+    assert 'user' not in str(caught.value)

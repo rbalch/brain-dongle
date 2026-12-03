@@ -63,12 +63,45 @@ let
   nixosBadPull = nixos.extendModules {
     modules = [{ services.bdongle-ingest.hosts.bad.pull = "ftp://x"; }];
   };
+  nixosEmbed = nixos.extendModules {
+    modules = [{
+      services.bdongle-ingest.embedUrl = "http://embed.invalid:8082/v1/";
+      services.bdongle-ingest.embedModel = "synthetic-embed";
+    }];
+  };
+  nixosEmbedTime = nixosEmbed.extendModules {
+    modules = [{ services.bdongle-ingest.embedTime = "05:30"; }];
+  };
+  nixosBadEmbedUrl = nixos.extendModules {
+    modules = [{ services.bdongle-ingest.embedUrl = "ftp://x"; }];
+  };
+  nixosHalfEmbed = nixos.extendModules {
+    modules = [{ services.bdongle-ingest.embedUrl = "http://embed.invalid:8082/v1/"; }];
+  };
+  nixosModelOnly = nixos.extendModules {
+    modules = [{ services.bdongle-ingest.embedModel = "synthetic-embed"; }];
+  };
+  # Evaluates the embed timer's OnCalendar for an embedTime value; fails at eval for a bad one.
+  embedTimeEval = v:
+    (nixosEmbed.extendModules { modules = [{ services.bdongle-ingest.embedTime = v; }]; })
+      .config.systemd.timers.bdongle-embed.timerConfig.OnCalendar;
+  embedTimeOk = v: (builtins.tryEval (builtins.deepSeq (embedTimeEval v) (embedTimeEval v))).success;
   # Evaluates the pull timer's OnCalendar for a pullTimes value; fails at eval for a bad one.
   pullTimesEval = v:
     (nixos.extendModules { modules = [{ services.bdongle-ingest.pullTimes = v; }]; })
       .config.systemd.timers.bdongle-pull.timerConfig.OnCalendar;
   pullTimesOk = v: (builtins.tryEval (builtins.deepSeq (pullTimesEval v) (pullTimesEval v))).success;
   c = nixos.config;
+  cEmbed = nixosEmbed.config;
+  embedSvc = cEmbed.systemd.services.bdongle-embed;
+  embedTimer = cEmbed.systemd.timers.bdongle-embed.timerConfig;
+  embedText = cEmbed.environment.etc."bdongle/config.toml".text;
+  badEmbedText = nixosBadEmbedUrl.config.environment.etc."bdongle/config.toml".text;
+  # Assertions are only enforced when system.build.toplevel is evaluated, so read the list itself.
+  # Messages are read only for failing entries: nixpkgs' own passing entries have messages that throw.
+  failingEmbedPairing = cfg: lib.filter
+    (a: lib.hasInfix "embedUrl" a.message && lib.hasInfix "embedModel" a.message)
+    (lib.filter (a: !a.assertion) cfg.assertions);
   ingestUnit = c.systemd.services.bdongle-ingest;
   ingestOrdering = lib.concatMap (a: lib.toList (ingestUnit.${a} or [ ])) [ "requires" "requisite" "bindsTo" "partOf" ];
   cNoPull = nixosNoPull.config;
@@ -103,10 +136,11 @@ in
     (t "timer Persistent" (c.systemd.timers.bdongle-ingest.timerConfig.Persistent == true))
     (t "service user" (svc.serviceConfig.User == "testuser"))
     (t "oneshot" (svc.serviceConfig.Type == "oneshot"))
-    (t "migrate then ingest" (
-      lib.length execStarts == 2
+    (t "migrate, ingest, then episodes build" (
+      lib.length execStarts == 3
       && has "bdongle db migrate" (lib.elemAt execStarts 0)
-      && has "bdongle ingest" (lib.elemAt execStarts 1)))
+      && has "bdongle ingest" (lib.elemAt execStarts 1)
+      && has "bdongle episodes build" (lib.elemAt execStarts 2)))
     (t "alert unit runs bdongle alert" (has "bdongle alert" (toString alertSvc.serviceConfig.ExecStart)))
     (t "alert unit user" (alertSvc.serviceConfig.User == "testuser"))
     (t "alert unit oneshot" (alertSvc.serviceConfig.Type == "oneshot"))
@@ -192,5 +226,36 @@ in
       !lib.elem "bdongle-pull.service" ingestOrdering))
     (t "ingest wants and is after pull" (
       lib.elem "bdongle-pull.service" svc.after && lib.elem "bdongle-pull.service" svc.wants))
+    (t "embed keys rendered when set" (
+      has "embed_url = \"http://embed.invalid:8082/v1/\"" embedText && has "embed_model = \"synthetic-embed\"" embedText))
+    (t "embed keys absent when null" (!has "embed_url" configText && !has "embed_model" configText))
+    (t "embed keys sit before the host tables" (
+      let top = lib.head (lib.splitString "[hosts." embedText); in
+      has "embed_url" top && has "embed_model" top))
+    (t "embed service ExecStart is bdongle embed" (lib.hasSuffix "bdongle embed" (toString embedSvc.serviceConfig.ExecStart)))
+    (t "embed service oneshot as user" (embedSvc.serviceConfig.Type == "oneshot" && embedSvc.serviceConfig.User == "testuser"))
+    (t "embed service after postgres, network and ingest" (
+      lib.all (u: lib.elem u embedSvc.after) [ "postgresql.service" "network-online.target" "bdongle-ingest.service" ]))
+    (t "embed service wants postgres and network" (
+      lib.all (u: lib.elem u embedSvc.wants) [ "postgresql.service" "network-online.target" ]))
+    (t "embed service has no LoadCredential" (!(embedSvc.serviceConfig ? LoadCredential)))
+    (t "embed timer OnCalendar default 04:00" (embedTimer.OnCalendar == "*-*-* 04:00:00"))
+    (t "embed timer follows embedTime" (
+      nixosEmbedTime.config.systemd.timers.bdongle-embed.timerConfig.OnCalendar == "*-*-* 05:30:00"))
+    (t "embed timer Persistent" (embedTimer.Persistent == true))
+    (t "embed timer wantedBy timers.target" (lib.elem "timers.target" cEmbed.systemd.timers.bdongle-embed.wantedBy))
+    (t "no embed service or timer without embed options" (
+      !(c.systemd.services ? bdongle-embed) && !(c.systemd.timers ? bdongle-embed)))
+    (t "bad embedUrl fails at eval" (!(builtins.tryEval (builtins.deepSeq badEmbedText badEmbedText)).success))
+    (t "embedUrl without embedModel fails an assertion" (
+      lib.length (lib.filter (a: !a.assertion) nixosHalfEmbed.config.assertions) == 1
+      && lib.length (failingEmbedPairing nixosHalfEmbed.config) == 1))
+    (t "embedModel without embedUrl fails an assertion" (
+      lib.length (lib.filter (a: !a.assertion) nixosModelOnly.config.assertions) == 1
+      && lib.length (failingEmbedPairing nixosModelOnly.config) == 1))
+    (t "embedTime accepts HH:MM and rejects bad values" (
+      embedTimeOk "05:30" && !embedTimeOk "25:00" && !embedTimeOk "4:00" && !embedTimeOk ""))
+    (t "embed pairing assertion holds when neither or both set" (
+      failingEmbedPairing cEmbed == [ ] && failingEmbedPairing c == [ ]))
   ];
 }
