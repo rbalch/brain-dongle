@@ -4,8 +4,11 @@ import json
 import os
 import re
 import shlex
+import shutil
+import sqlite3
 import subprocess
 import tempfile
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +25,8 @@ DIR_SOURCES = {
     'codex': '.codex/sessions/',
     'pi': '.pi/agent/sessions/',
 }
+
+ATUIN_RELATIVE = '.atuin/data/history.db'
 
 SSH_OPTIONS = (
     'BatchMode=yes',
@@ -66,10 +71,51 @@ def first_error_line(stderr: str) -> str:
     return next((line for line in lines if not line.startswith('rsync error:')), '')
 
 
+def snapshot_atuin(src: Path, snapshot: Path) -> None:
+    """Back up a possibly WAL-mode DB through a read-only connection. Never falls back to a writable one."""
+    if snapshot.resolve() == src.resolve() or (snapshot.exists() and os.path.samefile(snapshot, src)):
+        raise OSError('snapshot path is the source file')
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    for suffix in ('', '-wal', '-shm', '-journal'):
+        snapshot.with_name(snapshot.name + suffix).unlink(missing_ok=True)
+    # as_uri() percent-encodes `?`, `#` and `%`, so the path cannot swallow the `mode=ro` query.
+    uri = src.resolve().as_uri() + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True)) as source, closing(sqlite3.connect(snapshot)) as target:
+        source.backup(target)
+
+
+def snapshot_staged(src: Path, snapshot: Path) -> None:
+    """Fold a staged copy (a history.db with its WAL) into one clean file. The staged files are ours: read-write is fine."""
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    for suffix in ('', '-wal', '-shm', '-journal'):
+        snapshot.with_name(snapshot.name + suffix).unlink(missing_ok=True)
+    with closing(sqlite3.connect(src)) as source, closing(sqlite3.connect(snapshot)) as target:
+        source.backup(target)
+
+
+def to_rollback_journal(snapshot: Path) -> None:
+    """Leave the snapshot a single rollback-journal file, so a later read-only open makes no -wal or -shm."""
+    with closing(sqlite3.connect(snapshot)) as conn:
+        conn.execute('pragma journal_mode=delete')
+    for suffix in ('-wal', '-shm', '-journal'):
+        snapshot.with_name(snapshot.name + suffix).unlink(missing_ok=True)
+
+
+def check_snapshot(snapshot: Path) -> str | None:
+    """Run `pragma integrity_check` on the snapshot and leave it a single file. None when it reads `ok`."""
+    with closing(sqlite3.connect(snapshot)) as conn:
+        rows = conn.execute('pragma integrity_check').fetchall()
+        if rows != [('ok',)]:
+            return str(rows[0][0]).splitlines()[0] if rows else 'no result'
+    to_rollback_journal(snapshot)
+    return None
+
+
 class Puller:
-    def __init__(self, inbox: Path, conn: psycopg.Connection | None = None) -> None:
+    def __init__(self, inbox: Path, conn: psycopg.Connection | None = None, staging: Path | None = None) -> None:
         self.inbox = inbox
         self.conn = conn
+        self.staging = staging if staging is not None else inbox.parent / 'pull-staging'
 
     @staticmethod
     def ssh_command(target: Target) -> str:
@@ -92,6 +138,20 @@ class Puller:
         dest = f'{self.inbox / host / source}/'
         return ['rsync', '-rt', '--mkpath', '--stats', '--timeout=600', *ssh, '--', src, dest]
 
+    def atuin_raw_dir(self, host: str) -> Path:
+        return self.staging / host / 'atuin-raw'
+
+    def atuin_snapshot_path(self, host: str) -> Path:
+        return self.staging / host / 'atuin' / 'history.db'
+
+    def atuin_rsync_argv(self, host: str, target: Target) -> list[str]:
+        who = f'{target.user}@{target.host}' if target.user else str(target.host)
+        remote = f'{who}:{ATUIN_RELATIVE}'
+        dest = f'{self.atuin_raw_dir(host)}/'
+        ssh = ['-e', self.ssh_command(target)]
+        argv = ['rsync', '-t', '--mkpath', '--ignore-missing-args', '--timeout=600', *ssh]
+        return [*argv, '--', remote, f'{remote}-wal', dest]
+
     def run_rsync(self, argv: list[str]) -> subprocess.CompletedProcess:
         try:
             return subprocess.run(argv, check=False, capture_output=True, text=True, errors='replace')
@@ -109,8 +169,73 @@ class Puller:
         cause = first_error_line(stderr)
         return {'status': 'error', 'error': f'rsync exit {proc.returncode}: {cause}'}, proc
 
+    def install_atuin(self, host: str, snapshot: Path) -> None:
+        """Move the finished snapshot into the inbox: a temp file in the destination dir, then a rename."""
+        directory = self.inbox / host / 'atuin'
+        directory.mkdir(parents=True, exist_ok=True)
+        fd, temp = tempfile.mkstemp(dir=directory, prefix='.history.', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'wb') as out, snapshot.open('rb') as src:
+                shutil.copyfileobj(src, out)
+            Path(temp).chmod(0o644)
+            os.replace(temp, directory / 'history.db')
+        except BaseException:
+            Path(temp).unlink(missing_ok=True)
+            raise
+
+    def pull_atuin_local(self, host: str) -> dict[str, Any]:
+        path = Path.home() / ATUIN_RELATIVE
+        snapshot = self.atuin_snapshot_path(host)
+        try:
+            if not path.exists():
+                return {'status': 'absent'}
+            snapshot_atuin(path, snapshot)
+            to_rollback_journal(snapshot)
+            self.install_atuin(host, snapshot)
+        except (sqlite3.Error, OSError) as exc:
+            return {'status': 'error', 'error': str(exc)}
+        return {'status': 'ok', 'files': 1}
+
+    def pull_atuin_ssh(self, host: str, target: Target) -> dict[str, Any]:
+        raw = self.atuin_raw_dir(host)
+        snapshot = self.atuin_snapshot_path(host)
+        failure = ''
+        for _ in range(2):
+            try:
+                shutil.rmtree(raw, ignore_errors=True)
+                proc = self.run_rsync(self.atuin_rsync_argv(host, target))
+                stderr = proc.stderr or ''
+                if proc.returncode == 23 and 'change_dir' in stderr and 'No such file or directory' in stderr:
+                    return {'status': 'absent'}
+                if proc.returncode != 0:
+                    return {'status': 'error', 'error': f'rsync exit {proc.returncode}: {first_error_line(stderr)}'}
+                if not (raw / 'history.db').exists():
+                    return {'status': 'absent'}
+                snapshot_staged(raw / 'history.db', snapshot)
+                problem = check_snapshot(snapshot)
+                if problem is None:
+                    self.install_atuin(host, snapshot)
+                    return {'status': 'ok', 'files': 1}
+                failure = f'atuin copy failed integrity check: {problem}'
+            except sqlite3.Error as exc:
+                failure = f'atuin copy failed integrity check: {exc}'
+            except OSError as exc:
+                return {'status': 'error', 'error': str(exc)}
+        return {'status': 'error', 'error': failure}
+
+    def pull_atuin(self, host: str, target: Target) -> dict[str, Any]:
+        return self.pull_atuin_local(host) if target.is_local else self.pull_atuin_ssh(host, target)
+
     def pull(self, host: str, target: Target) -> PullResult:
+        """Pull one host. An unexpected exception marks the attempt failed, then propagates to the caller."""
         attempt = self.start_attempt(host)
+        try:
+            return self.pull_started(host, target, attempt)
+        except Exception as exc:
+            self.finish_attempt(attempt, PullResult('failed', error=f'{type(exc).__name__}: {exc}'))
+            raise
+
+    def pull_started(self, host: str, target: Target, attempt: int | None) -> PullResult:
         results: dict[str, dict[str, Any]] = {}
         for index, source in enumerate(DIR_SOURCES):
             result, proc = self.pull_source(host, target, source)
@@ -123,6 +248,7 @@ class Puller:
                 self.finish_attempt(attempt, outcome)
                 return outcome
             results[source] = result
+        results['atuin'] = self.pull_atuin(host, target)
         errors = [r['error'] for r in results.values() if r['status'] == 'error']
         heartbeat_error = self.write_heartbeat(host, results)
         if heartbeat_error:

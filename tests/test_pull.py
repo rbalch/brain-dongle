@@ -82,7 +82,7 @@ def beat(env: CliEnv, host: str) -> dict:
 def test_local_pull(cli_env: CliEnv, db: psycopg.Connection, home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write_config(cli_env, {'hostA': 'local'})
     assert cli.main(['pull', 'hostA']) == 0
-    assert capsys.readouterr().out.strip() == 'hostA: ok (claude 1, codex 1, pi absent)'
+    assert capsys.readouterr().out.strip() == 'hostA: ok (claude 1, codex 1, pi absent, atuin absent)'
     inbox = cli_env.inbox / 'hostA'
     assert (inbox / 'claude' / 'p' / 'a.jsonl').read_bytes() == b'{"a": 1}\n'
     assert (inbox / 'codex' / '2026' / '12' / '02' / 'r.jsonl').read_bytes() == b'{"r": 1}\n'
@@ -93,6 +93,7 @@ def test_local_pull(cli_env: CliEnv, db: psycopg.Connection, home: Path, capsys:
         'claude': {'status': 'ok', 'files': 1},
         'codex': {'status': 'ok', 'files': 1},
         'pi': {'status': 'absent'},
+        'atuin': {'status': 'absent'},
     }
     rows = attempts(db)
     assert len(rows) == 1
@@ -105,12 +106,12 @@ def test_ssh_pull_with_port(cli_env: CliEnv, tmp_path: Path, fakessh: Path, caps
     make_home(tmp_path)
     write_config(cli_env, {'hostB': 'ssh://ryan@hostb:2222'})
     assert cli.main(['pull', 'hostB']) == 0
-    assert capsys.readouterr().out.strip() == 'hostB: ok (claude 1, codex 1, pi absent)'
+    assert capsys.readouterr().out.strip() == 'hostB: ok (claude 1, codex 1, pi absent, atuin absent)'
     assert (cli_env.inbox / 'hostB' / 'claude' / 'p' / 'a.jsonl').read_bytes() == b'{"a": 1}\n'
     assert (cli_env.inbox / 'hostB' / 'codex' / '2026' / '12' / '02' / 'r.jsonl').exists()
     assert beat(cli_env, 'hostB')['sources']['pi'] == {'status': 'absent'}
     calls = [line.split() for line in fakessh.read_text().splitlines()]
-    assert len(calls) == 3
+    assert len(calls) == 4
     for argv in calls:
         assert '-p' in argv
         assert argv[argv.index('-p') + 1] == '2222'
@@ -252,8 +253,10 @@ def test_dry_run(
     monkeypatch.setenv('BDONGLE_DATABASE_URL', 'postgresql://127.0.0.1:1/never_test?connect_timeout=1')
     assert cli.main(['pull', '--all', '--dry-run']) == 0
     lines = capsys.readouterr().out.strip().splitlines()
-    assert len(lines) == 3
-    assert all('rsync' in line and '--stats' in line for line in lines)
+    assert len(lines) == 4
+    assert all('rsync' in line for line in lines)
+    assert all('--stats' in line for line in lines[:3])
+    assert '--stats' not in lines[3]
     assert 'ryan@hostb:.claude/projects/' in lines[0]
     assert not inbox.exists()
     assert attempts(db) == []
@@ -286,6 +289,34 @@ def test_ingest_lands_pulled_inbox(
     assert cli.main(['ingest']) == 0
     assert 'landed 2 files' in capsys.readouterr().out
     assert db.execute("select count(*) from ships where host = 'hostA'").fetchone() == (1,)
+
+
+def test_unexpected_exception_in_one_host_does_not_stop_the_next(
+    cli_env: CliEnv,
+    db: psycopg.Connection,
+    tmp_path: Path,
+    fakessh: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_home(tmp_path)
+    write_config(cli_env, {'hostB': 'ssh://hostb', 'hostC': 'ssh://hostc'})
+    real = pull.Puller.run_rsync
+
+    def run_rsync(self: pull.Puller, argv: list[str]) -> subprocess.CompletedProcess:
+        if 'hostb' in ' '.join(argv):
+            raise RuntimeError('boom')
+        return real(self, argv)
+
+    monkeypatch.setattr(pull.Puller, 'run_rsync', run_rsync)
+    assert cli.main(['pull', '--all']) == 1
+    rows = attempts(db)
+    assert [r[:3] for r in rows] == [('hostB', 'failed', 'RuntimeError: boom'), ('hostC', 'ok', None)]
+    assert all(r[3] is not None for r in rows)
+    assert (cli_env.inbox / 'hostC' / '_ship.json').exists()
+    out = capsys.readouterr()
+    assert 'hostB: failed: RuntimeError: boom' in out.err
+    assert 'hostC: ok' in out.out
 
 
 def test_killed_pull_leaves_running(
@@ -377,7 +408,7 @@ def test_exit_12_without_ssh_line_is_a_source_error(
     write_config(cli_env, {'hostB': 'ssh://hostb'})
     calls = fake_rsync(monkeypatch, 12, 'rsync: connection unexpectedly closed (0 bytes received so far) [Receiver]\n')
     assert cli.main(['pull', 'hostB']) == 1
-    assert len(calls) == 3
+    assert len(calls) == 4
     claude = beat(cli_env, 'hostB')['sources']['claude']
     assert claude['status'] == 'error'
     assert claude['error'].startswith('rsync exit 12: rsync: connection unexpectedly closed')
@@ -404,16 +435,17 @@ def test_exit_255_on_a_later_source_is_an_error(
     write_config(cli_env, {'hostB': 'ssh://hostb'})
     calls = scripted_rsync(monkeypatch, 2, 'ssh: connect to host hostb port 22: Connection refused\n')
     assert cli.main(['pull', 'hostB']) == 1
-    assert len(calls) == 3
+    assert len(calls) == 4
     sources = beat(cli_env, 'hostB')['sources']
     assert sources['claude'] == {'status': 'ok', 'files': 1}
     assert sources['codex']['status'] == 'error'
     assert sources['codex']['error'].startswith('rsync exit 255: ssh: connect to host')
+    assert sources['atuin'] == {'status': 'absent'}
     assert attempts(db)[0][1] == 'failed'
 
 
 def test_local_exit_255_is_never_unreachable(
-    cli_env: CliEnv, db: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+    cli_env: CliEnv, db: psycopg.Connection, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_config(cli_env, {'hostA': 'local'})
     calls = scripted_rsync(monkeypatch, 1, 'ssh: odd message\n')
