@@ -168,8 +168,8 @@ select * from reflector_scores order by id desc limit 5;
 
 - The lesson-match threshold for scoring (cosine 0.75) is a guess. Ryan judges it on the first score (DR-03).
 - Whether inkling's gold score is good enough, or the reflector needs a bigger model (Ryan, after DR-03).
-- How many lessons a night is too many for the recap. It lists all of them for now (Ryan, after the first
-  week).
+- How many lessons a night is too many for the recap. It caps at 30 lesson lines plus `… and <n> more`, because
+  the first backfill nights could produce hundreds (Ryan, after the first week).
 - Pass-1 cost: if the backfill is too slow, a regex prefilter for pass 1 is the fallback (Ryan, after DR-06).
 
 ## Epic branch
