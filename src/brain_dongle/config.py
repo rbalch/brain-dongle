@@ -21,8 +21,6 @@ class Config:
     database_url: str = 'postgresql:///braindongle'
     inbox: Path = Path('/var/lib/braindongle/inbox')
     archive: Path = Path('/var/lib/braindongle/archive')
-    slack_webhook_file: Path | None = None
-    slack_webhook_credential: str | None = None
     slack_channel: str | None = None
     secrets_file: Path | None = None
     secrets_credential: str | None = None
@@ -81,8 +79,6 @@ def load(path: Path | None = None) -> Config:
             'database_url',
             'inbox',
             'archive',
-            'slack_webhook_file',
-            'slack_webhook_credential',
             'slack_channel',
             'secrets_file',
             'secrets_credential',
@@ -94,10 +90,6 @@ def load(path: Path | None = None) -> Config:
     hosts = data.get('hosts', {})
     if not isinstance(hosts, dict):
         raise TypeError('hosts must be a table')
-    webhook = _string(data, 'slack_webhook_file', '')
-    credential = _string(data, 'slack_webhook_credential', '')
-    if webhook and credential:
-        raise ValueError('set only one of slack_webhook_file and slack_webhook_credential, not both')
     channel = _string(data, 'slack_channel', '')
     if channel and not SLACK_CHANNEL.fullmatch(channel):
         raise ValueError(f'config key slack_channel must be a Slack channel ID like C0123456789, got {channel!r}')
@@ -112,8 +104,6 @@ def load(path: Path | None = None) -> Config:
         database_url=os.environ.get('BDONGLE_DATABASE_URL') or database_url,
         inbox=Path(_string(data, 'inbox', str(defaults.inbox))),
         archive=Path(_string(data, 'archive', str(defaults.archive))),
-        slack_webhook_file=Path(webhook) if webhook else None,
-        slack_webhook_credential=credential or None,
         slack_channel=channel or None,
         secrets_file=Path(secrets_file) if secrets_file else None,
         secrets_credential=secrets_credential or None,
