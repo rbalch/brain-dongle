@@ -21,8 +21,10 @@ class Config:
     database_url: str = 'postgresql:///braindongle'
     inbox: Path = Path('/var/lib/braindongle/inbox')
     archive: Path = Path('/var/lib/braindongle/archive')
-    slack_webhook_file: Path | None = None
-    slack_webhook_credential: str | None = None
+    slack_channel: str | None = None
+    slack_allowed_users: tuple[str, ...] = ()
+    secrets_file: Path | None = None
+    secrets_credential: str | None = None
     hosts: dict[str, HostConfig] = field(default_factory=dict)
 
 
@@ -39,6 +41,9 @@ def _string(table: dict[str, Any], key: str, default: str) -> str:
     return value
 
 
+SLACK_USER = re.compile(r'[UW][A-Z0-9]{8,}')
+SLACK_CHANNEL = re.compile(r'[CG][A-Z0-9]{8,}')
+CREDENTIAL_NAME = re.compile(r'[A-Za-z0-9_-]+')
 PULL_SSH = re.compile(r'^ssh://(?:[^@/:\s]+@)?(?P<host>[^@/:\s-][^@/:\s]*)(?::(?P<port>\d+))?/?$')
 
 
@@ -72,23 +77,42 @@ def load(path: Path | None = None) -> Config:
             data = tomllib.load(f)
     _reject_unknown(
         data,
-        {'database_url', 'inbox', 'archive', 'slack_webhook_file', 'slack_webhook_credential', 'hosts'},
+        {
+            'database_url',
+            'inbox',
+            'archive',
+            'slack_channel',
+            'slack_allowed_users',
+            'secrets_file',
+            'secrets_credential',
+            'hosts',
+        },
         'top level',
     )
     defaults = Config()
     hosts = data.get('hosts', {})
     if not isinstance(hosts, dict):
         raise TypeError('hosts must be a table')
-    webhook = _string(data, 'slack_webhook_file', '')
-    credential = _string(data, 'slack_webhook_credential', '')
-    if webhook and credential:
-        raise ValueError('set only one of slack_webhook_file and slack_webhook_credential, not both')
+    channel = _string(data, 'slack_channel', '')
+    if channel and not SLACK_CHANNEL.fullmatch(channel):
+        raise ValueError(f'config key slack_channel must be a Slack channel ID like C0123456789, got {channel!r}')
+    users = data.get('slack_allowed_users', [])
+    if type(users) is not list or not all(type(u) is str and SLACK_USER.fullmatch(u) for u in users):
+        raise ValueError('slack_allowed_users must be a list of Slack user IDs')
+    secrets_file = _string(data, 'secrets_file', '')
+    secrets_credential = _string(data, 'secrets_credential', '')
+    if secrets_credential and not CREDENTIAL_NAME.fullmatch(secrets_credential):
+        raise ValueError('config key secrets_credential must match [A-Za-z0-9_-]+')
+    if secrets_file and secrets_credential:
+        raise ValueError('set only one of secrets_file and secrets_credential, not both')
     database_url = _string(data, 'database_url', defaults.database_url)
     return Config(
         database_url=os.environ.get('BDONGLE_DATABASE_URL') or database_url,
         inbox=Path(_string(data, 'inbox', str(defaults.inbox))),
         archive=Path(_string(data, 'archive', str(defaults.archive))),
-        slack_webhook_file=Path(webhook) if webhook else None,
-        slack_webhook_credential=credential or None,
+        slack_channel=channel or None,
+        slack_allowed_users=tuple(users),
+        secrets_file=Path(secrets_file) if secrets_file else None,
+        secrets_credential=secrets_credential or None,
         hosts={name: _host(name, table) for name, table in hosts.items()},
     )

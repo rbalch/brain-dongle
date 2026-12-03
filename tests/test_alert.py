@@ -1,11 +1,8 @@
 import json
 import os
-import socket
-import threading
 import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import psycopg
@@ -14,11 +11,13 @@ import pytest
 from brain_dongle import cli
 from brain_dongle.alert import clean
 from tests.conftest import CliEnv
+from tests.fakeslack import FakeSlack
 
 NOW_ISO = '2026-12-10T12:00:00Z'
 NOW = datetime.fromisoformat(NOW_ISO)
 CONFIG = '[hosts.box]\nmax_silent_nights = 1\n\n[hosts.laptop]\nmax_silent_nights = 3\n'
-SECRET_PATH = '/services/T0SECRET/B0SECRET/xyzzy'
+TOKEN = 'xoxb-synthetic'
+CHANNEL = 'CFAKE00001'
 
 
 def hours_ago(h: float) -> datetime:
@@ -227,62 +226,20 @@ def test_naive_now_is_utc(db: psycopg.Connection, capsys: pytest.CaptureFixture[
     assert lines(capsys) == []
 
 
-class Stub:
-    def __init__(self, status: int) -> None:
-        self.status = status
-        self.posts: list[tuple[str, bytes, str | None]] = []
-        self.methods: list[str] = []
-        stub = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
-                stub.methods.append(self.command)
-                stub.posts.append((self.path, body, self.headers.get('Content-Type')))
-                self.send_response(stub.status)
-                self.end_headers()
-                self.wfile.write(b'ok')
-
-            do_GET = do_POST
-            do_PUT = do_POST
-
-            def log_message(self, format: str, *args: object) -> None:
-                pass
-
-        self.server = HTTPServer(('127.0.0.1', 0), Handler)
-        self.url = f'http://127.0.0.1:{self.server.server_port}{SECRET_PATH}'
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.closed = False
-
-    def close(self) -> None:
-        if self.closed:
-            return
-        self.closed = True
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join()
-
-
 @pytest.fixture
-def stub_ok() -> Iterator[Stub]:
-    s = Stub(200)
-    yield s
-    s.close()
+def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSlack]:
+    f = FakeSlack()
+    monkeypatch.setenv('BDONGLE_SLACK_API_URL', f.url)
+    yield f
+    f.close()
 
 
-@pytest.fixture
-def stub_500() -> Iterator[Stub]:
-    s = Stub(500)
-    yield s
-    s.close()
-
-
-def set_webhook(env: CliEnv, content: str) -> Path:
-    hook = env.root / 'webhook'
-    hook.write_text(content)
-    env.config.write_text(f'slack_webhook_file = "{hook}"\n' + CONFIG)
-    return hook
+def set_slack(env: CliEnv, token: str | None = TOKEN, channel: str | None = CHANNEL) -> None:
+    """Point the config at a secrets file (with the token, or empty) and, if given, a channel."""
+    secrets = env.root / 'secrets.toml'
+    secrets.write_text(f'slack_bot_token = "{token}"\n' if token else '')
+    head = f'secrets_file = "{secrets}"\n' + (f'slack_channel = "{channel}"\n' if channel else '')
+    env.config.write_text(head + CONFIG)
 
 
 def broken_night(db: psycopg.Connection) -> None:
@@ -292,9 +249,9 @@ def broken_night(db: psycopg.Connection) -> None:
 
 
 def test_post_delivers_and_records(
-    db: psycopg.Connection, config: CliEnv, stub_ok: Stub, capsys: pytest.CaptureFixture[str]
+    db: psycopg.Connection, config: CliEnv, fake: FakeSlack, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    set_webhook(config, stub_ok.url + '\n')
+    set_slack(config)
     broken_night(db)
     assert alert() == 0
     out = lines(capsys)
@@ -304,11 +261,12 @@ def test_post_delivers_and_records(
         'laptop has not been pulled for 5 nights (last 2026-12-05)',
     ]
     assert out == expected
-    assert len(stub_ok.posts) == 1
-    path, body, ctype = stub_ok.posts[0]
-    assert path == SECRET_PATH
-    assert ctype is not None and ctype.startswith('application/json')
-    assert json.loads(body) == {'text': 'braindongle\n' + '\n'.join(expected)}
+    assert len(fake.calls) == 1
+    method, fields, auth = fake.calls[0]
+    assert method == 'chat.postMessage'
+    assert fields['channel'] == CHANNEL
+    assert fields['text'] == 'braindongle\n' + '\n'.join(expected)
+    assert auth == f'Bearer {TOKEN}'
     assert rows(db) == [
         ('ingest_failed', None, expected[0], True, NOW),
         ('silent_host', 'box', expected[1], True, NOW),
@@ -316,8 +274,15 @@ def test_post_delivers_and_records(
     ]
 
 
-def test_kinds(db: psycopg.Connection, config: CliEnv, stub_ok: Stub) -> None:
-    set_webhook(config, stub_ok.url)
+def test_post_uses_the_configured_channel(db: psycopg.Connection, config: CliEnv, fake: FakeSlack) -> None:
+    set_slack(config, channel='CFAKE00002')
+    broken_night(db)
+    assert alert() == 0
+    assert [c[1]['channel'] for c in fake.calls] == ['CFAKE00002']
+
+
+def test_kinds(db: psycopg.Connection, config: CliEnv, fake: FakeSlack) -> None:
+    set_slack(config)
     ship(db, 'box', 2, {'x': {'status': 'error', 'error': 'bad'}})
     ship(db, 'laptop', 2)
     run_row(db, 10, 'ok', errors=1)
@@ -329,59 +294,76 @@ def test_kinds(db: psycopg.Connection, config: CliEnv, stub_ok: Stub) -> None:
     assert [(r[0], r[1]) for r in rows(db)] == [('no_ingest', None), ('source_error', 'box')]
 
 
-def test_post_500(db: psycopg.Connection, config: CliEnv, stub_500: Stub, capsys: pytest.CaptureFixture[str]) -> None:
-    set_webhook(config, stub_500.url)
-    broken_night(db)
+def assert_not_delivered(db: psycopg.Connection, capsys: pytest.CaptureFixture[str], reason: str) -> None:
     assert alert() == 1
     cap = capsys.readouterr()
-    assert SECRET_PATH not in cap.out + cap.err and stub_500.url not in cap.out + cap.err
-    assert cap.err.strip() != ''
+    assert cap.err == f'bdongle alert: not delivered: {reason}\n'
+    assert TOKEN not in cap.out + cap.err
     assert [r[3] for r in rows(db)] == [False, False, False]
 
 
-def test_refused_connection_hides_url(
-    db: psycopg.Connection, config: CliEnv, stub_ok: Stub, capsys: pytest.CaptureFixture[str]
+def test_slack_error_is_not_delivered(
+    db: psycopg.Connection, config: CliEnv, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    set_webhook(config, stub_ok.url)
-    stub_ok.close()
+    f = FakeSlack(error='not_in_channel')
+    monkeypatch.setenv('BDONGLE_SLACK_API_URL', f.url)
+    try:
+        set_slack(config)
+        broken_night(db)
+        assert_not_delivered(db, capsys, 'slack post failed: not_in_channel')
+    finally:
+        f.close()
+
+
+def test_refused_connection(
+    db: psycopg.Connection, config: CliEnv, fake: FakeSlack, capsys: pytest.CaptureFixture[str]
+) -> None:
+    set_slack(config)
+    fake.close()
     broken_night(db)
-    assert alert() == 1
-    cap = capsys.readouterr()
-    assert SECRET_PATH not in cap.out + cap.err and '127.0.0.1' not in cap.err
-    assert [r[3] for r in rows(db)] == [False, False, False]
+    assert_not_delivered(db, capsys, 'slack post failed: URLError')
 
 
-def test_bad_scheme_hides_url(db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]) -> None:
-    set_webhook(config, 'ftp://example.invalid/services/T0SECRET/B0SECRET/xyzzy\n')
+def test_no_token_in_secrets(
+    db: psycopg.Connection, config: CliEnv, fake: FakeSlack, capsys: pytest.CaptureFixture[str]
+) -> None:
+    set_slack(config, token=None)
     broken_night(db)
-    assert alert() == 1
-    cap = capsys.readouterr()
-    assert 'xyzzy' not in cap.out + cap.err and 'example.invalid' not in cap.err
-    assert cap.err.strip() != ''
-    assert [r[3] for r in rows(db)] == [False, False, False]
+    assert_not_delivered(db, capsys, 'no slack_bot_token in secrets')
+    assert fake.calls == []
 
 
-def test_missing_webhook_file(db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]) -> None:
-    config.config.write_text(f'slack_webhook_file = "{config.root / "absent"}"\n' + CONFIG)
+def test_no_secrets_configured(
+    db: psycopg.Connection, config: CliEnv, fake: FakeSlack, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(f'slack_channel = "{CHANNEL}"\n' + CONFIG)
     broken_night(db)
-    assert alert() == 1
-    assert capsys.readouterr().err.strip() != ''
-    assert [r[3] for r in rows(db)] == [False, False, False]
+    assert_not_delivered(db, capsys, 'no slack_bot_token in secrets')
+    assert fake.calls == []
 
 
-def test_dry_run_no_post_no_rows(db: psycopg.Connection, config: CliEnv, stub_ok: Stub) -> None:
-    set_webhook(config, stub_ok.url)
+def test_no_channel(
+    db: psycopg.Connection, config: CliEnv, fake: FakeSlack, capsys: pytest.CaptureFixture[str]
+) -> None:
+    set_slack(config, channel=None)
+    broken_night(db)
+    assert_not_delivered(db, capsys, 'no slack_channel configured')
+    assert fake.calls == []
+
+
+def test_dry_run_no_post_no_rows(db: psycopg.Connection, config: CliEnv, fake: FakeSlack) -> None:
+    set_slack(config)
     broken_night(db)
     assert alert('--dry-run') == 0
-    assert stub_ok.posts == []
+    assert fake.calls == []
     assert rows(db) == []
 
 
-def test_healthy_does_not_post(db: psycopg.Connection, config: CliEnv, stub_ok: Stub) -> None:
-    set_webhook(config, stub_ok.url)
+def test_healthy_does_not_post(db: psycopg.Connection, config: CliEnv, fake: FakeSlack) -> None:
+    set_slack(config)
     healthy(db)
     assert alert() == 0
-    assert stub_ok.posts == []
+    assert fake.calls == []
     assert rows(db) == []
 
 
@@ -416,82 +398,6 @@ def test_naive_now_not_read_as_local_time(
         time.tzset()
 
 
-def serve_raw(reply: bytes) -> tuple[socket.socket, int]:
-    srv = socket.socket()
-    srv.bind(('127.0.0.1', 0))
-    srv.listen(5)
-
-    def loop() -> None:
-        while True:
-            try:
-                conn, _ = srv.accept()
-            except OSError:
-                return
-            with conn:
-                conn.settimeout(2)
-                try:
-                    conn.recv(65536)
-                    conn.sendall(reply)
-                except OSError:
-                    pass
-
-    threading.Thread(target=loop, daemon=True).start()
-    return srv, srv.getsockname()[1]
-
-
-def assert_failed_delivery(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
-    assert alert() == 1
-    cap = capsys.readouterr()
-    assert 'SECRET' not in cap.out + cap.err
-    assert 'Traceback' not in cap.err
-    assert cap.err.strip() != ''
-    assert [r[3] for r in rows(db)] == [False, False, False]
-
-
-def test_garbage_reply_is_a_failed_delivery(
-    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
-) -> None:
-    srv, port = serve_raw(b'garbage\r\n\r\n')
-    try:
-        set_webhook(config, f'http://127.0.0.1:{port}/SECRET')
-        broken_night(db)
-        assert_failed_delivery(db, capsys)
-    finally:
-        srv.close()
-
-
-def test_url_with_space_is_a_failed_delivery(
-    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
-) -> None:
-    set_webhook(config, 'http://127.0.0.1:9/SECRET part2')
-    broken_night(db)
-    assert_failed_delivery(db, capsys)
-
-
-@pytest.mark.parametrize('code', [301, 302, 303])
-def test_redirect_is_not_followed(
-    code: int, db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
-) -> None:
-    target = Stub(200)
-    srv, port = serve_raw(f'HTTP/1.1 {code} Moved\r\nLocation: {target.url}\r\nContent-Length: 0\r\n\r\n'.encode())
-    try:
-        set_webhook(config, f'http://127.0.0.1:{port}/SECRET')
-        broken_night(db)
-        assert_failed_delivery(db, capsys)
-        assert target.methods == []
-        assert target.posts == []
-    finally:
-        srv.close()
-        target.close()
-
-
-def test_no_webhook_configured(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
-    broken_night(db)
-    assert alert() == 1
-    assert capsys.readouterr().err.strip() != ''
-    assert [r[3] for r in rows(db)] == [False, False, False]
-
-
 def test_unit_failed_without_exit_status(
     db: psycopg.Connection, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -517,63 +423,40 @@ def test_null_errors_print_unknown(db: psycopg.Connection, capsys: pytest.Captur
     assert lines(capsys) == ['ingest failed: unknown', 'box: a failed: unknown']
 
 
-def set_credential(env: CliEnv, content: str | None, name: str = 'slack-webhook') -> Path:
-    """Write the credential into a temp CREDENTIALS_DIRECTORY (nothing when content is None)."""
+def set_credential(env: CliEnv, content: str | None, name: str = 'secrets') -> Path:
+    """Write the secrets credential into a temp CREDENTIALS_DIRECTORY (nothing when content is None)."""
     cred_dir = env.root / 'creds'
     cred_dir.mkdir(exist_ok=True)
     if content is not None:
         (cred_dir / name).write_text(content)
-    env.config.write_text(f'slack_webhook_credential = "{name}"\n' + CONFIG)
+    env.config.write_text(f'slack_channel = "{CHANNEL}"\nsecrets_credential = "{name}"\n' + CONFIG)
     return cred_dir
 
 
 def test_credential_delivers_and_records(
-    db: psycopg.Connection, config: CliEnv, stub_ok: Stub, monkeypatch: pytest.MonkeyPatch
+    db: psycopg.Connection, config: CliEnv, fake: FakeSlack, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cred_dir = set_credential(config, stub_ok.url + '\n')
+    cred_dir = set_credential(config, f'slack_bot_token = "{TOKEN}"\n')
     monkeypatch.setenv('CREDENTIALS_DIRECTORY', str(cred_dir))
     broken_night(db)
     assert alert() == 0
-    assert len(stub_ok.posts) == 1
-    assert stub_ok.posts[0][0] == SECRET_PATH
+    assert len(fake.calls) == 1
+    assert fake.calls[0][2] == f'Bearer {TOKEN}'
     assert [r[3] for r in rows(db)] == [True, True, True]
 
 
 def test_credential_without_directory_env_fails_quietly(
     db: psycopg.Connection,
     config: CliEnv,
-    stub_ok: Stub,
+    fake: FakeSlack,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    cred_dir = set_credential(config, stub_ok.url)
+    set_credential(config, f'slack_bot_token = "{TOKEN}"\n')
     monkeypatch.delenv('CREDENTIALS_DIRECTORY', raising=False)
     broken_night(db)
-    assert alert() == 1
-    cap = capsys.readouterr()
-    assert cap.err.strip() != ''
-    for secret in (SECRET_PATH, stub_ok.url, str(cred_dir), str(config.root)):
-        assert secret not in cap.out + cap.err
-    assert stub_ok.posts == []
-    assert [r[3] for r in rows(db)] == [False, False, False]
-
-
-def test_credential_file_missing_fails_quietly(
-    db: psycopg.Connection,
-    config: CliEnv,
-    stub_ok: Stub,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    cred_dir = set_credential(config, None)
-    monkeypatch.setenv('CREDENTIALS_DIRECTORY', str(cred_dir))
-    broken_night(db)
-    assert alert() == 1
-    cap = capsys.readouterr()
-    assert cap.err.strip() != ''
-    for secret in (SECRET_PATH, stub_ok.url, str(cred_dir), str(config.root)):
-        assert secret not in cap.out + cap.err
-    assert [r[3] for r in rows(db)] == [False, False, False]
+    assert_not_delivered(db, capsys, 'secrets credential unavailable: CREDENTIALS_DIRECTORY is not set')
+    assert fake.calls == []
 
 
 def attempt(db: psycopg.Connection, host: str, status: str, error: str | None = None, ago_h: float = 5) -> None:
