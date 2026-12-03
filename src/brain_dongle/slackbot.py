@@ -1,0 +1,62 @@
+"""The Slack bot: answers `status` and `help` for allowed users in the configured channel.
+
+Mention text is untrusted: it is only compared with fixed words, never run, logged or echoed back.
+"""
+
+import logging
+import re
+import sys
+from collections.abc import Callable
+from typing import Any
+
+from slack_bolt import App
+
+from brain_dongle import db, slack
+from brain_dongle.commands import status
+from brain_dongle.config import Config
+
+log = logging.getLogger(__name__)
+MENTION = re.compile(r'<@[^>]*>')
+HELP = 'I answer: status, help'
+WORDS = ('status', 'help')
+
+
+def command_word(text: str) -> str:
+    """`status` or `help` when the first word after the mentions is one of them, else `other`."""
+    words = MENTION.sub('', text).split()
+    word = words[0].lower() if words else ''
+    return word if word in WORDS else 'other'
+
+
+def reply_for(cfg: Config, channel: str, user: str, text: str, status_lines: Callable[[], list[str]]) -> str | None:
+    if channel != cfg.slack_channel or user not in cfg.slack_allowed_users:
+        return None
+    if command_word(text) != 'status':
+        return HELP
+    try:
+        lines = status_lines()
+    except Exception as exc:
+        log.exception('status command failed')
+        return f'status failed: {type(exc).__name__}'
+    body = '\n'.join(lines).replace('```', "'''")
+    return f'```\n{body}\n```'
+
+
+def build_app(cfg: Config, bot_token: str, *, verify: bool = True) -> App:
+    app = App(client=slack.client(bot_token), token_verification_enabled=verify, process_before_response=True)
+
+    def status_lines() -> list[str]:
+        with db.connect(cfg.database_url) as conn:
+            return status.render(conn, cfg)
+
+    @app.event('app_mention')
+    def on_mention(event: dict[str, Any], say: Callable[..., Any]) -> None:
+        user, channel, text = str(event.get('user')), str(event.get('channel')), str(event.get('text', ''))
+        reply = reply_for(cfg, channel, user, text, status_lines)
+        if reply is None:
+            print(f'ignored {user} in {channel}', file=sys.stderr, flush=True)
+            return
+        say(text=reply, thread_ts=event.get('thread_ts') or event['ts'])
+        print(f'answered {user} {command_word(text)}', file=sys.stderr, flush=True)
+
+    return app

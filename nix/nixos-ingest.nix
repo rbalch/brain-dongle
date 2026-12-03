@@ -31,8 +31,14 @@ let
     inbox = ${q cfg.inbox}
     archive = ${q cfg.archive}
   ''
-  + lib.optionalString (cfg.slackWebhookFile != null) ''
-    slack_webhook_credential = "slack-webhook"
+  + lib.optionalString (cfg.secretsFile != null) ''
+    secrets_credential = "secrets"
+  ''
+  + lib.optionalString (cfg.slackChannel != null) ''
+    slack_channel = ${q cfg.slackChannel}
+  ''
+  + lib.optionalString (cfg.slackAllowedUsers != [ ]) ''
+    slack_allowed_users = ${q cfg.slackAllowedUsers}
   ''
   + hostTables;
 in
@@ -74,14 +80,29 @@ in
       default = "01..06:00";
       description = "Time part of a systemd OnCalendar for `bdongle pull --all`, after `*-*-*` (e.g. `01..06:00`).";
     };
-    slackWebhookFile = lib.mkOption {
+    secretsFile = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = ''
-        Path to a root-owned 0600 file holding the Slack webhook URL. systemd reads it as root and
-        passes it to the alert unit only, with LoadCredential. While that unit runs (a few seconds
-        nightly), other processes of the same user may be able to read its credentials directory.
-        Never read at eval time.
+        Path to the root-owned 0600 TOML secrets file (Slack tokens). systemd reads it as root and
+        passes it to the alert unit and the bdongle-slack unit only, with LoadCredential. Never read at eval time. While the alert
+        unit runs (a few seconds nightly), and for as long as bdongle-slack runs, other processes of
+        the same user may be able to read its credentials directory.
+      '';
+    };
+    slackChannel = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "[CG][A-Z0-9]{8,}");
+      default = null;
+      example = "C0123456789";
+      description = "ID of the Slack channel the alert posts to.";
+    };
+    slackAllowedUsers = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[UW][A-Z0-9]{8,}");
+      default = [ ];
+      example = [ "U0123456789" ];
+      description = ''
+        Slack user IDs `bdongle slack serve` answers. The bdongle-slack unit exists only when this,
+        secretsFile and slackChannel are all set.
       '';
     };
     resticBackup = lib.mkOption {
@@ -139,8 +160,8 @@ in
         Type = "oneshot";
         User = cfg.user;
         ExecStart = "${exe} alert";
-      } // lib.optionalAttrs (cfg.slackWebhookFile != null) {
-        LoadCredential = "slack-webhook:${cfg.slackWebhookFile}";
+      } // lib.optionalAttrs (cfg.secretsFile != null) {
+        LoadCredential = "secrets:${cfg.secretsFile}";
       };
     };
 
@@ -153,6 +174,22 @@ in
       };
     };
     }
+    (lib.mkIf (cfg.secretsFile != null && cfg.slackChannel != null && cfg.slackAllowedUsers != [ ]) {
+      systemd.services.bdongle-slack = {
+        description = "braindongle Slack bot (Socket Mode)";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "postgresql.service" "network-online.target" ];
+        wants = [ "postgresql.service" "network-online.target" ];
+        serviceConfig = {
+          Type = "simple";
+          User = cfg.user;
+          ExecStart = "${exe} slack serve";
+          Restart = "always";
+          RestartSec = 30;
+          LoadCredential = "secrets:${cfg.secretsFile}";
+        };
+      };
+    })
     (lib.mkIf pulling {
       # Runs as the user on purpose: the job uses that user's ~/.ssh, so no sandboxing hides it.
       systemd.services.bdongle-pull = {

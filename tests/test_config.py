@@ -23,7 +23,6 @@ def test_missing_file_gives_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert cfg.database_url == 'postgresql:///braindongle'
     assert cfg.inbox == Path('/var/lib/braindongle/inbox')
     assert cfg.archive == Path('/var/lib/braindongle/archive')
-    assert cfg.slack_webhook_file is None
     assert cfg.hosts == {}
 
 
@@ -62,7 +61,6 @@ def test_unknown_host_key_raises(tmp_path: Path) -> None:
         ('inbox = 5\n', 'inbox'),
         ('archive = 5\n', 'archive'),
         ('database_url = 5\n', 'database_url'),
-        ('slack_webhook_file = 5\n', 'slack_webhook_file'),
     ],
 )
 def test_wrong_value_type_raises_naming_key(tmp_path: Path, text: str, key: str) -> None:
@@ -70,22 +68,10 @@ def test_wrong_value_type_raises_naming_key(tmp_path: Path, text: str, key: str)
         load(write(tmp_path, text))
 
 
-def test_webhook_credential_loads(tmp_path: Path) -> None:
-    cfg = load(write(tmp_path, 'slack_webhook_credential = "slack-webhook"\n'))
-    assert cfg.slack_webhook_credential == 'slack-webhook'
-    assert cfg.slack_webhook_file is None
-
-
-def test_webhook_credential_defaults_to_none(tmp_path: Path) -> None:
-    assert load(write(tmp_path, '')).slack_webhook_credential is None
-
-
-def test_webhook_file_and_credential_together_raise(tmp_path: Path) -> None:
-    text = 'slack_webhook_file = "/x/hook"\nslack_webhook_credential = "slack-webhook"\n'
-    with pytest.raises(
-        ValueError, match=r'slack_webhook_file.*slack_webhook_credential|slack_webhook_credential.*slack_webhook_file'
-    ):
-        load(write(tmp_path, text))
+@pytest.mark.parametrize('key', ['slack_webhook_file', 'slack_webhook_credential'])
+def test_webhook_keys_are_unknown(tmp_path: Path, key: str) -> None:
+    with pytest.raises(ValueError, match=rf'unknown config key\(s\) in top level: {key}'):
+        load(write(tmp_path, f'{key} = "x"\n'))
 
 
 @pytest.mark.parametrize(
@@ -119,3 +105,50 @@ def test_pull_defaults_to_none(tmp_path: Path) -> None:
 def test_ssh_key_is_unknown(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match='ssh_key'):
         load(write(tmp_path, 'ssh_key = "/x"\n'))
+
+
+def test_slack_and_secrets_keys_default_none(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, ''))
+    assert cfg.slack_channel is None
+    assert cfg.secrets_file is None
+    assert cfg.secrets_credential is None
+
+
+def test_slack_and_secrets_keys_parse(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, 'slack_channel = "C0123456789"\nsecrets_credential = "secrets"\n'))
+    assert cfg.slack_channel == 'C0123456789'
+    assert cfg.secrets_credential == 'secrets'
+    cfg = load(write(tmp_path, 'secrets_file = "/etc/x/secrets.toml"\n'))
+    assert cfg.secrets_file == Path('/etc/x/secrets.toml')
+
+
+@pytest.mark.parametrize(
+    ('text', 'key'),
+    [
+        ('slack_channel = "general"\n', 'slack_channel must be a Slack channel ID'),
+        ('secrets_credential = "a/b"\n', 'secrets_credential must match'),
+        ('secrets_file = "/x"\nsecrets_credential = "s"\n', 'set only one of secrets_file and secrets_credential'),
+    ],
+)
+def test_bad_slack_and_secrets_keys(tmp_path: Path, text: str, key: str) -> None:
+    with pytest.raises(ValueError, match=key):
+        load(write(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        'slack_allowed_users = ["ryan"]\n',
+        'slack_allowed_users = "UFAKEUSER1"\n',
+        'slack_allowed_users = ["UFAKEUSER1\\n"]\n',
+    ],
+)
+def test_bad_slack_allowed_users(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValueError, match='slack_allowed_users must be a list of Slack user IDs'):
+        load(write(tmp_path, text))
+
+
+def test_slack_allowed_users_parse_and_default(tmp_path: Path) -> None:
+    assert load(write(tmp_path, '')).slack_allowed_users == ()
+    cfg = load(write(tmp_path, 'slack_allowed_users = ["UFAKEUSER1", "WFAKEUSER2"]\n'))
+    assert cfg.slack_allowed_users == ('UFAKEUSER1', 'WFAKEUSER2')

@@ -329,7 +329,7 @@ tool any other way. This is the one statement of the rule; the skills and agents
 |---|---|---|
 | `flake.nix` | Dev shell, package and the NixOS module (pull timer, ingest). | yes |
 | `.envrc` | `use flake`. No values. | no (local) |
-| `.env` | Project settings, if any appear (e.g. a Slack webhook URL). | no |
+| `.env` | Project settings, if any appear (never secrets: Slack tokens live in `/etc/bdongle/secrets.toml`). | no |
 | `.envrc.local` | Only you: personal tokens (`GH_TOKEN`), per-machine overrides. | no |
 
 When the first project variable appears, add an `env.example` (no leading dot) with
