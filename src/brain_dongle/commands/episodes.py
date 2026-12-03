@@ -61,19 +61,26 @@ def _list(args: argparse.Namespace) -> int:
     return 0
 
 
+def print_episode(conn: psycopg.Connection, episode_id: int, *, full: bool = False) -> bool:
+    """Print one episode as `episodes show` does; False when it does not exist."""
+    head = conn.execute(
+        'select e.id, e.session_id, e.seq, e.prev_episode_id, e.ask_text, e.final_text, e.first_seq, e.last_seq,'
+        ' e.started_at, e.ended_at, e.project, s.source_session_id, s.source, s.host'
+        ' from episodes e join sessions s on s.id = e.session_id where e.id = %s',
+        (episode_id,),
+    ).fetchone()
+    if head is None:
+        return False
+    _transcript(conn, head, full)
+    return True
+
+
 def _show(args: argparse.Namespace) -> int:
     cfg = config.load()
     with db.connect(cfg.database_url) as conn:
-        head = conn.execute(
-            'select e.id, e.session_id, e.seq, e.prev_episode_id, e.ask_text, e.final_text, e.first_seq, e.last_seq,'
-            ' e.started_at, e.ended_at, e.project, s.source_session_id, s.source, s.host'
-            ' from episodes e join sessions s on s.id = e.session_id where e.id = %s',
-            (args.id,),
-        ).fetchone()
-        if head is None:
+        if not print_episode(conn, args.id, full=args.full):
             print(f'bdongle episodes: no episode {args.id}', file=sys.stderr)
             return 1
-        _transcript(conn, head, args.full)
     return 0
 
 
