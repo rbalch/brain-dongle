@@ -1,6 +1,6 @@
-# Eval checks for the exported modules. Linux only: they evaluate the modules in a minimal
-# nixosSystem / homeManagerConfiguration and assert on the result. No VM tests.
-{ self, nixpkgs, home-manager, system }:
+# Eval checks for the exported NixOS module. Linux only: they evaluate the module in a minimal
+# nixosSystem and assert on the result. No VM tests.
+{ self, nixpkgs, system }:
 let
   pkgs = import nixpkgs { inherit system; };
   lib = pkgs.lib;
@@ -27,6 +27,8 @@ let
           time = "03:30";
           hosts.alpha = { };
           hosts.beta.maxSilentNights = 3;
+          hosts.cortex.pull = "ssh://cortex";
+          hosts.dongle.pull = "local";
           slackWebhookFile = "/etc/bdongle/synthetic-webhook";
         };
       }
@@ -38,46 +40,36 @@ let
       services.bdongle-ingest.resticBackup = lib.mkForce null;
     }];
   };
+  nixosNoPull = nixos.extendModules {
+    modules = [{
+      services.bdongle-ingest.hosts = lib.mkForce {
+        alpha = { };
+        beta.maxSilentNights = 3;
+      };
+    }];
+  };
+  nixosBadPull = nixos.extendModules {
+    modules = [{ services.bdongle-ingest.hosts.bad.pull = "ftp://x"; }];
+  };
+  # Evaluates the pull timer's OnCalendar for a pullTimes value; fails at eval for a bad one.
+  pullTimesEval = v:
+    (nixos.extendModules { modules = [{ services.bdongle-ingest.pullTimes = v; }]; })
+      .config.systemd.timers.bdongle-pull.timerConfig.OnCalendar;
+  pullTimesOk = v: (builtins.tryEval (builtins.deepSeq (pullTimesEval v) (pullTimesEval v))).success;
   c = nixos.config;
+  ingestUnit = c.systemd.services.bdongle-ingest;
+  ingestOrdering = lib.concatMap (a: lib.toList (ingestUnit.${a} or [ ])) [ "requires" "requisite" "bindsTo" "partOf" ];
+  cNoPull = nixosNoPull.config;
+  pullSvc = c.systemd.services.bdongle-pull;
+  pullExecs = lib.toList pullSvc.serviceConfig.ExecStart;
+  pullTimer = c.systemd.timers.bdongle-pull.timerConfig;
+  badPullText = nixosBadPull.config.environment.etc."bdongle/config.toml".text;
   cNull = nixosNull.config;
   svc = c.systemd.services.bdongle-ingest;
   alertSvc = c.systemd.services."bdongle-alert@";
   execStarts = lib.toList svc.serviceConfig.ExecStart;
   configText = c.environment.etc."bdongle/config.toml".text;
   configTextNull = cNull.environment.etc."bdongle/config.toml".text;
-
-  hmWith = shipper: home-manager.lib.homeManagerConfiguration {
-    inherit pkgs;
-    modules = [
-      self.homeManagerModules.shipper
-      {
-        home.username = "testuser";
-        home.homeDirectory = "/home/testuser";
-        home.stateVersion = "25.05";
-        services.bdongle-ship = shipper;
-      }
-    ];
-  };
-  hm = hmWith {
-    enable = true;
-    dest = "testuser@synthetic-host:/var/lib/braindongle/inbox/%h/$SYNTH";
-    host = "alpha";
-    time = "02:15";
-    sources = {
-      claude = "/home/testuser/.claude/projects";
-      atuin = "/home/testuser/.local/share/atuin/history.db";
-    };
-  };
-  h = hm.config;
-  hmUnit = h.systemd.user.services.bdongle-ship;
-  hmExec = toString hmUnit.Service.ExecStart;
-
-  # A bad source name must fail at eval.
-  badSource = (hmWith {
-    enable = true;
-    dest = "x:y";
-    sources.bogus = "/nope";
-  }).config.systemd.user.services.bdongle-ship.Service.ExecStart;
 
   has = needle: hay: lib.hasInfix needle hay;
   verify = name: asserts:
@@ -133,18 +125,34 @@ in
     (t "wants postgres and network" (
       lib.all (u: lib.elem u svc.wants) [ "postgresql.service" "network-online.target" ]))
     (t "bdongle in systemPackages" (lib.any (p: (p.pname or "") == "bdongle") c.environment.systemPackages))
-  ];
-
-  hm-shipper = verify "hm-shipper" [
-    (t "timer OnCalendar" (h.systemd.user.timers.bdongle-ship.Timer.OnCalendar == "*-*-* 02:15:00"))
-    (t "timer Persistent" (h.systemd.user.timers.bdongle-ship.Timer.Persistent == true))
-    (t "oneshot" (hmUnit.Service.Type == "oneshot"))
-    (t "ship command" (has "bdongle ship" hmExec && has "--dest" hmExec && has "--host alpha" hmExec))
-    (t "source flags" (
-      has "--source 'claude=/home/testuser/.claude/projects'" hmExec
-      && has "--source 'atuin=/home/testuser/.local/share/atuin/history.db'" hmExec))
-    (t "systemd specifiers escaped" (has "inbox/%%h/$$SYNTH" hmExec))
-    (t "rsync on PATH" (has "rsync" (toString hmUnit.Service.Environment)))
-    (t "bad source name fails at eval" (!(builtins.tryEval (builtins.deepSeq badSource badSource)).success))
+    (t "pull service oneshot as user" (pullSvc.serviceConfig.Type == "oneshot" && pullSvc.serviceConfig.User == "testuser"))
+    (t "pull migrate then pull --all" (
+      lib.length pullExecs == 2
+      && has "bdongle db migrate" (lib.elemAt pullExecs 0)
+      && has "bdongle pull --all" (lib.elemAt pullExecs 1)))
+    (t "pull after and wants postgres and network" (
+      lib.all (u: lib.elem u pullSvc.after && lib.elem u pullSvc.wants) [ "postgresql.service" "network-online.target" ]))
+    (t "pull timer OnCalendar" (pullTimer.OnCalendar == "*-*-* 01..06:00:00"))
+    (t "pull timer Persistent" (pullTimer.Persistent == true))
+    (t "pull timer wantedBy timers.target" (lib.elem "timers.target" c.systemd.timers.bdongle-pull.wantedBy))
+    (t "ssh pull rendered under its host" (has "[hosts.cortex]\nmax_silent_nights = 1\npull = \"ssh://cortex\"\n" configText))
+    (t "local pull rendered under its host" (has "[hosts.dongle]\nmax_silent_nights = 1\npull = \"local\"\n" configText))
+    (t "no pull key for a host without pull" (!has "[hosts.alpha]\nmax_silent_nights = 1\npull" configText))
+    (t "no pull service when no host pulls" (!(cNoPull.systemd.services ? bdongle-pull)))
+    (t "no pull timer when no host pulls" (!(cNoPull.systemd.timers ? bdongle-pull)))
+    (t "ingest not tied to pull when none pull" (
+      !lib.elem "bdongle-pull.service" cNoPull.systemd.services.bdongle-ingest.after
+      && !lib.elem "bdongle-pull.service" cNoPull.systemd.services.bdongle-ingest.wants))
+    (t "bad pull value fails at eval" (!(builtins.tryEval (builtins.deepSeq badPullText badPullText)).success))
+    (t "pullTimes accepts range and single time" (
+      pullTimesOk "01..06:00" && pullTimesOk "03:00" && pullTimesOk "01..06:30"))
+    (t "pullTimes rejects bad values" (!pullTimesOk "1-6:00" && !pullTimesOk ""))
+    (t "pull service has no DynamicUser" (!(pullSvc.serviceConfig.DynamicUser or false)))
+    (t "pull service does not hide home" (
+      !(pullSvc.serviceConfig.ProtectHome or false) && !(pullSvc.serviceConfig.PrivateTmp or false)))
+    (t "ingest only wants pull, never requires it" (
+      !lib.elem "bdongle-pull.service" ingestOrdering))
+    (t "ingest wants and is after pull" (
+      lib.elem "bdongle-pull.service" svc.after && lib.elem "bdongle-pull.service" svc.wants))
   ];
 }
