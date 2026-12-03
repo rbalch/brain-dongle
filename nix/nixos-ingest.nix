@@ -1,5 +1,6 @@
 # NixOS module on brain-dongle: hourly `bdongle pull --all` (01:00-06:00) from the hosts that set `pull`,
-# then nightly `db migrate`, `ingest` and `alert`.
+# then nightly `db migrate`, `ingest`, `episodes build` and `alert`, and (with an embedder configured)
+# `embed` an hour later.
 # Imported as inputs.braindongle.nixosModules.default, like ouija.
 self:
 { config, lib, pkgs, ... }:
@@ -23,6 +24,8 @@ let
     cfg.hosts);
   pulling = lib.any (h: h.pull != null) (lib.attrValues cfg.hosts);
   pullUnit = "bdongle-pull.service";
+  embedding = cfg.embedUrl != null && cfg.embedModel != null;
+  hhmm = lib.types.strMatching "([01][0-9]|2[0-3]):[0-5][0-9]";
   pullTarget = lib.types.addCheck lib.types.str
     (v: v == "local" || lib.hasPrefix "ssh://" v) // {
       description = ''"local" or a string starting with "ssh://"'';
@@ -40,6 +43,12 @@ let
   + lib.optionalString (cfg.slackAllowedUsers != [ ]) ''
     slack_allowed_users = ${q cfg.slackAllowedUsers}
   ''
+  + lib.optionalString (cfg.embedUrl != null) ''
+    embed_url = ${q cfg.embedUrl}
+  ''
+  + lib.optionalString (cfg.embedModel != null) ''
+    embed_model = ${q cfg.embedModel}
+  ''
   + hostTables;
 in
 {
@@ -51,9 +60,25 @@ in
       description = "User the job runs as; owns the inbox and archive.";
     };
     time = lib.mkOption {
-      type = lib.types.strMatching "([01][0-9]|2[0-3]):[0-5][0-9]";
+      type = hhmm;
       default = "03:00";
       description = "Local time of day (HH:MM) to run.";
+    };
+    embedUrl = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "https?://.+");
+      default = null;
+      example = "http://spark.invalid:8082/v1/";
+      description = "Base URL of the embedding server. Set together with embedModel; null turns embedding off.";
+    };
+    embedModel = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching ".+");
+      default = null;
+      description = "Model name sent to the embedding server. Set together with embedUrl.";
+    };
+    embedTime = lib.mkOption {
+      type = hhmm;
+      default = "04:00";
+      description = "Local time of day (HH:MM) to run `bdongle embed`, after the nightly ingest.";
     };
     hosts = lib.mkOption {
       type = lib.types.attrsOf (lib.types.submodule {
@@ -127,6 +152,10 @@ in
 
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
+    assertions = [{
+      assertion = (cfg.embedUrl == null) == (cfg.embedModel == null);
+      message = "services.bdongle-ingest.embedUrl and embedModel must be set together (config load rejects one without the other).";
+    }];
     environment.systemPackages = [ bdongle ];
     environment.etc."bdongle/config.toml".text = configText;
 
@@ -143,7 +172,7 @@ in
       serviceConfig = {
         Type = "oneshot";
         User = cfg.user;
-        ExecStart = [ "${exe} db migrate" "${exe} ingest" ];
+        ExecStart = [ "${exe} db migrate" "${exe} ingest" "${exe} episodes build" ];
       };
       # Alert runs whether or not ingest succeeded, so a failed night still alerts. It is its own
       # unit because ExecStopPost has no $CREDENTIALS_DIRECTORY.
@@ -187,6 +216,27 @@ in
           Restart = "always";
           RestartSec = 30;
           LoadCredential = "secrets:${cfg.secretsFile}";
+        };
+      };
+    })
+    (lib.mkIf embedding {
+      # No LoadCredential: the embedder needs no secret.
+      systemd.services.bdongle-embed = {
+        description = "Embed new braindongle episodes on the Spark";
+        after = [ "postgresql.service" "network-online.target" "bdongle-ingest.service" ];
+        wants = [ "postgresql.service" "network-online.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.user;
+          ExecStart = "${exe} embed";
+        };
+      };
+      systemd.timers.bdongle-embed = {
+        description = "Nightly bdongle embed";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnCalendar = "*-*-* ${cfg.embedTime}:00";
+          Persistent = true;
         };
       };
     })
