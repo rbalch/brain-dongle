@@ -135,6 +135,8 @@ EP-03's real Try it needs the Spark embedder up. Nothing is plumbing-only.
 - Whether `english` stemming hurts exact code-string search; switch the C weight to `simple` if so (Ryan, after EP-02).
 - Embedding quality on Ryan's data: judge with a handful of real queries after EP-04; the gold set is M3 (Ryan).
 - How M3 decides an episode is "done" for task grouping (M3 plan).
+- Quoted phrases past ~16,383 words into an episode never match (Postgres caps tsvector positions; single words
+  still match). Accepted in EP-02; revisit if phrase search over long tool output matters (Ryan).
 
 ## Epic branch
 
