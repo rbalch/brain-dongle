@@ -67,6 +67,17 @@ def render(conn: psycopg.Connection, cfg: config.Config) -> list[str]:
     else:
         out.append(f'last ingest {_fmt(last[0])} {last[1]}, {last[2]} parse errors')
     out.append(f'quiet nights in a row: {quiet_nights(conn)}')
+    total, corrected = conn.execute(
+        'select count(*), count(*) filter (where corrections > 0) from episodes'
+    ).fetchone() or (0, 0)
+    embedded = 0
+    if cfg.embed_model:
+        row = conn.execute(
+            'select count(*) from episodes e join embeddings m on m.text_sha256 = e.embed_sha256 and m.model = %s',
+            (cfg.embed_model,),
+        ).fetchone()
+        embedded = row[0] if row else 0
+    out.append(f'episodes {total} ({corrected} corrected), embedded {embedded}')
     return out
 
 
