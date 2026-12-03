@@ -6,11 +6,11 @@ from typing import Any, LiteralString, cast
 
 from psycopg import sql
 
-from brain_dongle import config, db
+from brain_dongle import config, db, lessons
 from brain_dongle.commands.episodes import format_line
 from brain_dongle.commands.show import _fmt, clean
 from brain_dongle.episodes import EpisodeRow
-from brain_dongle.reflect import KINDS
+from brain_dongle.reflect import KINDS, SCOPES
 
 STATUSES = ('candidate', 'live', 'killed', 'replaced')
 HIDDEN = ('killed', 'replaced')
@@ -93,6 +93,56 @@ def _show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _scope_arg(text: str) -> tuple[str, str | None]:
+    scope_type, sep, value = text.partition(':')
+    scope_type, value = scope_type.strip(), value.strip()
+    if scope_type not in SCOPES:
+        raise argparse.ArgumentTypeError(f'scope type must be one of {", ".join(SCOPES)}')
+    if scope_type == 'global':
+        if sep:
+            raise argparse.ArgumentTypeError('global takes no value')
+        return 'global', None
+    if not value:
+        raise argparse.ArgumentTypeError(f'{scope_type} needs a value, as {scope_type}:NAME')
+    return scope_type, value
+
+
+def _rule_arg(text: str) -> str:
+    if not text.strip():
+        raise argparse.ArgumentTypeError('rule must not be empty')
+    return text
+
+
+def _edit(args: argparse.Namespace) -> int:
+    if args.rule is None and args.kind is None and args.scope is None and args.status is None:
+        print('bdongle lessons: nothing to edit', file=sys.stderr)
+        return 2
+    cfg = config.load()
+    with db.connect(cfg.database_url) as conn:
+        try:
+            changed = lessons.edit(conn, args.id, rule=args.rule, kind=args.kind, scope=args.scope, status=args.status)
+        except lessons.LessonNotFound:
+            print(f'bdongle lessons: no lesson {args.id}', file=sys.stderr)
+            return 1
+        except ValueError as exc:
+            print(f'bdongle lessons: {exc}', file=sys.stderr)
+            return 1
+    print(f'edited #{args.id}: {", ".join(changed)}' if changed else f'#{args.id} unchanged')
+    return 0
+
+
+def _kill(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with db.connect(cfg.database_url) as conn:
+        try:
+            result = lessons.kill(conn, args.id, args.reason)
+        except lessons.LessonNotFound:
+            print(f'bdongle lessons: no lesson {args.id}', file=sys.stderr)
+            return 1
+    print(f'killed #{args.id}' if result == 'killed' else f'#{args.id} was {result}')
+    return 0
+
+
 def _help(parser: argparse.ArgumentParser) -> Any:
     def handler(args: argparse.Namespace) -> int:
         parser.print_help()
@@ -113,3 +163,16 @@ def register(subparsers: Any) -> None:
     show = sub.add_parser('show', help='print one lesson with its events and evidence')
     show.add_argument('id', type=int)
     show.set_defaults(handler=_show)
+    editing = sub.add_parser('edit', help='change a lesson by hand; the reflector will not rewrite it')
+    editing.add_argument('id', type=int)
+    editing.add_argument('--rule', type=_rule_arg, help='the new rule text')
+    editing.add_argument('--kind', choices=KINDS, help='the new kind')
+    editing.add_argument('--scope', type=_scope_arg, metavar='TYPE[:VALUE]', help='global, or repo|org|language:NAME')
+    editing.add_argument(
+        '--status', choices=('candidate', 'live'), help='candidate or live (live revives a killed one)'
+    )
+    editing.set_defaults(handler=_edit)
+    killing = sub.add_parser('kill', help='veto a lesson; the reflector will never revive it')
+    killing.add_argument('id', type=int)
+    killing.add_argument('--reason', help='why, kept in the lesson history')
+    killing.set_defaults(handler=_kill)
