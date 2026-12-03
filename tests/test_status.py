@@ -48,7 +48,8 @@ def test_status_rows_and_footer(db: psycopg.Connection, cli_env: CliEnv, capsys:
     assert len(footer) == 1
     assert footer[0].endswith(' ok, 0 parse errors')
     assert footer[0].startswith(f'last ingest {datetime.now(UTC):%Y-%m-%d} ')
-    assert out[-1].startswith('quiet nights in a row: ')
+    assert out[-2].startswith('quiet nights in a row: ')
+    assert out[-1] == 'episodes 0 (0 corrected)'
 
 
 def test_status_empty_db(db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]) -> None:
@@ -199,3 +200,17 @@ def test_render_matches_run_output(db: psycopg.Connection, cli_env: CliEnv, caps
     assert ingest(cli_env) == 0
     printed = status(capsys).splitlines()
     assert status_cmd.render(db, config.load()) == printed
+
+
+def test_status_episodes_line_is_last(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from brain_dongle import episodes
+    from tests.episode_fixtures import corrections_case
+
+    assert status(capsys).splitlines()[-1] == 'episodes 0 (0 corrected)'
+    corrections_case(db)
+    episodes.build(db)
+    out = status(capsys).splitlines()
+    assert out[-1] == 'episodes 2 (2 corrected)'
+    assert out[-2].startswith('quiet nights in a row: ')
