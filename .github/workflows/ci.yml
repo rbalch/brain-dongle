@@ -30,10 +30,11 @@ jobs:
     name: make check
     runs-on: ubuntu-latest
     # The tests need a real Postgres. Locally they use peer auth on braindongle_test; here a
-    # service container stands in, and the fixture still refuses any name not ending in _test.
+    # service container (the official pgvector image, Postgres 18) stands in, and the fixture
+    # still refuses any name not ending in _test.
     services:
       postgres:
-        image: postgres:18
+        image: pgvector/pgvector:pg18
         env:
           POSTGRES_DB: braindongle_test
           POSTGRES_PASSWORD: postgres
@@ -59,6 +60,12 @@ jobs:
         # --locked fails rather than silently resolving something new, so CI tests the
         # dependency set that was committed.
         run: uv sync --locked
+
+      - name: Enable pgvector
+        # The box gets the extension from the NixOS config; the migration never creates it.
+        run: >-
+          uv run python -c "import os, psycopg;
+          psycopg.connect(os.environ['BDONGLE_TEST_DATABASE_URL'], autocommit=True).execute('create extension if not exists vector')"
 
       - name: Controls
         run: make controls

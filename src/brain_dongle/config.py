@@ -6,6 +6,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 DEFAULT_PATH = Path('/etc/bdongle/config.toml')
 
@@ -25,6 +26,8 @@ class Config:
     slack_allowed_users: tuple[str, ...] = ()
     secrets_file: Path | None = None
     secrets_credential: str | None = None
+    embed_url: str | None = None
+    embed_model: str | None = None
     hosts: dict[str, HostConfig] = field(default_factory=dict)
 
 
@@ -45,6 +48,14 @@ SLACK_USER = re.compile(r'[UW][A-Z0-9]{8,}')
 SLACK_CHANNEL = re.compile(r'[CG][A-Z0-9]{8,}')
 CREDENTIAL_NAME = re.compile(r'[A-Za-z0-9_-]+')
 PULL_SSH = re.compile(r'^ssh://(?:[^@/:\s]+@)?(?P<host>[^@/:\s-][^@/:\s]*)(?::(?P<port>\d+))?/?$')
+
+
+def _http_with_host(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        return parts.scheme in ('http', 'https') and bool(parts.hostname)
+    except ValueError:
+        return False
 
 
 def _pull(name: str, value: Any) -> str | None:
@@ -85,6 +96,8 @@ def load(path: Path | None = None) -> Config:
             'slack_allowed_users',
             'secrets_file',
             'secrets_credential',
+            'embed_url',
+            'embed_model',
             'hosts',
         },
         'top level',
@@ -105,6 +118,14 @@ def load(path: Path | None = None) -> Config:
         raise ValueError('config key secrets_credential must match [A-Za-z0-9_-]+')
     if secrets_file and secrets_credential:
         raise ValueError('set only one of secrets_file and secrets_credential, not both')
+    embed_url = _string(data, 'embed_url', '')
+    embed_model = _string(data, 'embed_model', '')
+    if bool(embed_url) != bool(embed_model):
+        raise ValueError('embed_url and embed_model must be set together (one is missing or empty)')
+    if embed_url and not _http_with_host(embed_url):
+        raise ValueError('config key embed_url must be an http:// or https:// URL with a host')
+    if embed_url and not embed_url.endswith('/'):
+        embed_url += '/'
     database_url = _string(data, 'database_url', defaults.database_url)
     return Config(
         database_url=os.environ.get('BDONGLE_DATABASE_URL') or database_url,
@@ -114,5 +135,7 @@ def load(path: Path | None = None) -> Config:
         slack_allowed_users=tuple(users),
         secrets_file=Path(secrets_file) if secrets_file else None,
         secrets_credential=secrets_credential or None,
+        embed_url=embed_url or None,
+        embed_model=embed_model or None,
         hosts={name: _host(name, table) for name, table in hosts.items()},
     )
