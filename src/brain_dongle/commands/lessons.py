@@ -1,0 +1,115 @@
+"""`bdongle lessons`: list the lessons the reflector learned, and show one with its history."""
+
+import argparse
+import sys
+from typing import Any, LiteralString, cast
+
+from psycopg import sql
+
+from brain_dongle import config, db
+from brain_dongle.commands.episodes import format_line
+from brain_dongle.commands.show import _fmt, clean
+from brain_dongle.episodes import EpisodeRow
+from brain_dongle.reflect import KINDS
+
+STATUSES = ('candidate', 'live', 'killed', 'replaced')
+HIDDEN = ('killed', 'replaced')
+
+
+def _scope(scope_type: str, scope_value: str | None) -> str:
+    return clean(scope_type) + (f':{clean(scope_value)}' if scope_value else '')
+
+
+def _list(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    cond, params = ['true'], []
+    if args.status:
+        cond.append('l.status = %s')
+        params.append(args.status)
+    elif not args.all:
+        cond.append('l.status <> all(%s)')
+        params.append(list(HIDDEN))
+    if args.kind:
+        cond.append('l.kind = %s')
+        params.append(args.kind)
+    with db.connect(cfg.database_url) as conn:
+        rows = conn.execute(
+            sql.SQL(
+                'select l.id, l.status, l.kind, l.scope_type, l.scope_value, l.rule,'
+                " count(e.*) filter (where e.stance = 'support') as support,"
+                " count(e.*) filter (where e.stance = 'contradict') as contradict"
+                ' from lessons l left join lesson_evidence e on e.lesson_id = l.id'
+                ' where {} group by l.id order by support desc, l.id'
+            ).format(sql.SQL(cast(LiteralString, ' and '.join(cond)))),
+            params,
+        ).fetchall()
+    for lesson_id, status, kind, scope_type, scope_value, rule, support, contradict in rows:
+        print(
+            f'#{lesson_id} {clean(status)} {clean(kind)} [{_scope(scope_type, scope_value)}] {clean(rule)}'
+            f' (+{support}/-{contradict})'
+        )
+    return 0
+
+
+def _show(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with db.connect(cfg.database_url) as conn:
+        head = conn.execute(
+            'select id, status, kind, scope_type, scope_value, rule, human_edited, supersedes_id,'
+            ' (select id from lessons n where n.supersedes_id = l.id order by n.id limit 1)'
+            ' from lessons l where id = %s',
+            (args.id,),
+        ).fetchone()
+        if head is None:
+            print(f'bdongle lessons: no lesson {args.id}', file=sys.stderr)
+            return 1
+        lesson_id, status, kind, scope_type, scope_value, rule, edited, supersedes, replaced_by = head
+        events = conn.execute(
+            'select at, action, episode_id, detail from lesson_events where lesson_id = %s order by at, id',
+            (lesson_id,),
+        ).fetchall()
+        evidence = conn.execute(
+            'select e.stance, x.id, x.started_at, s.source, s.host, x.project, x.turns, x.tool_calls, x.corrections,'
+            ' x.ask_text from lesson_evidence e join episodes x on x.id = e.episode_id'
+            ' join sessions s on s.id = x.session_id where e.lesson_id = %s order by x.id',
+            (lesson_id,),
+        ).fetchall()
+    print(f'#{lesson_id} {clean(status)} {clean(kind)} [{_scope(scope_type, scope_value)}]')
+    print(clean(rule))
+    if edited:
+        print('edited by hand')
+    if supersedes is not None:
+        print(f'supersedes #{supersedes}')
+    if replaced_by is not None:
+        print(f'replaced by #{replaced_by}')
+    print('events:')
+    for at, action, episode_id, detail in events:
+        episode = f' episode {episode_id}' if episode_id is not None else ''
+        extra = f': {clean(detail)}' if detail else ''
+        print(f'{_fmt(at)} {clean(action)}{episode}{extra}')
+    print('evidence:')
+    for stance, *episode in evidence:
+        print(('+ ' if stance == 'support' else '- ') + format_line(EpisodeRow(*episode)))
+    return 0
+
+
+def _help(parser: argparse.ArgumentParser) -> Any:
+    def handler(args: argparse.Namespace) -> int:
+        parser.print_help()
+        return 2
+
+    return handler
+
+
+def register(subparsers: Any) -> None:
+    parser = subparsers.add_parser('lessons', help='list and show the lessons learned from corrections')
+    parser.set_defaults(handler=_help(parser))
+    sub = parser.add_subparsers(dest='lessons_command', metavar='<subcommand>')
+    listing = sub.add_parser('list', help='list lessons, most supported first')
+    listing.add_argument('--status', choices=STATUSES, help='only this status (killed and replaced show when named)')
+    listing.add_argument('--kind', choices=KINDS, help='only this kind')
+    listing.add_argument('--all', action='store_true', help='include killed and replaced lessons')
+    listing.set_defaults(handler=_list)
+    show = sub.add_parser('show', help='print one lesson with its events and evidence')
+    show.add_argument('id', type=int)
+    show.set_defaults(handler=_show)

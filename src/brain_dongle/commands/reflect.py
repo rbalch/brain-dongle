@@ -4,7 +4,9 @@ import argparse
 import sys
 from typing import Any
 
-from brain_dongle import config, db, llm, reflect
+import psycopg
+
+from brain_dongle import config, db, embed, lessons, llm, reflect
 from brain_dongle.commands.show import clean
 
 
@@ -40,6 +42,21 @@ def _print_result(r: reflect.Reflection, stored: bool, full: bool) -> None:
     print(f'correction yes: {clean(r.kind)} [{scope}] {clean(r.lesson, full=full)}')
 
 
+NOT_STORED = 'lesson not stored: embed_url and embed_model are not configured'
+
+
+def _lesson_line(conn: psycopg.Connection, cfg: config.Config, chat: llm.Chat, r: reflect.Reflection) -> str | None:
+    """Apply a saved correction as a lesson; the line to print, or None for a non-correction."""
+    if not r.is_correction:
+        return None
+    if cfg.embed_url is None or cfg.embed_model is None:
+        return NOT_STORED
+    applied = lessons.apply(conn, chat, embed.Embedder(cfg.embed_url, cfg.embed_model), cfg.embed_model, r)
+    if applied is None:
+        return 'lesson already applied'
+    return f'lesson {applied.action} #{applied.lesson_id} ({applied.status})'
+
+
 def run(args: argparse.Namespace) -> int:
     cfg = config.load()
     if cfg.llm_url is None or cfg.llm_model is None:
@@ -54,9 +71,8 @@ def run(args: argparse.Namespace) -> int:
             found = reflect.get(conn, args.episode, cfg.llm_model)
             if found is not None:
                 _print_result(found, True, args.prompt)
-                if args.prompt:
-                    print('stored result; no request was sent, so there is no prompt (use --again to resend)')
-                return 0
+                chat = _Recording(cfg.llm_url, cfg.llm_model)
+                return _finish(conn, cfg, chat, found, args)
         chat = _Recording(cfg.llm_url, cfg.llm_model)
         try:
             result = reflect.reflect(chat, ctx)
@@ -65,10 +81,43 @@ def run(args: argparse.Namespace) -> int:
             return 1
         if not args.dry_run:
             reflect.save(conn, result)
-    if args.prompt:
-        _print_prompts(chat.sent)
-    _print_result(result, False, args.prompt)
+        line, error = _apply(conn, cfg, chat, result, args)
+        if args.prompt:
+            _print_prompts(chat.sent)
+        _print_result(result, False, args.prompt)
+    return _report(line, error)
+
+
+def _apply(
+    conn: psycopg.Connection, cfg: config.Config, chat: llm.Chat, r: reflect.Reflection, args: argparse.Namespace
+) -> tuple[str | None, str | None]:
+    if args.dry_run:
+        return None, None
+    try:
+        return _lesson_line(conn, cfg, chat, r), None
+    except (llm.LLMError, embed.EmbedError) as exc:
+        return None, str(exc)
+
+
+def _report(line: str | None, error: str | None) -> int:
+    if error is not None:
+        print(f'bdongle reflect: {error}', file=sys.stderr)
+        return 1
+    if line is not None:
+        print(line)
     return 0
+
+
+def _finish(
+    conn: psycopg.Connection, cfg: config.Config, chat: _Recording, found: reflect.Reflection, args: argparse.Namespace
+) -> int:
+    line, error = _apply(conn, cfg, chat, found, args)
+    if args.prompt:
+        if chat.sent:
+            _print_prompts(chat.sent)
+        else:
+            print('stored result; no request was sent, so there is no prompt (use --again to resend)')
+    return _report(line, error)
 
 
 def register(subparsers: Any) -> None:
