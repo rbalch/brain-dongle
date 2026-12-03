@@ -104,8 +104,8 @@ a reranker; changing parsers or records.
 - Hybrid search: one vector per episode over ask + final reply, full-text over the whole episode
   (Ryan, 2026-12-03). Chunked tool-output vectors are noise for topic search.
 - Embeddings run on the Spark with Qwen3-Embedding-8B via vLLM (`--runner pooling`,
-  `--hf-overrides '{"is_matryoshka": true}'`), 2048 dims: quality first, CPU would take hours per backfill
-  (Ryan, 2026-12-03; P-1203-models-are-chosen-for-quality-first, pending). Ryan sets the server up outside this repo.
+  `--hf-overrides '{"is_matryoshka": true}'`), 2048 dims, `truncate_prompt_tokens` 8192 per request (the server's per-item cap): quality first, CPU would take hours per backfill
+  (Ryan, 2026-12-03; P-1203-models-are-chosen-for-quality-first, pending). Ryan set the server up outside this repo; live at `http://dgx.braindongle.com:8082/v1` since 2026-12-03, about 5,300 tokens/s, shared with the chat model (run backfills off-hours).
 - Atuin stays out of episodes in M2 (Ryan, 2026-12-03).
 - M2 ends at the `bdongle search` CLI; MCP is its own milestone (Ryan, 2026-12-03).
 - Demo order: episodes on real data, then full-text search, then vectors, then nightly wiring (Ryan,
