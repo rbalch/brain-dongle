@@ -34,41 +34,47 @@ def quiet_nights(conn: psycopg.Connection) -> int:
     return streak
 
 
+def render(conn: psycopg.Connection, cfg: config.Config) -> list[str]:
+    out: list[str] = []
+    ships = dict(conn.execute('select host, max(shipped_at) from ships group by host').fetchall())
+    files = conn.execute(
+        'select host, source, count(distinct rel_path) from file_versions group by host, source order by 1, 2'
+    ).fetchall()
+    sessions = {
+        (h, s): n for h, s, n in conn.execute('select host, source, count(*) from sessions group by 1, 2').fetchall()
+    }
+    commands = dict(conn.execute('select host, count(*) from shell_commands group by host').fetchall())
+    attempts = last_attempts(conn)
+    seen = [h for (h,) in conn.execute('select distinct host from pull_attempts').fetchall()]
+    hosts = sorted({*cfg.hosts, *ships, *(h for h, _, _ in files), *seen})
+    for host in hosts:
+        out.append(f'{host}  last pull {_fmt(ships.get(host))}')
+        if host in attempts:
+            started, state, reason = attempts[host]
+            out.append(f'  last attempt {_fmt(started)} {state}' + (f': {reason}' if reason else ''))
+        for h, source, n_files in files:
+            if h != host:
+                continue
+            if source == 'atuin':
+                out.append(f'  {source}: files {n_files}, commands {commands.get(host, 0)}')
+            else:
+                out.append(f'  {source}: files {n_files}, sessions {sessions.get((host, source), 0)}')
+    last = conn.execute(
+        'select started_at, status, parse_errors from ingest_runs order by started_at desc, id desc limit 1'
+    ).fetchone()
+    if last is None:
+        out.append('last ingest never')
+    else:
+        out.append(f'last ingest {_fmt(last[0])} {last[1]}, {last[2]} parse errors')
+    out.append(f'quiet nights in a row: {quiet_nights(conn)}')
+    return out
+
+
 def run(args: argparse.Namespace) -> int:
     cfg = config.load()
     with db.connect(cfg.database_url) as conn:
-        ships = dict(conn.execute('select host, max(shipped_at) from ships group by host').fetchall())
-        files = conn.execute(
-            'select host, source, count(distinct rel_path) from file_versions group by host, source order by 1, 2'
-        ).fetchall()
-        sessions = {
-            (h, s): n
-            for h, s, n in conn.execute('select host, source, count(*) from sessions group by 1, 2').fetchall()
-        }
-        commands = dict(conn.execute('select host, count(*) from shell_commands group by host').fetchall())
-        attempts = last_attempts(conn)
-        seen = [h for (h,) in conn.execute('select distinct host from pull_attempts').fetchall()]
-        hosts = sorted({*cfg.hosts, *ships, *(h for h, _, _ in files), *seen})
-        for host in hosts:
-            print(f'{host}  last pull {_fmt(ships.get(host))}')
-            if host in attempts:
-                started, state, reason = attempts[host]
-                print(f'  last attempt {_fmt(started)} {state}' + (f': {reason}' if reason else ''))
-            for h, source, n_files in files:
-                if h != host:
-                    continue
-                if source == 'atuin':
-                    print(f'  {source}: files {n_files}, commands {commands.get(host, 0)}')
-                else:
-                    print(f'  {source}: files {n_files}, sessions {sessions.get((host, source), 0)}')
-        last = conn.execute(
-            'select started_at, status, parse_errors from ingest_runs order by started_at desc, id desc limit 1'
-        ).fetchone()
-        if last is None:
-            print('last ingest never')
-        else:
-            print(f'last ingest {_fmt(last[0])} {last[1]}, {last[2]} parse errors')
-        print(f'quiet nights in a row: {quiet_nights(conn)}')
+        for line in render(conn, cfg):
+            print(line)
     return 0
 
 

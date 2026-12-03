@@ -37,6 +37,9 @@ let
   + lib.optionalString (cfg.slackChannel != null) ''
     slack_channel = ${q cfg.slackChannel}
   ''
+  + lib.optionalString (cfg.slackAllowedUsers != [ ]) ''
+    slack_allowed_users = ${q cfg.slackAllowedUsers}
+  ''
   + hostTables;
 in
 {
@@ -82,9 +85,9 @@ in
       default = null;
       description = ''
         Path to the root-owned 0600 TOML secrets file (Slack tokens). systemd reads it as root and
-        passes it to the alert unit only, with LoadCredential. Never read at eval time. While that
-        unit runs (a few seconds nightly), other processes of the same user may be able to read its
-        credentials directory.
+        passes it to the alert unit and the bdongle-slack unit only, with LoadCredential. Never read at eval time. While the alert
+        unit runs (a few seconds nightly), and for as long as bdongle-slack runs, other processes of
+        the same user may be able to read its credentials directory.
       '';
     };
     slackChannel = lib.mkOption {
@@ -92,6 +95,15 @@ in
       default = null;
       example = "C0123456789";
       description = "ID of the Slack channel the alert posts to.";
+    };
+    slackAllowedUsers = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[UW][A-Z0-9]{8,}");
+      default = [ ];
+      example = [ "U0123456789" ];
+      description = ''
+        Slack user IDs `bdongle slack serve` answers. The bdongle-slack unit exists only when this,
+        secretsFile and slackChannel are all set.
+      '';
     };
     resticBackup = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -162,6 +174,22 @@ in
       };
     };
     }
+    (lib.mkIf (cfg.secretsFile != null && cfg.slackChannel != null && cfg.slackAllowedUsers != [ ]) {
+      systemd.services.bdongle-slack = {
+        description = "braindongle Slack bot (Socket Mode)";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "postgresql.service" "network-online.target" ];
+        wants = [ "postgresql.service" "network-online.target" ];
+        serviceConfig = {
+          Type = "simple";
+          User = cfg.user;
+          ExecStart = "${exe} slack serve";
+          Restart = "always";
+          RestartSec = 30;
+          LoadCredential = "secrets:${cfg.secretsFile}";
+        };
+      };
+    })
     (lib.mkIf pulling {
       # Runs as the user on purpose: the job uses that user's ~/.ssh, so no sandboxing hides it.
       systemd.services.bdongle-pull = {

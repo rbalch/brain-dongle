@@ -1,10 +1,14 @@
-"""`bdongle slack`: Slack tools. `check` proves the bot token and channel work."""
+"""`bdongle slack`: Slack tools. `check` proves the bot token and channel work; `serve` runs the bot."""
 
 import argparse
 import sys
 from typing import Any
 
-from brain_dongle import config, secrets, slack
+from slack_bolt.adapter.socket_mode import SocketModeHandler
+from slack_bolt.error import BoltError
+from slack_sdk.errors import SlackApiError
+
+from brain_dongle import config, secrets, slack, slackbot
 
 
 def _fail(message: str) -> int:
@@ -31,6 +35,32 @@ def check(args: argparse.Namespace) -> int:
     return 0
 
 
+def serve(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    try:
+        found = secrets.load(cfg)
+    except secrets.SecretsError as exc:
+        return _fail(str(exc))
+    if found.slack_bot_token is None:
+        return _fail('no slack_bot_token in secrets')
+    if found.slack_app_token is None:
+        return _fail('no slack_app_token in secrets')
+    if cfg.slack_channel is None:
+        return _fail('no slack_channel configured')
+    if not cfg.slack_allowed_users:
+        return _fail('slack_allowed_users is empty')
+    try:
+        app = slackbot.build_app(cfg, found.slack_bot_token)
+        print('connected', file=sys.stderr, flush=True)
+        SocketModeHandler(app, found.slack_app_token).start()
+    except (BoltError, *slack.FAILURES) as exc:
+        # Bolt's own error text holds the auth.test response; report only the code or the type.
+        cause = exc.__context__ if exc.__context__ is not None else exc
+        short = slack.short_error(cause if isinstance(cause, SlackApiError) else exc)
+        return _fail(short)
+    return 0
+
+
 def register(subparsers: Any) -> None:
     parser = subparsers.add_parser('slack', help='Slack bot tools')
 
@@ -43,3 +73,5 @@ def register(subparsers: Any) -> None:
     check_parser = sub.add_parser('check', help='show which bot and workspace the token belongs to')
     check_parser.add_argument('--post', metavar='TEXT', help='also post TEXT to the configured channel')
     check_parser.set_defaults(handler=check)
+    serve_parser = sub.add_parser('serve', help='run the Slack bot (Socket Mode); answers status and help')
+    serve_parser.set_defaults(handler=serve)
