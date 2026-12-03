@@ -1,12 +1,15 @@
-"""`bdongle pull`: fill the inbox from a host's tool session trees, locally or over ssh."""
+"""`bdongle pull`: fill the inbox from a host's tool session trees and atuin history, locally or over ssh."""
 
 import argparse
+import logging
 import shlex
 import sys
 from pathlib import Path
 from typing import Any
 
 from brain_dongle import config, db, pull
+
+log = logging.getLogger(__name__)
 
 SKIP_WINDOW = '12 hours'
 
@@ -31,6 +34,11 @@ def summary(result: pull.PullResult) -> str:
 def run(args: argparse.Namespace) -> int:
     cfg = config.load()
     inbox: Path = args.inbox or cfg.inbox
+    if args.staging is not None:
+        staging, root = args.staging.resolve(), inbox.resolve()
+        if staging == root or root in staging.parents:
+            print(f'--staging {args.staging}: must not be the inbox or inside it', file=sys.stderr)
+            return 2
     if args.all:
         names = sorted(name for name, host in cfg.hosts.items() if host.pull)
     else:
@@ -40,20 +48,30 @@ def run(args: argparse.Namespace) -> int:
             return 2
         names = [args.host]
     if args.dry_run:
-        puller = pull.Puller(inbox)
+        puller = pull.Puller(inbox, staging=args.staging)
         for name in names:
             target = pull.parse_target(str(cfg.hosts[name].pull))
             for source in pull.DIR_SOURCES:
                 print(shlex.join(puller.rsync_argv(name, target, source)))
+            if target.is_local:
+                print(f'snapshot {Path.home() / pull.ATUIN_RELATIVE}')
+            else:
+                print(shlex.join(puller.atuin_rsync_argv(name, target)))
         return 0
     code = 0
     with db.connect(cfg.database_url) as conn:
-        puller = pull.Puller(inbox, conn)
+        puller = pull.Puller(inbox, conn, args.staging)
         for name in names:
             if not args.force and (when := recent_ok(conn, name)):
                 print(f'{name}: skipped (ok at {when} UTC)')
                 continue
-            result = puller.pull(name, pull.parse_target(str(cfg.hosts[name].pull)))
+            try:
+                result = puller.pull(name, pull.parse_target(str(cfg.hosts[name].pull)))
+            except Exception as exc:  # one host failing never stops the next; KeyboardInterrupt still propagates
+                log.exception('pull of %s failed', name)
+                print(f'{name}: failed: {type(exc).__name__}: {exc}', file=sys.stderr)
+                code = 1
+                continue
             if result.status == 'ok':
                 print(f'{name}: ok ({summary(result)})')
             else:
@@ -63,12 +81,15 @@ def run(args: argparse.Namespace) -> int:
 
 
 def register(subparsers: Any) -> None:
-    parser = subparsers.add_parser('pull', help="rsync a host's claude, codex and pi sessions into the inbox")
+    parser = subparsers.add_parser(
+        'pull', help="rsync a host's claude, codex and pi sessions and atuin history into the inbox"
+    )
     parser.add_argument('host', nargs='?', help='a configured host with a pull target')
     parser.add_argument('--all', action='store_true', help='pull every configured host that has a pull target')
     parser.add_argument('--force', action='store_true', help='pull even if a pull succeeded in the last 12 hours')
     parser.add_argument('--dry-run', action='store_true', help='print the rsync commands, change nothing')
     parser.add_argument('--inbox', type=Path, help='inbox directory (default: config)')
+    parser.add_argument('--staging', type=Path, help='staging directory (default: pull-staging beside the inbox)')
 
     def handler(args: argparse.Namespace) -> int:
         if bool(args.host) == args.all:
