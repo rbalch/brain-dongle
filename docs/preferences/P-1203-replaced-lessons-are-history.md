@@ -1,0 +1,8 @@
+---
+id: P-1203-replaced-lessons-are-history
+title: "Replaced lessons are history."
+date: '2026-12-03'
+---
+- **P-1203-replaced-lessons-are-history: Replaced lessons are history.** The model never narrows or replaces a
+  lesson that a newer one already replaced; that merge becomes a new candidate lesson, as for hand-edited and
+  killed lessons. A `remember` reflection still goes live (P-1203-remember-outranks-the-lesson-guard). Ryan's ruling on DR-04 (task critic, 2026-12-03).
