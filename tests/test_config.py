@@ -119,3 +119,31 @@ def test_pull_defaults_to_none(tmp_path: Path) -> None:
 def test_ssh_key_is_unknown(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match='ssh_key'):
         load(write(tmp_path, 'ssh_key = "/x"\n'))
+
+
+def test_slack_and_secrets_keys_default_none(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, ''))
+    assert cfg.slack_channel is None
+    assert cfg.secrets_file is None
+    assert cfg.secrets_credential is None
+
+
+def test_slack_and_secrets_keys_parse(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, 'slack_channel = "C0123456789"\nsecrets_credential = "secrets"\n'))
+    assert cfg.slack_channel == 'C0123456789'
+    assert cfg.secrets_credential == 'secrets'
+    cfg = load(write(tmp_path, 'secrets_file = "/etc/x/secrets.toml"\n'))
+    assert cfg.secrets_file == Path('/etc/x/secrets.toml')
+
+
+@pytest.mark.parametrize(
+    ('text', 'key'),
+    [
+        ('slack_channel = "general"\n', 'slack_channel must be a Slack channel ID'),
+        ('secrets_credential = "a/b"\n', 'secrets_credential must match'),
+        ('secrets_file = "/x"\nsecrets_credential = "s"\n', 'set only one of secrets_file and secrets_credential'),
+    ],
+)
+def test_bad_slack_and_secrets_keys(tmp_path: Path, text: str, key: str) -> None:
+    with pytest.raises(ValueError, match=key):
+        load(write(tmp_path, text))
