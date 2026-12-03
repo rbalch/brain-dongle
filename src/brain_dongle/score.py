@@ -1,0 +1,123 @@
+"""Score the reflector against the gold set: detection, lesson similarity and kind."""
+
+import math
+from dataclasses import dataclass, field
+from typing import Protocol
+
+import psycopg
+
+from brain_dongle import reflect
+from brain_dongle.llm import Chat
+
+MATCH = 0.75  # cosine threshold for "same lesson"; a guess that Ryan judges (spec, open questions)
+
+
+class Embeds(Protocol):
+    def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+
+@dataclass
+class Pair:
+    """One miss: a false negative, a false positive, or a true positive whose lesson did not match."""
+
+    kind: str  # 'fn' | 'fp' | 'mismatch'
+    episode_id: int
+    gold: str | None
+    reflector: str | None
+    similarity: float | None = None
+
+
+@dataclass
+class Score:
+    model: str
+    prompt_version: str
+    labeled: int
+    tp: int = 0
+    fp: int = 0
+    fn: int = 0
+    tn: int = 0
+    compared: int = 0
+    matched: int = 0
+    mean_similarity: float | None = None
+    kind_right: int = 0
+    pairs: list[Pair] = field(default_factory=list)
+
+
+def cosine(a: list[float], b: list[float]) -> float:
+    dot = math.fsum(x * y for x, y in zip(a, b, strict=True))
+    norm = math.sqrt(math.fsum(x * x for x in a)) * math.sqrt(math.fsum(y * y for y in b))
+    return dot / norm if norm > 0 else 0.0
+
+
+def labeled_episodes(conn: psycopg.Connection) -> list[tuple[int, bool, str | None, str | None]]:
+    """Every label whose episode still exists."""
+    return conn.execute(
+        'select l.episode_id, l.is_correction, l.lesson, l.kind from gold_labels l'
+        ' join episodes e on e.id = l.episode_id order by l.episode_id'
+    ).fetchall()
+
+
+def _reflection(conn: psycopg.Connection, chat: Chat, episode_id: int, again: bool) -> reflect.Reflection | None:
+    if not again:
+        found = reflect.get(conn, episode_id, chat.model)
+        if found is not None:
+            return found
+    ctx = reflect.load(conn, episode_id)
+    if ctx is None:
+        return None
+    result = reflect.reflect(chat, ctx)
+    reflect.save(conn, result)
+    return result
+
+
+def score(conn: psycopg.Connection, chat: Chat, embedder: Embeds | None, model: str, *, again: bool = False) -> Score:
+    """Score every label whose episode exists, store one `reflector_scores` row, return the counts and misses."""
+    labels = labeled_episodes(conn)
+    result = Score(model=model, prompt_version=reflect.PROMPT_VERSION, labeled=len(labels))
+    similarities: list[float] = []
+    for episode_id, is_correction, gold_lesson, gold_kind in labels:
+        got = _reflection(conn, chat, episode_id, again)
+        if got is None:  # the episode vanished mid-run: skip it like the first query does
+            continue
+        says = got.is_correction
+        lesson = got.lesson
+        if is_correction and says:
+            result.tp += 1
+            result.kind_right += got.kind == gold_kind
+            if embedder is not None:
+                vectors = embedder.embed([gold_lesson or '', lesson or ''])
+                similarity = cosine(vectors[0], vectors[1])
+                similarities.append(similarity)
+                if similarity >= MATCH:
+                    result.matched += 1
+                else:
+                    result.pairs.append(Pair('mismatch', episode_id, gold_lesson, lesson, similarity))
+        elif is_correction:
+            result.fn += 1
+            result.pairs.append(Pair('fn', episode_id, gold_lesson, None))
+        elif says:
+            result.fp += 1
+            result.pairs.append(Pair('fp', episode_id, None, lesson))
+        else:
+            result.tn += 1
+    result.labeled = result.tp + result.fp + result.fn + result.tn
+    result.compared = len(similarities)
+    result.mean_similarity = sum(similarities) / len(similarities) if similarities else None
+    conn.execute(
+        'insert into reflector_scores (model, prompt_version, labeled, tp, fp, fn, tn, lessons_compared,'
+        ' lessons_matched, mean_similarity, kind_right) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)',
+        (
+            result.model,
+            result.prompt_version,
+            result.labeled,
+            result.tp,
+            result.fp,
+            result.fn,
+            result.tn,
+            result.compared,
+            result.matched,
+            result.mean_similarity,
+            result.kind_right,
+        ),
+    )
+    return result

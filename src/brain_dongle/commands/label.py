@@ -7,7 +7,7 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import config, db, gold
+from brain_dongle import config, db, embed, gold, llm, score
 from brain_dongle.commands.episodes import print_episode
 from brain_dongle.commands.show import clean
 
@@ -157,6 +157,75 @@ def _list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ratio(num: int, den: int) -> str:
+    return '-' if den == 0 else f'{num / den:.2f}'
+
+
+def _history(conn: psycopg.Connection) -> int:
+    rows = conn.execute(
+        'select at, model, prompt_version, labeled, tp, fp, fn, lessons_compared, lessons_matched, kind_right'
+        ' from reflector_scores order by at desc, id desc'
+    ).fetchall()
+    if not rows:
+        print('no scores yet')
+        return 0
+    for at, model, version, labeled, tp, fp, fn, compared, matched, kind_right in rows:
+        print(
+            f'{at.astimezone(UTC).strftime("%Y-%m-%d %H:%M")} {clean(model)} {clean(version)} n={labeled}'
+            f' P={_ratio(tp, tp + fp)} R={_ratio(tp, tp + fn)} match={matched}/{compared} kind={kind_right}/{tp}'
+        )
+    return 0
+
+
+def _print_score(result: score.Score, embedded: bool) -> None:
+    tp = result.tp
+    print(f'reflector {clean(result.model)} {clean(result.prompt_version)}: {result.labeled} labeled')
+    print(
+        f'detection: precision {_ratio(tp, tp + result.fp)} ({tp}/{tp + result.fp}),'
+        f' recall {_ratio(tp, tp + result.fn)} ({tp}/{tp + result.fn})'
+    )
+    if embedded:
+        mean = '-' if result.mean_similarity is None else f'{result.mean_similarity:.2f}'
+        print(
+            f'lessons: matched {result.matched}/{result.compared} (mean similarity {mean}),'
+            f' kind right {result.kind_right}/{tp}'
+        )
+    else:
+        print(f'lessons: kind right {result.kind_right}/{tp}; match n/a (embedding not configured)')
+
+
+def _print_misses(result: score.Score) -> None:
+    for pair in result.pairs:
+        print(f'{pair.kind} episode {pair.episode_id}')
+        print(f'  gold: {clean(pair.gold) or "-"}')
+        print(f'  reflector: {clean(pair.reflector) or "-"}')
+        if pair.kind == 'mismatch' and pair.similarity is not None:
+            print(f'  similarity {pair.similarity:.2f}')
+
+
+def _score(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with db.connect(cfg.database_url) as conn:
+        if args.history:
+            return _history(conn)
+        if cfg.llm_url is None or cfg.llm_model is None:
+            return _err('llm_url and llm_model are not configured')
+        total = len(score.labeled_episodes(conn))
+        if total == 0:
+            return _err('no labels yet')
+        print(f'scoring {total} labeled episodes', file=sys.stderr)
+        embedder = embed.Embedder(cfg.embed_url, cfg.embed_model) if cfg.embed_url and cfg.embed_model else None
+        chat = llm.Chat(cfg.llm_url, cfg.llm_model)
+        try:
+            result = score.score(conn, chat, embedder, cfg.llm_model, again=args.again)
+        except (llm.LLMError, embed.EmbedError) as exc:
+            return _err(str(exc))
+    _print_score(result, embedder is not None)
+    if args.misses:
+        _print_misses(result)
+    return 0
+
+
 def _non_negative(value: str) -> int:
     number = int(value)
     if number < 0:
@@ -178,3 +247,8 @@ def register(subparsers: Any) -> None:
     draw.set_defaults(handler=_draw)
     listing = sub.add_parser('list', help='list the sample and its labels')
     listing.set_defaults(handler=_list)
+    scoring = sub.add_parser('score', help='score the reflector against the labels')
+    scoring.add_argument('--again', action='store_true', help='ask the model again even where a result is stored')
+    scoring.add_argument('--misses', action='store_true', help='print each miss and each unmatched lesson')
+    scoring.add_argument('--history', action='store_true', help='list stored runs; calls no model')
+    scoring.set_defaults(handler=_score)
