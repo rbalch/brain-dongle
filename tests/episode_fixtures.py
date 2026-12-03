@@ -69,15 +69,33 @@ def mk_turn(
     return row[0]
 
 
-def mk_call(db: psycopg.Connection, turn: int, outcome: str = 'ok', minute: int | None = None) -> None:
+def mk_call(
+    db: psycopg.Connection,
+    turn: int,
+    outcome: str = 'ok',
+    minute: int | None = None,
+    *,
+    name: str = 'Bash',
+    call_input: dict | None = None,
+    output: str | None = None,
+) -> None:
     fv = db.execute(
         'select s.file_version_id from turns t join sessions s on s.id = t.session_id where t.id = %s', (turn,)
     ).fetchone()
     assert fv is not None
     db.execute(
-        'insert into tool_calls (turn_id, source, source_call_id, name, outcome, ts, file_version_id)'
-        " values (%s, 'claude', %s, 'Bash', %s, %s, %s)",
-        (turn, f'call-{next(_ids)}', outcome, None if minute is None else at(minute), fv[0]),
+        'insert into tool_calls (turn_id, source, source_call_id, name, input, output, outcome, ts, file_version_id)'
+        " values (%s, 'claude', %s, %s, %s::jsonb, %s, %s, %s, %s)",
+        (
+            turn,
+            f'call-{next(_ids)}',
+            name,
+            None if call_input is None else json.dumps(call_input),
+            output,
+            outcome,
+            None if minute is None else at(minute),
+            fv[0],
+        ),
     )
 
 
