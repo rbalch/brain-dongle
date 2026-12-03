@@ -42,9 +42,17 @@ def vector(text: str, dims: int = DIMS) -> list[float]:
 
 
 class FakeEmbed:
-    def __init__(self, mode: str | None = None, fail_from: int | None = None, echo: bool = False) -> None:
+    def __init__(
+        self,
+        mode: str | None = None,
+        fail_from: int | None = None,
+        echo: bool = False,
+        fixed: dict[str, list[float]] | None = None,
+    ) -> None:
         assert mode is None or mode in MODES
         self.requests: list[dict[str, Any]] = []
+        self.inputs: list[str] = []
+        self.fixed = fixed if fixed is not None else {}
         self.release = threading.Event()
         fake = self
 
@@ -53,6 +61,7 @@ class FakeEmbed:
                 length = int(self.headers.get('Content-Length') or 0)
                 body = json.loads(self.rfile.read(length) or b'{}')
                 fake.requests.append(body)
+                fake.inputs.extend(body.get('input', []))
                 if echo:
                     print(f'request model={body.get("model")} inputs={len(body.get("input", []))}', flush=True)
                 if self.path != '/v1/embeddings':
@@ -73,7 +82,8 @@ class FakeEmbed:
                     return
                 texts = body['input']
                 data: list[dict[str, Any]] = [
-                    {'object': 'embedding', 'index': i, 'embedding': vector(t)} for i, t in enumerate(texts)
+                    {'object': 'embedding', 'index': i, 'embedding': fake.fixed.get(t) or vector(t)}
+                    for i, t in enumerate(texts)
                 ]
                 # Out of order on purpose: clients must sort by `index`.
                 data.reverse()
