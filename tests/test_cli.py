@@ -17,7 +17,7 @@ def test_help_lists_db() -> None:
 def test_version() -> None:
     result = run('--version')
     assert result.returncode == 0
-    assert result.stdout.strip() == 'bdongle 0.3.0'
+    assert result.stdout.strip() == 'bdongle 0.4.0'
 
 
 def test_db_migrate_help() -> None:
