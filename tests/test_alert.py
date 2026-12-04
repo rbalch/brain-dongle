@@ -624,3 +624,116 @@ def test_one_embedded_episode_does_not_hide_a_waiting_one(
     episode(db, 'waiting', 49)
     assert alert('--dry-run') == 0
     assert lines(capsys) == ['embedding behind: 1 episodes waiting since 2026-12-08']
+
+
+LLM = 'llm_url = "http://llm.invalid/v1/"\nllm_model = "fake-llm"\n'
+
+
+def ready_episode(db: psycopg.Connection, tag: str) -> None:
+    """An episode that ended 30 hours ago and has no reflection."""
+    episode(db, tag, 1)
+    db.execute('update episodes set ended_at = %s where ask_text = %s', (hours_ago(30), 'synthetic ask'))
+
+
+def dream_run(db: psycopg.Connection, started_h: float, status: str = 'ok', reflected: int = 0) -> None:
+    db.execute(
+        'insert into dream_runs (started_at, finished_at, status, model, prompt_version, reflected)'
+        " values (%s, %s, %s, 'fake-llm', 'r1', %s)",
+        (hours_ago(started_h), hours_ago(started_h - 1), status, reflected),
+    )
+
+
+def test_dream_progress_recently_is_no_alert(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(LLM + CONFIG)
+    healthy(db)
+    ready_episode(db, 'a')
+    dream_run(db, 10, reflected=5)
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == []
+
+
+def test_dream_stuck_after_three_days(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(LLM + CONFIG)
+    healthy(db)
+    ready_episode(db, 'a')
+    dream_run(db, 72, reflected=5)
+    dream_run(db, 10, status='failed')
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['dreaming stuck: 1 episodes waiting, last progress 2026-12-07']
+
+
+def test_dream_ok_run_counts_as_progress(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(LLM + CONFIG)
+    healthy(db)
+    ready_episode(db, 'a')
+    dream_run(db, 10, status='ok', reflected=0)
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == []
+
+
+def test_dream_never_ran(db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]) -> None:
+    config.config.write_text(LLM + CONFIG)
+    healthy(db)
+    ready_episode(db, 'a')
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['dreaming stuck: 1 episodes waiting, last progress never']
+
+
+def test_dream_no_ready_episodes_no_alert(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(LLM + CONFIG)
+    healthy(db)
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == []
+
+
+def test_dream_check_needs_llm_model(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    healthy(db)
+    ready_episode(db, 'a')
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == []
+
+
+def test_dream_stopped_run_with_reflections_is_progress(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(LLM + CONFIG)
+    healthy(db)
+    ready_episode(db, 'a')
+    dream_run(db, 10, status='stopped', reflected=5)
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == []
+
+
+def test_dream_grace_is_48_hours(db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]) -> None:
+    config.config.write_text(LLM + CONFIG)
+    healthy(db)
+    ready_episode(db, 'a')
+    dream_run(db, 30, reflected=5)
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == []
+    dream_run(db, 50, reflected=5)
+    db.execute('delete from dream_runs where started_at = %s', (hours_ago(30),))
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['dreaming stuck: 1 episodes waiting, last progress 2026-12-08']
+
+
+def test_dream_progress_of_another_model_does_not_count(
+    db: psycopg.Connection, config: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config.config.write_text(LLM + CONFIG)
+    healthy(db)
+    ready_episode(db, 'a')
+    dream_run(db, 10, reflected=5)
+    db.execute("update dream_runs set model = 'other-model'")
+    assert alert('--dry-run') == 0
+    assert lines(capsys) == ['dreaming stuck: 1 episodes waiting, last progress never']
