@@ -12,12 +12,16 @@ from typing import Any
 RESPONSE_MAX = 16 * 1024 * 1024
 
 
+MAX_TOKENS = 16384
+TIMEOUT = 900
+
+
 class LLMError(Exception):
     """A failed chat request. The message is never the response body or the model's text."""
 
 
 class Chat:
-    def __init__(self, url: str, model: str, timeout: float = 300, max_tokens: int = 4096) -> None:
+    def __init__(self, url: str, model: str, timeout: float = TIMEOUT, max_tokens: int = MAX_TOKENS) -> None:
         self.url = url
         self.model = model
         self.timeout = timeout

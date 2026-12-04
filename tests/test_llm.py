@@ -2,6 +2,7 @@ from collections.abc import Iterator
 
 import pytest
 
+from brain_dongle import llm
 from brain_dongle.llm import Chat, LLMError
 from tests.fakellm import BODY_MARKER, FakeLLM
 
@@ -31,7 +32,7 @@ def test_request_shape_and_result(fake: FakeLLM) -> None:
     assert chat.complete_json(MESSAGES, 'screen', SCHEMA) == {'signal': 'none', 'why': 'fine'}
     (request,) = fake.requests
     assert request['model'] == 'fake-llm'
-    assert request['max_tokens'] == 4096
+    assert request['max_tokens'] == 16384
     assert request['messages'] == MESSAGES
     assert request['response_format'] == {
         'type': 'json_schema',
@@ -88,3 +89,16 @@ def test_hang_times_out_with_the_exception_type() -> None:
     for fake in serve('hang'):
         with pytest.raises(LLMError, match=r'^TimeoutError$'):
             Chat(fake.url, 'm', timeout=1).complete_json(MESSAGES, 'screen', SCHEMA)
+
+
+def test_defaults_are_named_constants() -> None:
+    assert llm.MAX_TOKENS == 16384
+    assert llm.TIMEOUT == 900
+    chat = Chat('http://x/', 'm')
+    assert (chat.max_tokens, chat.timeout) == (16384, 900)
+
+
+def test_given_max_tokens_reaches_the_request(fake: FakeLLM) -> None:
+    Chat(fake.url, 'm', max_tokens=123).complete_json(MESSAGES, 'screen', SCHEMA)
+    (request,) = fake.requests
+    assert request['max_tokens'] == 123
