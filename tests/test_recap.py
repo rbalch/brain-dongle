@@ -47,12 +47,13 @@ def mk_run(
     now = datetime.now(UTC)
     row = db.execute(
         'insert into dream_runs (started_at, finished_at, status, model, prompt_version, reflected, corrections, error)'
-        " values (%s, %s, %s, %s, 'r1', %s, %s, %s) returning id",
+        ' values (%s, %s, %s, %s, %s, %s, %s, %s) returning id',
         (
             now - timedelta(hours=started_h),
             now - timedelta(hours=started_h - 1),
             status,
             MODEL,
+            reflect.PROMPT_VERSION,
             reflected,
             corrections,
             error,

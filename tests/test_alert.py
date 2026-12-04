@@ -8,7 +8,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from brain_dongle import cli
+from brain_dongle import cli, reflect
 from brain_dongle.alert import clean
 from tests.conftest import CliEnv
 from tests.episode_fixtures import mk_session, mk_turn
@@ -638,8 +638,8 @@ def ready_episode(db: psycopg.Connection, tag: str) -> None:
 def dream_run(db: psycopg.Connection, started_h: float, status: str = 'ok', reflected: int = 0) -> None:
     db.execute(
         'insert into dream_runs (started_at, finished_at, status, model, prompt_version, reflected)'
-        " values (%s, %s, %s, 'fake-llm', 'r1', %s)",
-        (hours_ago(started_h), hours_ago(started_h - 1), status, reflected),
+        " values (%s, %s, %s, 'fake-llm', %s, %s)",
+        (hours_ago(started_h), hours_ago(started_h - 1), status, reflect.PROMPT_VERSION, reflected),
     )
 
 

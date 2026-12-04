@@ -447,7 +447,7 @@ def test_a_non_correction_without_embed_config_prints_no_lesson_line(
     finally:
         fake.stop()
     assert code == 0
-    assert out.splitlines()[-1] == 'correction no'
+    assert out.splitlines()[-1] == 'lesson no'
     assert 'lesson not stored' not in out
 
 

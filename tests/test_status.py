@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 
-from brain_dongle import cli, config
+from brain_dongle import cli, config, reflect
 from brain_dongle.commands import status as status_cmd
 from tests.conftest import CliEnv
 from tests.test_land import ingest, write
@@ -269,12 +269,12 @@ def test_status_dream_lines_with_a_model(
     _seed_dream(db)
     cli_env.config.write_text(f'llm_url = "http://127.0.0.1:1/v1/"\nllm_model = "{MODEL}"\n')
     db.execute(
-        "insert into dream_runs (started_at, status, model, prompt_version) values ('2026-12-02T04:30:00Z', 'ok', %s, 'r1')",
-        (MODEL,),
+        "insert into dream_runs (started_at, status, model, prompt_version) values ('2026-12-02T04:30:00Z', 'ok', %s, %s)",
+        (MODEL, reflect.PROMPT_VERSION),
     )
     out = status(capsys).splitlines()
     assert out[-3] == 'episodes 2 (0 corrected), embedded 0'
-    assert out[-2] == f'reflected 2 of 2 ({MODEL} r1), last dream 2026-12-02 04:30 ok'
+    assert out[-2] == f'reflected 2 of 2 ({MODEL} {reflect.PROMPT_VERSION}), last dream 2026-12-02 04:30 ok'
     assert out[-1] == 'lessons 1 live, 1 candidate, 1 killed; repeat corrections 7d 1/2'
 
 
@@ -283,7 +283,7 @@ def test_status_dream_never_ran(db: psycopg.Connection, cli_env: CliEnv, capsys:
 
     cli_env.config.write_text(f'llm_url = "http://127.0.0.1:1/v1/"\nllm_model = "{MODEL}"\n')
     out = status(capsys).splitlines()
-    assert out[-2] == f'reflected 0 of 0 ({MODEL} r1), last dream never'
+    assert out[-2] == f'reflected 0 of 0 ({MODEL} {reflect.PROMPT_VERSION}), last dream never'
     assert out[-1] == 'lessons 0 live, 0 candidate, 0 killed; repeat corrections 7d 0/0'
 
 
@@ -297,7 +297,9 @@ def test_status_without_a_model_has_only_the_lessons_line(
     assert not any(line.startswith('reflected ') for line in out)
 
 
-def _fail(db: psycopg.Connection, episode: int, attempts: int, model: str = 'fake-llm', version: str = 'r1') -> None:
+def _fail(
+    db: psycopg.Connection, episode: int, attempts: int, model: str = 'fake-llm', version: str = reflect.PROMPT_VERSION
+) -> None:
     db.execute(
         'insert into reflect_failures (episode_id, model, prompt_version, attempts, last_error)'
         " values (%s, %s, %s, %s, 'bad response: cut off')",
@@ -320,7 +322,7 @@ def test_status_shows_skipped_at_two_attempts(
     _fail(db, b, 5, model='other-model')
     _fail(db, b, 5, version='r0')
     out = status(capsys).splitlines()
-    assert out[-2] == f'reflected 2 of 2 ({MODEL} r1), last dream never, skipped 1'
+    assert out[-2] == f'reflected 2 of 2 ({MODEL} {reflect.PROMPT_VERSION}), last dream never, skipped 1'
 
 
 def test_status_does_not_count_a_reflected_episode_as_skipped(

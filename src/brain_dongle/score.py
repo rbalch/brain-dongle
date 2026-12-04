@@ -39,6 +39,9 @@ class Score:
     fp: int = 0
     fn: int = 0
     tn: int = 0
+    pushback_tp: int = 0
+    pushback_fp: int = 0
+    pushback_fn: int = 0
     compared: int = 0
     matched: int = 0
     mean_similarity: float | None = None
@@ -53,10 +56,10 @@ def cosine(a: list[float], b: list[float]) -> float:
     return dot / norm if norm > 0 else 0.0
 
 
-def labeled_episodes(conn: psycopg.Connection) -> list[tuple[int, bool, str | None, str | None]]:
+def labeled_episodes(conn: psycopg.Connection) -> list[tuple[int, bool, str | None, str | None, bool]]:
     """Every label whose episode still exists."""
     return conn.execute(
-        'select l.episode_id, l.is_correction, l.lesson, l.kind from gold_labels l'
+        'select l.episode_id, l.is_correction, l.lesson, l.kind, l.pushback from gold_labels l'
         ' join episodes e on e.id = l.episode_id order by l.episode_id'
     ).fetchall()
 
@@ -89,7 +92,7 @@ def score(conn: psycopg.Connection, chat: Chat, embedder: Embeds | None, model: 
     labels = labeled_episodes(conn)
     result = Score(model=model, prompt_version=reflect.PROMPT_VERSION, labeled=len(labels))
     similarities: list[float] = []
-    for episode_id, is_correction, gold_lesson, gold_kind in labels:
+    for episode_id, is_correction, gold_lesson, gold_kind, gold_pushback in labels:
         got = _reflection(conn, chat, episode_id, again)
         if got is None:  # the episode vanished mid-run: skip it like the first query does
             continue
@@ -98,6 +101,10 @@ def score(conn: psycopg.Connection, chat: Chat, embedder: Embeds | None, model: 
             result.pairs.append(Pair('error', episode_id, gold_lesson if is_correction else None, got, None))
             continue
         says = got.is_correction
+        says_pushback = says and got.signal == 'pushback'
+        result.pushback_tp += gold_pushback and says_pushback
+        result.pushback_fp += says_pushback and not gold_pushback
+        result.pushback_fn += gold_pushback and not says_pushback
         lesson = got.lesson
         if is_correction and says:
             result.tp += 1
@@ -123,7 +130,8 @@ def score(conn: psycopg.Connection, chat: Chat, embedder: Embeds | None, model: 
     result.mean_similarity = sum(similarities) / len(similarities) if similarities else None
     conn.execute(
         'insert into reflector_scores (model, prompt_version, labeled, tp, fp, fn, tn, lessons_compared,'
-        ' lessons_matched, mean_similarity, kind_right, errors) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)',
+        ' lessons_matched, mean_similarity, kind_right, errors, pushback_tp, pushback_fp, pushback_fn)'
+        ' values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)',
         (
             result.model,
             result.prompt_version,
@@ -137,6 +145,9 @@ def score(conn: psycopg.Connection, chat: Chat, embedder: Embeds | None, model: 
             result.mean_similarity,
             result.kind_right,
             result.errors,
+            result.pushback_tp,
+            result.pushback_fp,
+            result.pushback_fn,
         ),
     )
     return result

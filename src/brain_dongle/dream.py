@@ -100,12 +100,13 @@ def ready_count(conn: psycopg.Connection, model: str, now: datetime) -> int:
 def repeat_rate(conn: psycopg.Connection, model: str, since: datetime) -> tuple[int, int]:
     """(repeats, corrections) among this model's corrections since `since`.
 
-    A repeat is a correction whose lesson has support from an earlier episode in another session.
+    A correction is a reflection with a lesson and signal 'pushback'. A repeat is a correction whose lesson has support from an earlier episode in another session.
     """
     row = conn.execute(
         'with c as (select r.episode_id, e.session_id, e.started_at from reflections r'
         ' join episodes e on e.id = r.episode_id'
-        ' where r.model = %s and r.prompt_version = %s and r.is_correction and e.started_at >= %s)'
+        " where r.model = %s and r.prompt_version = %s and r.is_correction and r.signal = 'pushback'"
+        ' and e.started_at >= %s)'
         ' select count(*) filter (where exists ('
         "   select 1 from lesson_evidence a join lesson_evidence b on b.lesson_id = a.lesson_id and b.stance = 'support'"
         '   join episodes eb on eb.id = b.episode_id'
@@ -206,7 +207,7 @@ class _Dream:
         res.reflected += 1
         if r.signal in ('pushback', 'remember'):
             res.pushback += 1
-        if r.is_correction:
+        if r.is_correction and r.signal == 'pushback':
             res.corrections += 1
         if self.failure is None:
             self.apply(r)

@@ -58,6 +58,10 @@ def labels(db: psycopg.Connection) -> list[tuple]:
     return db.execute('select episode_id, is_correction, lesson, kind from gold_labels order by episode_id').fetchall()
 
 
+def pushbacks(db: psycopg.Connection) -> list[tuple]:
+    return db.execute('select episode_id, pushback from gold_labels order by episode_id').fetchall()
+
+
 def test_draw_strata_positions_and_seed(db: psycopg.Connection) -> None:
     world(db, corrected=3, pushback=2, other=4)
     counts = gold.draw(db, now=NOW, corrected=2, pushback=1, random=2)
@@ -136,9 +140,12 @@ def test_label_walk(
     cli_env: CliEnv, db: psycopg.Connection, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ids = three_row_sample(db)
-    code, out, _ = run_with(capsys, monkeypatch, 'y\n\nnever mock the database\nx\nb\nn\nq\n')
+    code, out, _ = run_with(capsys, monkeypatch, 'y\ny\n\nnever mock the database\nx\nb\nn\nq\n')
     assert code == 0
     assert labels(db) == sorted([(ids[0], True, 'never mock the database', 'behavior'), (ids[1], False, None, None)])
+    assert 'durable lesson? [y/n/s/q]' in out
+    assert 'pushback? [y/n]' in out
+    assert pushbacks(db) == sorted([(ids[0], True), (ids[1], False)])
     assert '[1/3]' in out
     assert 'next message:' in out
     assert 'labeled 2 this run, 2 of 3 in the sample' in out
@@ -228,3 +235,40 @@ def test_label_walk_skips_deleted_episode(
     assert '[1/3]' not in out
     assert f'[2/3] episode {ids[1]}' in out
     assert labels(db) == [(ids[1], False, None, None)]
+
+
+def test_label_pushback_no_stores_a_durable_lesson_without_pushback(
+    cli_env: CliEnv, db: psycopg.Connection, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = three_row_sample(db)
+    code, _, _ = run_with(capsys, monkeypatch, 'y\nn\nUse uv.\np\ny\ny\nRun the tests.\nb\nq\n')
+    assert code == 0
+    assert labels(db) == sorted([(ids[0], True, 'Use uv.', 'preference'), (ids[1], True, 'Run the tests.', 'behavior')])
+    assert pushbacks(db) == sorted([(ids[0], False), (ids[1], True)])
+    code, out, _ = run(capsys, 'list')
+    lines = out.splitlines()
+    assert lines[0].startswith(f'{ids[0]} random yes preference Use uv.')
+    assert lines[1].startswith(f'{ids[1]} random yes (pushback) behavior Run the tests.')
+
+
+def test_list_shows_no_for_a_negative_label(
+    cli_env: CliEnv, db: psycopg.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ids = three_row_sample(db)
+    gold.save(db, ids[0], False, None, None)
+    assert run(capsys, 'list')[1].splitlines()[0].startswith(f'{ids[0]} random no - -')
+
+
+def test_save_refuses_pushback_without_a_durable_lesson(db: psycopg.Connection) -> None:
+    with pytest.raises(ValueError):
+        gold.save(db, 7, False, None, None, pushback=True)
+    assert labels(db) == []
+    gold.save(db, 7, True, 'use an index', 'preference', pushback=True)
+    assert pushbacks(db) == [(7, True)]
+    gold.save(db, 7, True, 'use an index', 'preference')
+    assert pushbacks(db) == [(7, False)]
+
+
+def test_check_constraint_rejects_pushback_without_a_durable_lesson(db: psycopg.Connection) -> None:
+    with pytest.raises(psycopg.errors.CheckViolation):
+        db.execute('insert into gold_labels (episode_id, is_correction, pushback) values (1, false, true)')

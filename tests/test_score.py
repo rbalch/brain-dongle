@@ -101,12 +101,12 @@ def test_four_cases(db: psycopg.Connection, cli_env: CliEnv, embedder: FakeEmbed
         assert code == 0
         assert err == 'scoring 4 labeled episodes\n'
         lines = out.splitlines()
-        assert lines[0] == f'reflector {MODEL} r1: 4 labeled'
+        assert lines[0] == f'reflector {MODEL} {reflect.PROMPT_VERSION}: 4 labeled'
         assert lines[1] == 'detection: precision 0.50 (1/2), recall 0.50 (1/2)'
         assert lines[2] == 'lessons: matched 1/1 (mean similarity 1.00), kind right 1/1'
         got = rows(db)
         assert len(got) == 1
-        assert got[0][:9] == (MODEL, 'r1', 4, 1, 1, 1, 1, 1, 1)
+        assert got[0][:9] == (MODEL, reflect.PROMPT_VERSION, 4, 1, 1, 1, 1, 1, 1)
         assert got[0][10] == 1
         assert abs(got[0][9] - 1.0) < 1e-6
         assert db.execute('select count(*) from reflections').fetchone() == (4,)
@@ -229,7 +229,7 @@ def test_deleted_episode_is_skipped(db: psycopg.Connection, cli_env: CliEnv, cap
         code, out, err = score_cmd(capsys)
         assert code == 0
         assert err == 'scoring 4 labeled episodes\n'
-        assert 'reflector fake-llm r1: 4 labeled' in out
+        assert f'reflector fake-llm {reflect.PROMPT_VERSION}: 4 labeled' in out
         db.execute('delete from episodes where id = %s', (ids['D'],))
         _, out, err = score_cmd(capsys)
         assert err == 'scoring 3 labeled episodes\n'
@@ -343,8 +343,8 @@ def test_history_after_two_runs(
         code, out, _ = score_cmd(capsys, '--history')
         assert code == 0
         assert out.splitlines() == [
-            '2026-12-01 23:30 fake-llm r1 n=4 P=0.50 R=0.50 match=1/1 kind=1/1',
-            '2026-12-01 23:05 fake-llm r1 n=4 P=0.50 R=0.33 match=1/1 kind=1/1',
+            f'2026-12-01 23:30 fake-llm {reflect.PROMPT_VERSION} n=4 P=0.50 R=0.50 match=1/1 kind=1/1',
+            f'2026-12-01 23:05 fake-llm {reflect.PROMPT_VERSION} n=4 P=0.50 R=0.33 match=1/1 kind=1/1',
         ]
         assert (len(llm.requests), len(embedder.requests)) == (llm_sent, emb_sent)
     finally:
@@ -398,7 +398,7 @@ def test_episode_vanishing_mid_run_is_left_out(
         point(cli_env, llm, None)
         code, out, _ = score_cmd(capsys)
         assert code == 0
-        assert 'reflector fake-llm r1: 3 labeled' in out
+        assert f'reflector fake-llm {reflect.PROMPT_VERSION}: 3 labeled' in out
         assert 'recall 1.00 (1/1)' in out  # B is neither a false negative nor counted
         got = rows(db)[0]
         assert got[2:7] == (3, 1, 0, 0, 2)
@@ -433,17 +433,19 @@ def test_one_cut_off_label_is_an_error_and_the_rest_are_scored(
     db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
 ):
     ids = three(db)
+    gold.save(db, ids['B'], True, 'GOLD-B', 'preference', pushback=True)  # an error is no pushback miss
     llm = cut_llm()
     try:
         point(cli_env, llm, None)
         code, out, _ = score_cmd(capsys, '--misses')
         assert code == 0
         lines = out.splitlines()
-        assert lines[0] == f'reflector {MODEL} r1: 2 labeled'
+        assert lines[0] == f'reflector {MODEL} {reflect.PROMPT_VERSION}: 2 labeled'
         assert lines[1] == 'detection: precision 1.00 (1/1), recall 1.00 (1/1)'
         assert lines[2] == 'errors 1 (bad replies)'
         assert f'error episode {ids["B"]}: bad response: cut off' in out
         assert score_errors(db) == [(2, 1, 0, 0, 1, 1)]
+        assert db.execute('select pushback_fn from reflector_scores').fetchall() == [(0,)]
         assert attempts(db) == [(ids['B'], 1, 'bad response: cut off')]
     finally:
         llm.stop()
@@ -524,5 +526,37 @@ def test_an_http_500_for_one_label_still_aborts(
         assert BODY_MARKER not in out + err
         assert rows(db) == []
         assert attempts(db) == []
+    finally:
+        llm.stop()
+
+
+def test_pushback_line_and_stored_counts(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ids = {name: seed(db, f'ASK-{name}') for name in 'ABCDE'}
+    gold.save(db, ids['A'], True, 'GOLD-A', 'behavior', pushback=True)  # reflector: pushback lesson -> pushback tp
+    gold.save(db, ids['B'], True, 'GOLD-B', 'behavior', pushback=True)  # reflector: remember lesson -> pushback fn
+    gold.save(db, ids['C'], True, 'GOLD-C', 'behavior')  # reflector: pushback lesson -> pushback fp, detection tp
+    gold.save(db, ids['D'], False, None, None)  # reflector: remember lesson -> detection fp only
+    gold.save(db, ids['E'], True, 'GOLD-E', 'behavior', pushback=True)  # reflector: none -> pushback fn, detection fn
+    both = {
+        'screen': [
+            {'contains': 'ASK-A', 'reply': {'signal': 'pushback', 'why': 'w'}},
+            {'contains': 'ASK-B', 'reply': {'signal': 'remember', 'why': 'w'}},
+            {'contains': 'ASK-C', 'reply': {'signal': 'pushback', 'why': 'w'}},
+            {'contains': 'ASK-D', 'reply': {'signal': 'remember', 'why': 'w'}},
+        ],
+        'lesson': lesson_reply('REFL'),
+    }
+    llm = FakeLLM(replies=both).start()
+    try:
+        point(cli_env, llm, None)
+        code, out, _ = score_cmd(capsys)
+        assert code == 0
+        lines = out.splitlines()
+        assert 'detection: precision 0.75 (3/4), recall 0.75 (3/4)' in lines
+        assert 'pushback: precision 0.50 (1/2), recall 0.33 (1/3)' in lines
+        stored = db.execute('select tp, fp, fn, tn, pushback_tp, pushback_fp, pushback_fn from reflector_scores')
+        assert stored.fetchall() == [(3, 1, 1, 0, 1, 1, 2)]
     finally:
         llm.stop()
