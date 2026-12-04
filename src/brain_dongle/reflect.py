@@ -9,7 +9,7 @@ import psycopg
 from brain_dongle.commands.show import summarize
 from brain_dongle.llm import Chat, LLMError
 
-PROMPT_VERSION = 'r2'
+PROMPT_VERSION = 'r3'
 MAX_ATTEMPTS = 2  # bad replies for one episode before dream and score stop asking
 ASK_MAX = 6000
 FINAL_MAX = 6000
@@ -79,7 +79,8 @@ LESSON_SYSTEM = (
     + 'Set is_correction to true only if the episode teaches a durable lesson. Test before you answer: would a '
     'careful agent in a different session, next week, act differently because of this lesson? If the lesson only '
     'makes sense inside this episode, set is_correction to false. '
-    'If there is a durable lesson, write it: one imperative line or one plain fact an agent could use next time. It '
+    'If there is a durable lesson, write it in at most 20 words: one imperative rule or one plain fact an agent '
+    'could use next time. One idea only: no examples, no reasons, no second rule. It '
     'is not a summary of the episode. Pick its kind: "fact" (something true about a project, system or the human), '
     '"decision" (a choice made, with its reason), "preference" (how the human likes things done), "behavior" (how the '
     'agent should act or work), "workflow" (a sequence of steps or a process). '

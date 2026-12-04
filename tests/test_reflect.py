@@ -1,3 +1,4 @@
+import hashlib
 from collections.abc import Iterator
 from typing import Any
 
@@ -152,14 +153,23 @@ def test_a_corrected_episode_gets_the_signal_the_screen_returned(db: psycopg.Con
         fake.stop()
 
 
-def test_prompt_r2() -> None:
-    assert reflect.PROMPT_VERSION == 'r2'
+def test_prompt_r3() -> None:
+    assert reflect.PROMPT_VERSION == 'r3'
     for prompt in (reflect.SCREEN_SYSTEM, reflect.LESSON_SYSTEM):
         assert 'Only the human counts.' in prompt
         assert 'A durable lesson is' in prompt
         assert "treat the agent's last result or recommendation as accepted" in prompt
     assert 'Most episodes are "none".' in reflect.SCREEN_SYSTEM
     assert 'is never global' in reflect.LESSON_SYSTEM
+    assert 'write it in at most 20 words' in reflect.LESSON_SYSTEM
+    assert 'One idea only: no examples, no reasons, no second rule.' in reflect.LESSON_SYSTEM
+    assert 'write it: one imperative line' not in reflect.LESSON_SYSTEM
+    assert 'It is not a summary of the episode.' in reflect.LESSON_SYSTEM
+
+
+def test_screen_prompt_is_unchanged() -> None:
+    digest = hashlib.sha256(reflect.SCREEN_SYSTEM.encode()).hexdigest()
+    assert digest == 'bd85dd9dfa7e50e76151aedb72196633244e49c21f77efed457db36434b0e0dc'
 
 
 def test_long_ask_is_cut_to_6000(db: psycopg.Connection, cli_env: CliEnv, fake: FakeLLM) -> None:
