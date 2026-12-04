@@ -295,3 +295,52 @@ def test_status_without_a_model_has_only_the_lessons_line(
     assert out[-1] == 'lessons 1 live, 1 candidate, 1 killed; repeat corrections 7d -'
     assert out[-2] == 'episodes 2 (0 corrected), embedded 0'
     assert not any(line.startswith('reflected ') for line in out)
+
+
+def _fail(db: psycopg.Connection, episode: int, attempts: int, model: str = 'fake-llm', version: str = 'r1') -> None:
+    db.execute(
+        'insert into reflect_failures (episode_id, model, prompt_version, attempts, last_error)'
+        " values (%s, %s, %s, %s, 'bad response: cut off')",
+        (episode, model, version, attempts),
+    )
+
+
+def test_status_shows_skipped_at_two_attempts(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.test_reflect import MODEL, seed
+
+    _a, b = _seed_dream(db)
+    (a,) = seed(db, ['ask three'], sid='st-c')  # never reflected
+    cli_env.config.write_text(f'llm_url = "http://127.0.0.1:1/v1/"\nllm_model = "{MODEL}"\n')
+    assert 'skipped' not in status(capsys)
+    _fail(db, a, 1)
+    assert 'skipped' not in status(capsys)
+    db.execute('update reflect_failures set attempts = 2')
+    _fail(db, b, 5, model='other-model')
+    _fail(db, b, 5, version='r0')
+    out = status(capsys).splitlines()
+    assert out[-2] == f'reflected 2 of 2 ({MODEL} r1), last dream never, skipped 1'
+
+
+def test_status_does_not_count_a_reflected_episode_as_skipped(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.test_lessons import refl
+    from tests.test_reflect import MODEL, seed
+
+    a, _b = _seed_dream(db)
+    (c,) = seed(db, ['ask three'], sid='st-c')  # no reflection, failed twice: skipped
+    (d,) = seed(db, ['ask four'], sid='st-d')  # a correction with no support row, failed twice after: skipped
+    from brain_dongle import reflect
+
+    reflect.save(db, refl(d, 'Rule D'))
+    cli_env.config.write_text(f'llm_url = "http://127.0.0.1:1/v1/"\nllm_model = "{MODEL}"\n')
+    _fail(db, a, 2)  # reflected and applied: never skipped, whatever its failure row says
+    _fail(db, c, 2)
+    _fail(db, d, 2)
+    db.execute("update reflect_failures set last_failed_at = now() + interval '1 hour' where episode_id = %s", (d,))
+    assert status(capsys).splitlines()[-2].endswith(', skipped 2')
+    # a failure older than the reflection that followed it no longer hides it
+    db.execute("update reflect_failures set last_failed_at = now() - interval '1 hour' where episode_id = %s", (d,))
+    assert status(capsys).splitlines()[-2].endswith(', skipped 1')
