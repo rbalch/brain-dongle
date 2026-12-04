@@ -2,7 +2,10 @@
 
 import http.client
 import json
+import math
+import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -74,3 +77,32 @@ def _content(raw: bytes, schema: dict[str, Any]) -> dict[str, Any]:
         if key not in result:
             raise LLMError(f'bad response: missing {key}')
     return result
+
+
+_RUNNING = re.compile(r'^vllm:num_requests_running(?:\{[^}]*\})?[ \t]+(\S+)[ \t]*$', re.MULTILINE)
+METRICS_MAX = 4 * 1024 * 1024
+
+
+def running(url: str, timeout: float = 5) -> int | None:
+    """Requests the server is running now, summed over all label sets; None when it cannot be read.
+
+    Reads `/metrics` at the server root (not under `/v1/`). Never raises and never prints the body.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ('http', 'https') or not parts.hostname:
+            return None
+        root = f'{parts.scheme}://{parts.netloc}/metrics'
+        with urllib.request.urlopen(root, timeout=timeout) as response:
+            raw = response.read(METRICS_MAX + 1)
+        if len(raw) > METRICS_MAX:
+            return None
+        samples = _RUNNING.findall(raw.decode('utf-8', 'replace'))
+        if not samples:
+            return None
+        total = sum(float(sample) for sample in samples)
+        if not math.isfinite(total):
+            return None
+        return int(total)
+    except (OSError, ValueError, http.client.HTTPException):
+        return None

@@ -1,17 +1,21 @@
 """A stdlib fake of an OpenAI-compatible `POST /v1/chat/completions` server, for tests and Try it.
 
-Run `python tests/fakellm.py [--mode MODE] [--replies FILE.json]`: line one is the URL, then `request <name>` per
-request.
+Run `python tests/fakellm.py [--mode MODE] [--replies FILE.json] [--delay S] [--fail-from N]`: line one is the URL,
+then `request <name>` per chat request.
+
+It also serves `GET /metrics` like vLLM: `vllm:num_requests_running` is `fake.running` (other users) plus the chat
+requests in flight here. A request leaves the in-flight count before its reply is written.
 """
 
 import argparse
 import json
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-MODES = ('500', 'nonjson', 'badcontent', 'nocontent', 'cutoff', 'hang')
+MODES = ('500', 'nonjson', 'badcontent', 'nocontent', 'cutoff', 'hang', 'nometrics')
 BODY_MARKER = 'FAKE-BODY-MUST-NOT-LEAK'
 DEFAULTS: dict[str, dict[str, Any]] = {
     'screen': {'signal': 'none', 'why': 'fake'},
@@ -42,18 +46,57 @@ def pick(replies: dict[str, Any], name: str, text: str) -> dict[str, Any]:
 
 
 class FakeLLM:
-    def __init__(self, mode: str | None = None, replies: dict[str, Any] | None = None, echo: bool = False) -> None:
+    def __init__(
+        self,
+        mode: str | None = None,
+        replies: dict[str, Any] | None = None,
+        echo: bool = False,
+        delay: float = 0.0,
+        fail_from: int | None = None,
+    ) -> None:
         assert mode is None or mode in MODES
         self.requests: list[dict[str, Any]] = []
         self.replies = replies if replies is not None else {}
         self.release = threading.Event()
+        self.delay = delay
+        self.fail_from = fail_from
+        self.running = 0
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.lock = threading.Lock()
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path != '/metrics' or mode == 'nometrics':
+                    self._send(404, b'{}')
+                    return
+                with fake.lock:
+                    total = float(fake.running + fake.in_flight)
+                line = f'vllm:num_requests_running{{engine="0",model_name="fake"}} {total}\n'
+                self._send(200, line.encode(), 'text/plain')
+
             def do_POST(self) -> None:
                 length = int(self.headers.get('Content-Length') or 0)
                 body = json.loads(self.rfile.read(length) or b'{}')
-                fake.requests.append(body)
+                with fake.lock:
+                    fake.requests.append(body)
+                    number = len(fake.requests)
+                    fake.in_flight += 1
+                    fake.max_in_flight = max(fake.max_in_flight, fake.in_flight)
+                self.counted = True
+                try:
+                    self._chat(body, number)
+                finally:
+                    self._leave()
+
+            def _leave(self) -> None:
+                with fake.lock:
+                    if getattr(self, 'counted', False):
+                        fake.in_flight -= 1
+                        self.counted = False
+
+            def _chat(self, body: dict[str, Any], number: int) -> None:
                 name = (body.get('response_format') or {}).get('json_schema', {}).get('name', '')
                 if echo:
                     print(f'request {name}', flush=True)
@@ -63,7 +106,9 @@ class FakeLLM:
                 if mode == 'hang':
                     fake.release.wait()
                     return
-                if mode == '500':
+                if fake.delay:
+                    time.sleep(fake.delay)
+                if mode == '500' or (fake.fail_from is not None and number >= fake.fail_from):
                     self._send(500, json.dumps({'error': BODY_MARKER}).encode())
                     return
                 if mode == 'nonjson':
@@ -80,9 +125,10 @@ class FakeLLM:
                 choice = {'index': 0, 'message': {'role': 'assistant', 'content': content}, 'finish_reason': finish}
                 self._send(200, json.dumps({'choices': [choice]}).encode())
 
-            def _send(self, code: int, payload: bytes) -> None:
+            def _send(self, code: int, payload: bytes, kind: str = 'application/json') -> None:
+                self._leave()  # the in-flight count drops before the reply is written
                 self.send_response(code)
-                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Type', kind)
                 self.send_header('Content-Length', str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
@@ -116,12 +162,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--mode', choices=MODES)
     parser.add_argument('--replies')
+    parser.add_argument('--delay', type=float, default=0.0)
+    parser.add_argument('--fail-from', type=int)
     args = parser.parse_args()
     replies = None
     if args.replies:
         with open(args.replies) as f:
             replies = json.load(f)
-    fake = FakeLLM(args.mode, replies, echo=True).start()
+    fake = FakeLLM(args.mode, replies, echo=True, delay=args.delay, fail_from=args.fail_from).start()
     print(fake.url, flush=True)
     try:
         threading.Event().wait()
