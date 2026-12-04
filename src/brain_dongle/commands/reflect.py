@@ -34,12 +34,13 @@ def _print_result(r: reflect.Reflection, stored: bool, full: bool) -> None:
     print(f'episode {r.episode_id} {clean(r.model)} {clean(r.prompt_version)}{" (stored)" if stored else ""}')
     print(f'signal {clean(r.signal)}: {clean(r.why, full=full)}')
     if not r.is_correction:
-        print('correction no')
+        print('lesson no')
         return
     scope = clean(r.scope_type)
     if r.scope_value:
         scope += ':' + clean(r.scope_value, full=full)
-    print(f'correction yes: {clean(r.kind)} [{scope}] {clean(r.lesson, full=full)}')
+    label = 'lesson yes (pushback)' if r.signal == 'pushback' else 'lesson yes'
+    print(f'{label}: {clean(r.kind)} [{scope}] {clean(r.lesson, full=full)}')
 
 
 NOT_STORED = 'lesson not stored: embed_url and embed_model are not configured'

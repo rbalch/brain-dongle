@@ -120,7 +120,10 @@ def test_a_second_run_while_the_lock_is_held_exits_1(
     other = connect(cli_env.url)
     try:
         other.execute(f'select pg_advisory_lock({dream.LOCK_KEY_SQL})')
-        other.execute("insert into dream_runs (status, model, prompt_version) values ('running', %s, 'r1')", (MODEL,))
+        other.execute(
+            "insert into dream_runs (status, model, prompt_version) values ('running', %s, %s)",
+            (MODEL, reflect.PROMPT_VERSION),
+        )
         capsys.readouterr()
         assert cli.main(['dream']) == 1
         out = capsys.readouterr()
@@ -215,12 +218,27 @@ def test_a_correction_with_a_reinforce_merge(env: Env) -> None:
     assert env.llm.names().count('merge') == 1
 
 
-def test_flagged_corrections_count_as_corrections_not_pushback(env: Env) -> None:
+def test_a_corrected_episode_is_screened_and_never_flagged(env: Env) -> None:
     (e,) = seed_many(env.db, 1)
     env.db.execute('update episodes set corrections = 2 where id = %s', (e,))
     result = go(env)
-    assert (result.reflected, result.pushback, result.corrections) == (1, 0, 1)
-    assert 'screen' not in env.llm.names()
+    assert (result.reflected, result.pushback, result.corrections) == (1, 1, 1)
+    assert 'screen' in env.llm.names()
+    assert env.db.execute('select signal from reflections').fetchall() == [('pushback',)]
+
+
+def test_a_remember_lesson_is_not_a_correction_but_still_merges(db: psycopg.Connection) -> None:
+    e = build(db, replies={'screen': {'signal': 'remember', 'why': 'w'}, 'lesson': CORRECTION})
+    try:
+        a, b = seed_many(db, 2)
+        e.llm.replies['merge'] = merge('reinforce', 1, status='live')
+        result = go(e)
+        assert (result.reflected, result.pushback, result.corrections) == (2, 2, 0)
+        assert (result.new, result.reinforced) == (1, 1)
+        assert support(db) == [(1, a), (1, b)]
+        assert e.llm.names().count('merge') == 1
+    finally:
+        e.stop()
 
 
 # --- yield ---
@@ -453,6 +471,19 @@ def test_repeat_rate_in_one_session_is_not_a_repeat(db: psycopg.Connection) -> N
     _times(db, a, b)
     _corrected(db, [a, b])
     assert dream.repeat_rate(db, MODEL, SINCE) == (0, 2)
+
+
+def test_repeat_rate_counts_pushback_and_not_remember(db: psycopg.Connection) -> None:
+    a, b, c = seed_many(db, 3)
+    _times(db, a, b)
+    db.execute("update episodes set started_at = '2026-12-03T10:00:00Z' where id = %s", (c,))
+    mk_lesson(db, RULE)
+    reflect.save(db, refl(a))
+    reflect.save(db, refl(b, signal='pushback'))
+    reflect.save(db, refl(c, signal='remember'))
+    for e in (a, b, c):
+        db.execute("insert into lesson_evidence (lesson_id, episode_id, stance) values (1, %s, 'support')", (e,))
+    assert dream.repeat_rate(db, MODEL, SINCE) == (1, 2)
 
 
 def test_repeat_rate_ignores_older_corrections_and_other_models(db: psycopg.Connection) -> None:

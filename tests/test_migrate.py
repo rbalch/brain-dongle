@@ -545,3 +545,28 @@ def test_reflect_failures_follow_their_episode_on_delete(db: psycopg.Connection)
     )
     db.execute('delete from episodes where id = %s', (episode,))
     assert one(db, 'select count(*) from reflect_failures')[0] == 0
+
+
+def test_0012_pushback_follows_existing_labels_and_scores_get_zero(db: psycopg.Connection, tmp_path: Path) -> None:
+    for path in default_migrations_dir().glob('*.sql'):
+        if path.stem < '0012':
+            shutil.copy(path, tmp_path / path.name)
+    reset_schema(db)
+    assert migrate(db, tmp_path)[-1] == '0011_reflect_failures'
+    db.execute("insert into gold_labels (episode_id, is_correction, lesson, kind) values (1, true, 'x', 'fact')")
+    db.execute('insert into gold_labels (episode_id, is_correction) values (2, false)')
+    db.execute(
+        'insert into reflector_scores (model, prompt_version, labeled, tp, fp, fn, tn, lessons_compared,'
+        " lessons_matched, kind_right) values ('m', 'r1', 4, 1, 1, 1, 1, 0, 0, 0)"
+    )
+    (new,) = [p for p in default_migrations_dir().glob('0012_*.sql')]
+    assert new.name == '0012_durable_gold.sql'
+    shutil.copy(new, tmp_path / new.name)
+    assert migrate(db, tmp_path) == ['0012_durable_gold']
+    assert db.execute('select episode_id, pushback from gold_labels order by episode_id').fetchall() == [
+        (1, True),
+        (2, False),
+    ]
+    assert one(db, 'select pushback_tp, pushback_fp, pushback_fn from reflector_scores') == (0, 0, 0)
+    with pytest.raises(errors.CheckViolation):
+        db.execute('insert into gold_labels (episode_id, is_correction, pushback) values (3, false, true)')

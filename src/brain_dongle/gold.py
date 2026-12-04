@@ -59,14 +59,24 @@ def draw(
     return counts
 
 
-def save(conn: psycopg.Connection, episode_id: int, is_correction: bool, lesson: str | None, kind: str | None) -> None:
-    """Upsert one label."""
+def save(
+    conn: psycopg.Connection,
+    episode_id: int,
+    is_correction: bool,
+    lesson: str | None,
+    kind: str | None,
+    *,
+    pushback: bool = False,
+) -> None:
+    """Upsert one label. `is_correction` means a durable lesson; `pushback` says it came from pushback."""
+    if pushback and not is_correction:
+        raise ValueError('a pushback label needs a durable lesson')
     conn.execute(
         """
-        insert into gold_labels (episode_id, is_correction, lesson, kind) values (%s, %s, %s, %s)
+        insert into gold_labels (episode_id, is_correction, lesson, kind, pushback) values (%s, %s, %s, %s, %s)
         on conflict (episode_id) do update
         set is_correction = excluded.is_correction, lesson = excluded.lesson, kind = excluded.kind,
-            labeled_at = now()
+            pushback = excluded.pushback, labeled_at = now()
         """,
-        (episode_id, is_correction, lesson, kind),
+        (episode_id, is_correction, lesson, kind, pushback),
     )

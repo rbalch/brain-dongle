@@ -4,7 +4,7 @@ from typing import Any
 import psycopg
 import pytest
 
-from brain_dongle import cli, episodes, reflect
+from brain_dongle import cli, episodes, llm, reflect
 from tests.conftest import CliEnv
 from tests.episode_fixtures import mk_call, mk_session, mk_turn
 from tests.fakellm import BODY_MARKER, FakeLLM
@@ -75,7 +75,7 @@ def test_plain_episode_one_screen_request(
     lines = out.splitlines()
     assert lines[0] == f'episode {e} {MODEL} {reflect.PROMPT_VERSION}'
     assert lines[1] == 'signal none: fake'
-    assert lines[2] == 'correction no'
+    assert lines[2] == 'lesson no'
     (row,) = stored(db)
     assert row[:5] == (e, MODEL, reflect.PROMPT_VERSION, 'none', False)
     assert row[5:8] == (None, None, None)
@@ -93,7 +93,7 @@ def test_pushback_runs_both_passes_in_order(
         assert fake.names() == ['screen', 'lesson']
         lines = out.splitlines()
         assert lines[1] == 'signal pushback: rejected the cache'
-        assert lines[2] == 'correction yes: behavior [global] Prefer the simplest fix over new infrastructure.'
+        assert lines[2] == 'lesson yes (pushback): behavior [global] Prefer the simplest fix over new infrastructure.'
         (row,) = stored(db)
         assert row[3:] == (
             'pushback',
@@ -108,10 +108,10 @@ def test_pushback_runs_both_passes_in_order(
         fake.stop()
 
 
-def test_flagged_episode_skips_the_screen(
+def test_a_corrected_episode_is_still_screened(
     db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake = serve({'lesson': CORRECTION})
+    fake = serve({'screen': {'signal': 'none', 'why': 'a permission denial, not the human'}, 'lesson': CORRECTION})
     try:
         s = mk_session(db, 'sess-flag')
         mk_turn(db, s, 0, 'user', 'delete the logs')
@@ -125,13 +125,41 @@ def test_flagged_episode_skips_the_screen(
         point(cli_env, fake)
         code, out, _ = reflect_cmd(capsys, str(e))
         assert code == 0
-        assert fake.names() == ['lesson']
-        assert 'rm -rf logs' in text_of(fake.requests[0])
-        assert '[denied]' in text_of(fake.requests[0])
-        assert out.splitlines()[1] == f'signal flagged: {n} corrections'
-        assert stored(db)[0][3] == 'flagged'
+        assert fake.names() == ['screen']
+        assert out.splitlines()[1] == 'signal none: a permission denial, not the human'
+        assert stored(db)[0][3] == 'none'
     finally:
         fake.stop()
+
+
+def test_a_corrected_episode_gets_the_signal_the_screen_returned(db: psycopg.Connection) -> None:
+    fake = serve({'screen': {'signal': 'remember', 'why': 'w'}, 'lesson': CORRECTION})
+    try:
+        s = mk_session(db, 'sess-two')
+        mk_turn(db, s, 0, 'user', 'delete the logs')
+        t = mk_turn(db, s, 1, 'assistant', 'trying')
+        mk_call(db, t, outcome='denied', name='Bash', call_input={'command': 'rm -rf logs'})
+        mk_call(db, t, outcome='denied', name='Bash', call_input={'command': 'rm -rf tmp'})
+        episodes.build(db)
+        ctx = reflect.load(db, db.execute('select id from episodes').fetchall()[0][0])
+        assert ctx is not None
+        assert ctx.corrections == 2
+        result = reflect.reflect(llm.Chat(fake.url, MODEL), ctx)
+        assert fake.names() == ['screen', 'lesson']
+        assert result.signal == 'remember'
+        assert 'rm -rf logs' in text_of(fake.requests[1])
+    finally:
+        fake.stop()
+
+
+def test_prompt_r2() -> None:
+    assert reflect.PROMPT_VERSION == 'r2'
+    for prompt in (reflect.SCREEN_SYSTEM, reflect.LESSON_SYSTEM):
+        assert 'Only the human counts.' in prompt
+        assert 'A durable lesson is' in prompt
+        assert "treat the agent's last result or recommendation as accepted" in prompt
+    assert 'Most episodes are "none".' in reflect.SCREEN_SYSTEM
+    assert 'is never global' in reflect.LESSON_SYSTEM
 
 
 def test_long_ask_is_cut_to_6000(db: psycopg.Connection, cli_env: CliEnv, fake: FakeLLM) -> None:
@@ -297,7 +325,7 @@ def test_not_a_correction_nulls_the_lesson(
         point(cli_env, fake)
         code, out, _ = reflect_cmd(capsys, str(e))
         assert code == 0
-        assert out.splitlines()[2] == 'correction no'
+        assert out.splitlines()[2] == 'lesson no'
         row = stored(db)[0]
         assert row[4:9] == (False, None, None, None, None)
     finally:
@@ -405,17 +433,18 @@ def test_prompt_output_cleans_the_ask(
     assert 'paint it red' in out
 
 
-def test_remember_counts_as_a_correction(
+def test_remember_runs_the_lesson_pass(
     db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fake = serve({'screen': {'signal': 'remember', 'why': 'told to remember'}, 'lesson': CORRECTION})
     try:
         (e,) = seed(db, ['remember to run the tests first'])
         point(cli_env, fake)
-        assert reflect_cmd(capsys, str(e))[0] == 0
+        code, out, _ = reflect_cmd(capsys, str(e))
+        assert code == 0
+        assert out.splitlines()[2] == 'lesson yes: behavior [global] Prefer the simplest fix over new infrastructure.'
         assert fake.names() == ['screen', 'lesson']
-        system = fake.requests[1]['messages'][0]['content']
-        assert 'remember' in system.lower()
+        assert 'screen signal: remember' in text_of(fake.requests[1])
         assert 'told to remember' in text_of(fake.requests[1])
     finally:
         fake.stop()

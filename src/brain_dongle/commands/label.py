@@ -53,7 +53,7 @@ def _ask(prompt: str) -> str | None:
 def _label_one(conn: psycopg.Connection, episode_id: int) -> str:
     """Ask about one episode. Returns 'saved', 'skipped' or 'quit'."""
     while True:
-        answer = _ask('correction? [y/n/s/q] ')
+        answer = _ask('durable lesson? [y/n/s/q] ')
         if answer is None or answer.strip().lower() == 'q':
             return 'quit'
         answer = answer.strip().lower()
@@ -64,6 +64,12 @@ def _label_one(conn: psycopg.Connection, episode_id: int) -> str:
             return 'saved'
         if answer == 'y':
             break
+    pushback: bool | None = None
+    while pushback is None:
+        reply = _ask('pushback? [y/n] ')
+        if reply is None:
+            return 'quit'
+        pushback = {'y': True, 'n': False}.get(reply.strip().lower())
     lesson = ''
     while not lesson:
         reply = _ask('lesson: ')
@@ -76,7 +82,7 @@ def _label_one(conn: psycopg.Connection, episode_id: int) -> str:
         if reply is None:
             return 'quit'
         kind = KINDS.get(reply.strip().lower())
-    gold.save(conn, episode_id, True, lesson, kind)
+    gold.save(conn, episode_id, True, lesson, kind, pushback=pushback)
     return 'saved'
 
 
@@ -135,22 +141,27 @@ def _list(args: argparse.Namespace) -> int:
     with db.connect(cfg.database_url) as conn:
         rows = conn.execute(
             """
-            select s.episode_id, s.stratum, l.is_correction, l.kind, l.lesson,
+            select s.episode_id, s.stratum, l.is_correction, l.kind, l.lesson, l.pushback,
                    exists (select 1 from episodes e where e.id = s.episode_id)
             from gold_sample s left join gold_labels l using (episode_id) order by s.position
             """
         ).fetchall()
         extras = conn.execute(
             """
-            select l.episode_id, 'extra', l.is_correction, l.kind, l.lesson,
+            select l.episode_id, 'extra', l.is_correction, l.kind, l.lesson, l.pushback,
                    exists (select 1 from episodes e where e.id = l.episode_id)
             from gold_labels l where l.episode_id not in (select episode_id from gold_sample) order by l.labeled_at,
                  l.episode_id
             """
         ).fetchall()
         labeled, size = _sample_counts(conn)
-    for episode_id, stratum, is_correction, kind, lesson, exists in [*rows, *extras]:
-        verdict = '-' if is_correction is None else ('yes' if is_correction else 'no')
+    for episode_id, stratum, is_correction, kind, lesson, pushback, exists in [*rows, *extras]:
+        if is_correction is None:
+            verdict = '-'
+        elif is_correction:
+            verdict = 'yes (pushback)' if pushback else 'yes'
+        else:
+            verdict = 'no'
         gone = '' if exists else ' missing'
         print(f'{episode_id}{gone} {stratum} {verdict} {clean(kind) or "-"} {clean(lesson) or "-"}')
     print(f'labeled {labeled} of {size}')
@@ -194,6 +205,11 @@ def _print_score(result: score.Score, embedded: bool) -> None:
         )
     else:
         print(f'lessons: kind right {result.kind_right}/{tp}; match n/a (embedding not configured)')
+    pt = result.pushback_tp
+    print(
+        f'pushback: precision {_ratio(pt, pt + result.pushback_fp)} ({pt}/{pt + result.pushback_fp}),'
+        f' recall {_ratio(pt, pt + result.pushback_fn)} ({pt}/{pt + result.pushback_fn})'
+    )
 
 
 def _print_misses(result: score.Score) -> None:
