@@ -81,6 +81,62 @@ let
   nixosModelOnly = nixos.extendModules {
     modules = [{ services.bdongle-ingest.embedModel = "synthetic-embed"; }];
   };
+  nixosDream = nixosEmbed.extendModules {
+    modules = [{
+      services.bdongle-ingest.llmUrl = "http://llm.invalid:8081/v1/";
+      services.bdongle-ingest.llmModel = "synthetic-llm";
+    }];
+  };
+  nixosDreamTimes = nixosDream.extendModules {
+    modules = [{
+      services.bdongle-ingest.dreamTime = "05:00";
+      services.bdongle-ingest.dreamUntil = "06:30";
+    }];
+  };
+  nixosDreamNull = nixosNull.extendModules {
+    modules = [{
+      services.bdongle-ingest.embedUrl = "http://embed.invalid:8082/v1/";
+      services.bdongle-ingest.embedModel = "synthetic-embed";
+      services.bdongle-ingest.llmUrl = "http://llm.invalid:8081/v1/";
+      services.bdongle-ingest.llmModel = "synthetic-llm";
+    }];
+  };
+  nixosLlmUrlOnly = nixosEmbed.extendModules {
+    modules = [{ services.bdongle-ingest.llmUrl = "http://llm.invalid:8081/v1/"; }];
+  };
+  nixosLlmModelOnly = nixosEmbed.extendModules {
+    modules = [{ services.bdongle-ingest.llmModel = "synthetic-llm"; }];
+  };
+  nixosLlmNoEmbed = nixos.extendModules {
+    modules = [{
+      services.bdongle-ingest.llmUrl = "http://llm.invalid:8081/v1/";
+      services.bdongle-ingest.llmModel = "synthetic-llm";
+    }];
+  };
+  # Evaluates the dream unit for a dreamTime/dreamUntil value; fails at eval for a bad one.
+  dreamEval = attr: v:
+    let u = (nixosDream.extendModules { modules = [{ services.bdongle-ingest.${attr} = v; }]; }).config.systemd;
+    in u.timers.bdongle-dream.timerConfig.OnCalendar + toString u.services.bdongle-dream.serviceConfig.ExecStart;
+  dreamOk = attr: v: (builtins.tryEval (builtins.deepSeq (dreamEval attr v) (dreamEval attr v))).success;
+  cDream = nixosDream.config;
+  dreamSvc = cDream.systemd.services.bdongle-dream;
+  dreamTimer = cDream.systemd.timers.bdongle-dream;
+  recapSvc = cDream.systemd.services.bdongle-recap;
+  dreamText = cDream.environment.etc."bdongle/config.toml".text;
+  failing = cfg: lib.filter (a: !a.assertion) cfg.assertions;
+  failingLlmPairing = cfg: lib.filter
+    (a: lib.hasInfix "llmUrl" a.message && lib.hasInfix "llmModel" a.message && !lib.hasInfix "embedUrl" a.message)
+    (failing cfg);
+  failingLlmNeedsEmbed = cfg: lib.filter
+    (a: lib.hasInfix "llmUrl" a.message && lib.hasInfix "embedUrl" a.message && !lib.hasInfix "llmModel" a.message)
+    (failing cfg);
+  svcShape = u: { inherit (u) serviceConfig unitConfig after wants; };
+  timerShape = u: { inherit (u) timerConfig wantedBy; };
+  sameUnits = a: b:
+    lib.all (n: svcShape a.systemd.services.${n} == svcShape b.systemd.services.${n})
+      [ "bdongle-ingest" "bdongle-embed" "bdongle-alert@" "bdongle-pull" ]
+    && lib.all (n: timerShape a.systemd.timers.${n} == timerShape b.systemd.timers.${n})
+      [ "bdongle-ingest" "bdongle-embed" "bdongle-pull" ];
   # Evaluates the embed timer's OnCalendar for an embedTime value; fails at eval for a bad one.
   embedTimeEval = v:
     (nixosEmbed.extendModules { modules = [{ services.bdongle-ingest.embedTime = v; }]; })
@@ -257,5 +313,56 @@ in
       embedTimeOk "05:30" && !embedTimeOk "25:00" && !embedTimeOk "4:00" && !embedTimeOk ""))
     (t "embed pairing assertion holds when neither or both set" (
       failingEmbedPairing cEmbed == [ ] && failingEmbedPairing c == [ ]))
+    (t "dream ExecStart ends with dream --until 07:00" (lib.hasSuffix "bdongle dream --until 07:00" (toString dreamSvc.serviceConfig.ExecStart)))
+    (t "dream service oneshot as user" (dreamSvc.serviceConfig.Type == "oneshot" && dreamSvc.serviceConfig.User == "testuser"))
+    (t "dream does not migrate" (!has "db migrate" (toString dreamSvc.serviceConfig.ExecStart)))
+    (t "dream after postgres, network and embed" (
+      lib.all (u: lib.elem u dreamSvc.after) [ "postgresql.service" "network-online.target" "bdongle-embed.service" ]))
+    (t "dream wants postgres and network" (
+      lib.all (u: lib.elem u dreamSvc.wants) [ "postgresql.service" "network-online.target" ]))
+    (t "dream OnSuccess and OnFailure start recap" (
+      lib.toList dreamSvc.unitConfig.OnSuccess == [ "bdongle-recap.service" ]
+      && lib.toList dreamSvc.unitConfig.OnFailure == [ "bdongle-recap.service" ]))
+    (t "dream timer OnCalendar 04:30" (dreamTimer.timerConfig.OnCalendar == "*-*-* 04:30:00"))
+    (t "dream timer Persistent false" (dreamTimer.timerConfig.Persistent == false))
+    (t "dream timer wantedBy timers.target" (lib.elem "timers.target" dreamTimer.wantedBy))
+    (t "recap ExecStart is bdongle recap" (lib.hasSuffix "bdongle recap" (toString recapSvc.serviceConfig.ExecStart)))
+    (t "recap oneshot as user" (recapSvc.serviceConfig.Type == "oneshot" && recapSvc.serviceConfig.User == "testuser"))
+    (t "recap after and wants postgres and network" (
+      lib.all (u: lib.elem u recapSvc.after && lib.elem u recapSvc.wants) [ "postgresql.service" "network-online.target" ]))
+    (t "recap LoadCredential names the secrets" (
+      lib.toList recapSvc.serviceConfig.LoadCredential == [ "secrets:/etc/bdongle/synthetic-secrets.toml" ]))
+    (t "recap has no timer" (!(cDream.systemd.timers ? bdongle-recap)))
+    (t "llm keys rendered" (
+      has "llm_url = \"http://llm.invalid:8081/v1/\"" dreamText && has "llm_model = \"synthetic-llm\"" dreamText))
+    (t "llm keys sit before the host tables" (
+      let top = lib.head (lib.splitString "[hosts." dreamText); in
+      has "llm_url" top && has "llm_model" top))
+    (t "llm keys absent when null" (!has "llm_url" embedText && !has "llm_model" embedText))
+    (t "dreamTime and dreamUntil render" (
+      nixosDreamTimes.config.systemd.timers.bdongle-dream.timerConfig.OnCalendar == "*-*-* 05:00:00"
+      && lib.hasSuffix "bdongle dream --until 06:30" (toString nixosDreamTimes.config.systemd.services.bdongle-dream.serviceConfig.ExecStart)))
+    (t "bad dreamTime fails at eval" (dreamOk "dreamTime" "05:00" && !dreamOk "dreamTime" "25:00" && !dreamOk "dreamTime" "4:30"))
+    (t "bad dreamUntil fails at eval" (dreamOk "dreamUntil" "06:30" && !dreamOk "dreamUntil" "7am"))
+    (t "llmUrl alone fails the pairing assertion" (lib.length (failingLlmPairing nixosLlmUrlOnly.config) == 1))
+    (t "llmModel alone fails the pairing assertion" (lib.length (failingLlmPairing nixosLlmModelOnly.config) == 1))
+    (t "llm without embedder fails the needs-embedder assertion" (
+      lib.length (failingLlmNeedsEmbed nixosLlmNoEmbed.config) == 1))
+    (t "llm assertions hold when set properly or unset" (
+      failingLlmPairing cDream == [ ] && failingLlmNeedsEmbed cDream == [ ]
+      && failingLlmPairing cEmbed == [ ] && failingLlmNeedsEmbed cEmbed == [ ]))
+    (t "no dream unit or timer without llm" (
+      !(cEmbed.systemd.services ? bdongle-dream) && !(cEmbed.systemd.timers ? bdongle-dream)
+      && !(cEmbed.systemd.services ? bdongle-recap)))
+    (t "no dream unit or timer with llm but no embedder" (
+      !(nixosLlmNoEmbed.config.systemd.services ? bdongle-dream)
+      && !(nixosLlmNoEmbed.config.systemd.timers ? bdongle-dream)
+      && !(nixosLlmNoEmbed.config.systemd.services ? bdongle-recap)))
+    (t "other units unchanged without llm" (sameUnits cEmbed cDream))
+    (t "no recap unit and no OnSuccess without secrets or channel" (
+      !(nixosDreamNull.config.systemd.services ? bdongle-recap)
+      && nixosDreamNull.config.systemd.services ? bdongle-dream
+      && !(nixosDreamNull.config.systemd.services.bdongle-dream.unitConfig ? OnSuccess)
+      && !(nixosDreamNull.config.systemd.services.bdongle-dream.unitConfig ? OnFailure)))
   ];
 }
