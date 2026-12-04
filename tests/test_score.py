@@ -404,3 +404,125 @@ def test_episode_vanishing_mid_run_is_left_out(
         assert got[2:7] == (3, 1, 0, 0, 2)
     finally:
         llm.stop()
+
+
+# --- DR-11: one bad model reply is one error, not the end of the run ---
+
+
+def three(db: psycopg.Connection) -> dict[str, int]:
+    ids = {name: seed(db, f'ASK-{name}') for name in 'ABC'}
+    gold.save(db, ids['A'], True, 'GOLD-A', 'behavior')
+    gold.save(db, ids['B'], True, 'GOLD-B', 'preference')
+    gold.save(db, ids['C'], False, None, None)
+    return ids
+
+
+def cut_llm(marker: str = 'ASK-B') -> FakeLLM:
+    return FakeLLM(replies=replies(('ASK-A', 'REFL-A', 'behavior')), cut_when=marker).start()
+
+
+def score_errors(db: psycopg.Connection) -> list[tuple[Any, ...]]:
+    return db.execute('select labeled, tp, fp, fn, tn, errors from reflector_scores order by id').fetchall()
+
+
+def attempts(db: psycopg.Connection) -> list[tuple[Any, ...]]:
+    return db.execute('select episode_id, attempts, last_error from reflect_failures order by episode_id').fetchall()
+
+
+def test_one_cut_off_label_is_an_error_and_the_rest_are_scored(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+):
+    ids = three(db)
+    llm = cut_llm()
+    try:
+        point(cli_env, llm, None)
+        code, out, _ = score_cmd(capsys, '--misses')
+        assert code == 0
+        lines = out.splitlines()
+        assert lines[0] == f'reflector {MODEL} r1: 2 labeled'
+        assert lines[1] == 'detection: precision 1.00 (1/1), recall 1.00 (1/1)'
+        assert lines[2] == 'errors 1 (bad replies)'
+        assert f'error episode {ids["B"]}: bad response: cut off' in out
+        assert score_errors(db) == [(2, 1, 0, 0, 1, 1)]
+        assert attempts(db) == [(ids['B'], 1, 'bad response: cut off')]
+    finally:
+        llm.stop()
+
+
+def test_no_errors_line_without_errors(db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]):
+    three(db)
+    llm = llm_with(('ASK-A', 'REFL-A', 'behavior'))
+    try:
+        point(cli_env, llm, None)
+        code, out, _ = score_cmd(capsys, '--misses')
+        assert code == 0
+        assert 'errors' not in out
+        assert 'error episode' not in out
+    finally:
+        llm.stop()
+
+
+def test_a_label_at_max_attempts_is_not_sent_again_unless_again(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+):
+    ids = three(db)
+    llm = cut_llm()
+    try:
+        point(cli_env, llm, None)
+        assert score_cmd(capsys)[0] == 0
+        assert score_cmd(capsys)[0] == 0
+        assert attempts(db) == [(ids['B'], 2, 'bad response: cut off')]
+        sent = len(llm.requests)
+        code, out, _ = score_cmd(capsys, '--misses')
+        assert code == 0
+        assert len(llm.requests) == sent
+        assert 'errors 1 (bad replies)' in out
+        assert f'error episode {ids["B"]}: bad response: cut off' in out
+        assert score_errors(db)[-1] == (2, 1, 0, 0, 1, 1)
+        llm.cut_when = None
+        assert score_cmd(capsys, '--again')[0] == 0
+        assert len(llm.requests) > sent
+    finally:
+        llm.stop()
+
+
+def test_a_stored_reflection_wins_over_a_failure_row(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+):
+    ids = three(db)
+    db.execute(
+        'insert into reflect_failures (episode_id, model, prompt_version, attempts, last_error)'
+        " values (%s, %s, %s, 2, 'bad response: cut off')",
+        (ids['B'], MODEL, reflect.PROMPT_VERSION),
+    )
+    stored = reflect.Reflection(
+        ids['B'], MODEL, reflect.PROMPT_VERSION, 'pushback', True, 'REFL-B', 'fact', 'global', None, 'w'
+    )
+    reflect.save(db, stored)
+    llm = cut_llm()
+    try:
+        point(cli_env, llm, None)
+        code, out, _ = score_cmd(capsys)
+        assert code == 0
+        assert 'errors' not in out
+        assert score_errors(db) == [(3, 2, 0, 0, 1, 0)]
+        assert not any('ASK-B' in str(r) for r in llm.requests)
+    finally:
+        llm.stop()
+
+
+def test_an_http_500_for_one_label_still_aborts(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+):
+    three(db)
+    llm = FakeLLM(replies=replies(('ASK-A', 'REFL-A', 'behavior')), fail_when='ASK-B').start()
+    try:
+        point(cli_env, llm, None)
+        code, out, err = score_cmd(capsys)
+        assert code == 1
+        assert 'bdongle label: HTTP 500' in err
+        assert BODY_MARKER not in out + err
+        assert rows(db) == []
+        assert attempts(db) == []
+    finally:
+        llm.stop()

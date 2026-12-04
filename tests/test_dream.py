@@ -637,3 +637,239 @@ def test_chat_wrapper_counts_open_requests(env: Env) -> None:
     worker.join()
     assert seen == [1]
     assert counted.open == 0
+
+
+# --- DR-11: one bad model reply skips one episode ---
+
+
+@pytest.mark.parametrize(
+    ('message', 'bad'),
+    [
+        ('bad response: cut off', True),
+        ('bad response: invalid lesson', True),
+        ('HTTP 500', False),
+        ('TimeoutError', False),
+        ('URLError', False),
+    ],
+)
+def test_is_bad_reply(message: str, bad: bool) -> None:
+    assert reflect.is_bad_reply(llm.LLMError(message)) is bad
+
+
+def failures(db: psycopg.Connection) -> list[tuple[Any, ...]]:
+    return db.execute(
+        'select episode_id, model, prompt_version, attempts, last_error from reflect_failures order by episode_id'
+    ).fetchall()
+
+
+def test_record_failure_inserts_then_counts_up(db: psycopg.Connection) -> None:
+    (e,) = seed_many(db, 1)
+    reflect.record_failure(db, e, MODEL, 'bad response: cut off')
+    reflect.record_failure(db, e, MODEL, 'bad response: invalid signal')
+    assert reflect.MAX_ATTEMPTS == 2
+    assert failures(db) == [(e, MODEL, reflect.PROMPT_VERSION, 2, 'bad response: invalid signal')]
+
+
+def seed_marked(db: psycopg.Connection, n: int = 3) -> list[int]:
+    """n one-episode sessions whose asks are BAD-EP-<i>."""
+    return [seed(db, [f'BAD-EP-{i}'], sid=f'm-{i}')[0] for i in range(n)]
+
+
+def text_of(request: dict[str, Any]) -> str:
+    return '\n'.join(m['content'] for m in request['messages'])
+
+
+def test_a_cut_off_reply_skips_that_episode_and_the_run_goes_on(
+    quiet: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure(quiet, cli_env)
+    a, b, c = seed_marked(quiet.db)
+    quiet.llm.cut_when = 'BAD-EP-1'
+    capsys.readouterr()
+    assert cli.main(['dream']) == 0
+    out = capsys.readouterr()
+    assert out.out.startswith('reflected 2 (pushback 0, corrections 0)')
+    assert 'failed 1' in out.out
+    assert out.err == ''
+    assert reflected_ids(quiet.db) == [a, c]
+    assert failures(quiet.db) == [(b, MODEL, reflect.PROMPT_VERSION, 1, 'bad response: cut off')]
+    assert quiet.db.execute('select status, episodes_failed from dream_runs').fetchall() == [('ok', 1)]
+
+
+def test_the_counts_line_has_no_failed_text_without_failures(
+    quiet: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure(quiet, cli_env)
+    seed_marked(quiet.db)
+    capsys.readouterr()
+    assert cli.main(['dream']) == 0
+    assert 'failed' not in capsys.readouterr().out
+
+
+def test_a_second_bad_reply_makes_two_attempts_and_a_third_run_never_asks(
+    quiet: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure(quiet, cli_env)
+    _a, b, _c = seed_marked(quiet.db)
+    quiet.llm.cut_when = 'BAD-EP-1'
+    assert cli.main(['dream']) == 0
+    assert dream.ready_count(quiet.db, MODEL, NOW) == 1
+    assert cli.main(['dream']) == 0
+    assert failures(quiet.db)[0][:4] == (b, MODEL, reflect.PROMPT_VERSION, 2)
+    assert dream.ready_count(quiet.db, MODEL, NOW) == 0
+    assert dream.ready_ids(quiet.db, MODEL, NOW) == []
+    seen = len(quiet.llm.requests)
+    capsys.readouterr()
+    assert cli.main(['dream']) == 0
+    assert len(quiet.llm.requests) == seen
+    assert 'failed' not in capsys.readouterr().out
+    assert failures(quiet.db)[0][3] == 2
+
+
+def test_a_failure_for_another_model_or_prompt_does_not_hide_the_episode(quiet: Env) -> None:
+    (e,) = seed_many(quiet.db, 1)
+    for model, version in (('other-model', reflect.PROMPT_VERSION), (MODEL, 'r0')):
+        quiet.db.execute(
+            'insert into reflect_failures (episode_id, model, prompt_version, attempts, last_error)'
+            " values (%s, %s, %s, 5, 'x')",
+            (e, model, version),
+        )
+    assert dream.ready_ids(quiet.db, MODEL, NOW) == [e]
+
+
+def test_a_later_good_reflection_leaves_the_failure_row(quiet: Env) -> None:
+    (e,) = seed_many(quiet.db, 1)
+    reflect.record_failure(quiet.db, e, MODEL, 'bad response: cut off')
+    result = go(quiet)
+    assert result.reflected == 1
+    assert failures(quiet.db)[0][3] == 1
+
+
+@pytest.mark.parametrize('why', ['bad response: invalid lesson', 'bad response: invalid signal'])
+def test_other_bad_replies_from_the_worker_skip_too(quiet: Env, why: str) -> None:
+    a, b = seed_marked(quiet.db, 2)
+    if why.endswith('signal'):
+        quiet.llm.replies['screen'] = [
+            {'contains': 'BAD-EP-1', 'reply': {'signal': 'sideways', 'why': 'x'}},
+            {'reply': {'signal': 'none', 'why': 'x'}},
+        ]
+    else:
+        quiet.llm.replies['screen'] = [
+            {'contains': 'BAD-EP-1', 'reply': {'signal': 'pushback', 'why': 'x'}},
+            {'reply': {'signal': 'none', 'why': 'x'}},
+        ]
+        quiet.llm.replies['lesson'] = {**CORRECTION, 'lesson': '  '}
+    result = go(quiet)
+    assert (result.status, result.reflected, result.episodes_failed) == ('ok', 1, 1)
+    assert failures(quiet.db) == [(b, MODEL, reflect.PROMPT_VERSION, 1, why)]
+    assert reflected_ids(quiet.db) == [a]
+
+
+def test_a_bad_reply_with_concurrency_is_matched_to_its_episode(quiet: Env) -> None:
+    ids = seed_marked(quiet.db, 5)
+    quiet.llm.cut_when = 'BAD-EP-3'
+    result = go(quiet, concurrency=4)
+    assert result.episodes_failed == 1
+    assert [f[0] for f in failures(quiet.db)] == [ids[3]]
+    assert reflected_ids(quiet.db) == sorted(set(ids) - {ids[3]})
+
+
+def stored_corrections(env: Env) -> tuple[int, int]:
+    """Two stored corrections with no support row, and one live lesson so each apply asks for a merge."""
+    a, b = seed_many(env.db, 2)
+    mk_lesson(env.db, 'An existing rule about caches.')
+    reflect.save(env.db, refl(a, 'Rule A MARK-A'))
+    reflect.save(env.db, refl(b, 'Rule B'))
+    env.llm.replies['merge'] = merge('new')
+    return a, b
+
+
+def test_a_bad_merge_in_catch_up_is_recorded_and_the_run_goes_on(env: Env) -> None:
+    a, b = stored_corrections(env)
+    env.llm.cut_when = 'MARK-A'
+    result = go(env)
+    assert (result.status, result.episodes_failed) == ('ok', 1)
+    assert failures(env.db) == [(a, MODEL, reflect.PROMPT_VERSION, 1, 'bad response: cut off')]
+    assert [s[1] for s in support(env.db)] == [b]
+    go(env)
+    assert failures(env.db)[0][3] == 2
+    seen = len(env.llm.requests)
+    again = go(env)
+    assert again.episodes_failed == 0
+    assert not any('MARK-A' in text_of(r) for r in env.llm.requests[seen:])
+    assert failures(env.db)[0][3] == 2
+
+
+def test_a_bad_merge_of_a_new_reflection_is_recorded_against_it(env: Env) -> None:
+    mk_lesson(env.db, 'An existing rule about caches.')
+    (e,) = seed_many(env.db, 1)
+    env.llm.replies['merge'] = merge('new')
+    env.llm.cut_when = 'proposed'
+    result = go(env)
+    assert (result.status, result.reflected, result.episodes_failed) == ('ok', 1, 1)
+    assert reflected_ids(env.db) == [e]
+    assert [f[0] for f in failures(env.db)] == [e]
+
+
+def test_an_http_500_for_one_episode_still_fails_the_run(
+    quiet: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure(quiet, cli_env)
+    seed_marked(quiet.db)
+    quiet.llm.fail_when = 'BAD-EP-1'
+    capsys.readouterr()
+    assert cli.main(['dream']) == 1
+    assert capsys.readouterr().err == 'bdongle dream: HTTP 500\n'
+    assert failures(quiet.db) == []
+    assert quiet.db.execute('select status, episodes_failed from dream_runs').fetchall() == [('failed', 0)]
+
+
+def test_five_bad_replies_in_a_row_fail_the_run(
+    quiet: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure(quiet, cli_env)
+    ids = seed_marked(quiet.db, 5)
+    quiet.llm.cut_when = 'BAD-EP'
+    capsys.readouterr()
+    assert cli.main(['dream']) == 1
+    out = capsys.readouterr()
+    assert dream.BAD_STREAK == 5
+    assert out.err == 'bdongle dream: 5 bad replies in a row (last: bad response: cut off)\n'
+    assert quiet.db.execute('select status, episodes_failed, error from dream_runs').fetchall() == [
+        ('failed', 5, '5 bad replies in a row (last: bad response: cut off)')
+    ]
+    assert [f[0] for f in failures(quiet.db)] == ids
+
+
+def test_a_good_reply_resets_the_bad_streak(quiet: Env) -> None:
+    for i, ask in enumerate(['BAD-EP-0'] * 4 + ['GOOD-EP'] + ['BAD-EP-1'] * 4):
+        seed(quiet.db, [ask], sid=f'streak-{i}')
+    quiet.llm.cut_when = 'BAD-EP'
+    result = go(quiet)
+    assert (result.status, result.reflected, result.episodes_failed) == ('ok', 1, 8)
+
+
+def test_bad_merges_count_toward_the_streak(env: Env) -> None:
+    mk_lesson(env.db, 'An existing rule about caches.')
+    seed_many(env.db, 5)
+    env.llm.replies['merge'] = merge('new')
+    env.llm.cut_when = 'proposed'
+    with pytest.raises(dream.DreamFailed) as caught:
+        go(env)
+    assert str(caught.value) == '5 bad replies in a row (last: bad response: cut off)'
+
+
+def test_catch_up_skips_only_a_failure_newer_than_the_reflection(env: Env) -> None:
+    a, b = stored_corrections(env)
+    env.db.execute(
+        'insert into reflect_failures (episode_id, model, prompt_version, attempts, last_error)'
+        " values (%s, %s, %s, 2, 'bad response: cut off')",
+        (a, MODEL, reflect.PROMPT_VERSION),
+    )
+    env.db.execute("update reflect_failures set last_failed_at = now() + interval '1 hour'")
+    go(env)
+    assert [s[1] for s in support(env.db)] == [b]
+    # the reflection was saved again after the failure: catch-up applies it
+    env.db.execute("update reflect_failures set last_failed_at = now() - interval '1 hour'")
+    go(env)
+    assert sorted(s[1] for s in support(env.db)) == sorted([a, b])

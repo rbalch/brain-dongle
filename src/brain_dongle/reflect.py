@@ -10,6 +10,7 @@ from brain_dongle.commands.show import summarize
 from brain_dongle.llm import Chat, LLMError
 
 PROMPT_VERSION = 'r1'
+MAX_ATTEMPTS = 2  # bad replies for one episode before dream and score stop asking
 ASK_MAX = 6000
 FINAL_MAX = 6000
 NEXT_MAX = 4000
@@ -247,3 +248,50 @@ def get(conn: psycopg.Connection, episode_id: int, model: str) -> Reflection | N
         (episode_id, model, PROMPT_VERSION),
     ).fetchone()
     return Reflection(*row) if row else None
+
+
+def is_bad_reply(exc: LLMError) -> bool:
+    """True when the model answered badly (cut off, wrong shape); false for a transport or server error."""
+    return str(exc).startswith('bad response:')
+
+
+def record_failure(conn: psycopg.Connection, episode_id: int, model: str, error: str) -> None:
+    """Count one bad reply for this episode, model and prompt version. `error` is the LLMError message."""
+    conn.execute(
+        'insert into reflect_failures (episode_id, model, prompt_version, attempts, last_error)'
+        ' values (%s, %s, %s, 1, %s)'
+        ' on conflict (episode_id, model, prompt_version) do update set attempts = reflect_failures.attempts + 1,'
+        ' last_error = excluded.last_error, last_failed_at = now()',
+        (episode_id, model, PROMPT_VERSION, error),
+    )
+
+
+def attempts(conn: psycopg.Connection, episode_id: int, model: str) -> tuple[int, str] | None:
+    """(attempts, last_error) for this episode, model and prompt version, or None when it never failed."""
+    row = conn.execute(
+        'select attempts, last_error from reflect_failures where episode_id = %s and model = %s and prompt_version = %s',
+        (episode_id, model, PROMPT_VERSION),
+    ).fetchone()
+    return (row[0], row[1]) if row else None
+
+
+# A stored correction whose last failed attempt came after the reflection was saved, at MAX_ATTEMPTS: catch-up skips it.
+# Needs the alias `r` for the reflection; takes MAX_ATTEMPTS as its one parameter.
+CATCH_UP_SKIPPED = (
+    'exists (select 1 from reflect_failures f where f.episode_id = r.episode_id and f.model = r.model'
+    ' and f.prompt_version = r.prompt_version and f.attempts >= %s and f.last_failed_at > r.created_at)'
+)
+_UNSUPPORTED = "not exists (select 1 from lesson_evidence l where l.episode_id = r.episode_id and l.stance = 'support')"
+
+
+def skipped_count(conn: psycopg.Connection, model: str) -> int:
+    """Episodes dream no longer asks about: at MAX_ATTEMPTS with no reflection, plus the catch-up skips."""
+    row = conn.execute(
+        'select (select count(*) from reflect_failures f where f.model = %s and f.prompt_version = %s'
+        ' and f.attempts >= %s and not exists (select 1 from reflections r where r.episode_id = f.episode_id'
+        ' and r.model = f.model and r.prompt_version = f.prompt_version))'
+        ' + (select count(*) from reflections r where r.model = %s and r.prompt_version = %s and r.is_correction'
+        f' and {_UNSUPPORTED} and {CATCH_UP_SKIPPED})',
+        (model, PROMPT_VERSION, MAX_ATTEMPTS, model, PROMPT_VERSION, MAX_ATTEMPTS),
+    ).fetchone()
+    return row[0] if row else 0

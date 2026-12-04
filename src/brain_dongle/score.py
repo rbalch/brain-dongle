@@ -7,7 +7,7 @@ from typing import Protocol
 import psycopg
 
 from brain_dongle import reflect
-from brain_dongle.llm import Chat
+from brain_dongle.llm import Chat, LLMError
 
 MATCH = 0.75  # cosine threshold for "same lesson"; a guess that Ryan judges (spec, open questions)
 
@@ -18,9 +18,12 @@ class Embeds(Protocol):
 
 @dataclass
 class Pair:
-    """One miss: a false negative, a false positive, or a true positive whose lesson did not match."""
+    """One miss: a false negative, a false positive, a true positive whose lesson did not match, or an error.
 
-    kind: str  # 'fn' | 'fp' | 'mismatch'
+    An 'error' pair is a label whose reply was bad: the LLMError message is in `reflector`.
+    """
+
+    kind: str  # 'fn' | 'fp' | 'mismatch' | 'error'
     episode_id: int
     gold: str | None
     reflector: str | None
@@ -40,6 +43,7 @@ class Score:
     matched: int = 0
     mean_similarity: float | None = None
     kind_right: int = 0
+    errors: int = 0
     pairs: list[Pair] = field(default_factory=list)
 
 
@@ -57,15 +61,25 @@ def labeled_episodes(conn: psycopg.Connection) -> list[tuple[int, bool, str | No
     ).fetchall()
 
 
-def _reflection(conn: psycopg.Connection, chat: Chat, episode_id: int, again: bool) -> reflect.Reflection | None:
+def _reflection(conn: psycopg.Connection, chat: Chat, episode_id: int, again: bool) -> reflect.Reflection | str | None:
+    """The reflection, or the error message when the model's reply was bad (now or at max attempts), or None."""
     if not again:
         found = reflect.get(conn, episode_id, chat.model)
         if found is not None:
             return found
+        failed = reflect.attempts(conn, episode_id, chat.model)
+        if failed is not None and failed[0] >= reflect.MAX_ATTEMPTS:
+            return failed[1]
     ctx = reflect.load(conn, episode_id)
     if ctx is None:
         return None
-    result = reflect.reflect(chat, ctx)
+    try:
+        result = reflect.reflect(chat, ctx)
+    except LLMError as exc:
+        if not reflect.is_bad_reply(exc):
+            raise
+        reflect.record_failure(conn, episode_id, chat.model, str(exc))
+        return str(exc)
     reflect.save(conn, result)
     return result
 
@@ -78,6 +92,10 @@ def score(conn: psycopg.Connection, chat: Chat, embedder: Embeds | None, model: 
     for episode_id, is_correction, gold_lesson, gold_kind in labels:
         got = _reflection(conn, chat, episode_id, again)
         if got is None:  # the episode vanished mid-run: skip it like the first query does
+            continue
+        if isinstance(got, str):
+            result.errors += 1
+            result.pairs.append(Pair('error', episode_id, gold_lesson if is_correction else None, got, None))
             continue
         says = got.is_correction
         lesson = got.lesson
@@ -105,7 +123,7 @@ def score(conn: psycopg.Connection, chat: Chat, embedder: Embeds | None, model: 
     result.mean_similarity = sum(similarities) / len(similarities) if similarities else None
     conn.execute(
         'insert into reflector_scores (model, prompt_version, labeled, tp, fp, fn, tn, lessons_compared,'
-        ' lessons_matched, mean_similarity, kind_right) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)',
+        ' lessons_matched, mean_similarity, kind_right, errors) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)',
         (
             result.model,
             result.prompt_version,
@@ -118,6 +136,7 @@ def score(conn: psycopg.Connection, chat: Chat, embedder: Embeds | None, model: 
             result.matched,
             result.mean_similarity,
             result.kind_right,
+            result.errors,
         ),
     )
     return result

@@ -498,3 +498,50 @@ def test_reset_schema_refuses_a_schema_that_is_not_a_test_schema() -> None:
             assert row[0] is not None  # the schema and its table survived
         finally:
             admin.execute(sql.SQL('drop schema if exists {} cascade').format(ident))
+
+
+def test_0011_applies_on_top_of_0010_and_existing_rows_get_zero(db: psycopg.Connection, tmp_path: Path) -> None:
+    for path in default_migrations_dir().glob('*.sql'):
+        if path.stem < '0011':
+            shutil.copy(path, tmp_path / path.name)
+    reset_schema(db)
+    assert migrate(db, tmp_path)[-1] == '0010_dream_runs'
+    db.execute("insert into dream_runs (status, model, prompt_version) values ('ok', 'm', 'r1')")
+    db.execute(
+        'insert into reflector_scores (model, prompt_version, labeled, tp, fp, fn, tn, lessons_compared,'
+        " lessons_matched, kind_right) values ('m', 'r1', 4, 1, 1, 1, 1, 0, 0, 0)"
+    )
+    (new,) = [p for p in default_migrations_dir().glob('0011_*.sql')]
+    assert new.name == '0011_reflect_failures.sql'
+    shutil.copy(new, tmp_path / new.name)
+    assert migrate(db, tmp_path) == ['0011_reflect_failures']
+    assert one(db, 'select episodes_failed from dream_runs')[0] == 0
+    assert one(db, 'select errors from reflector_scores')[0] == 0
+    cols = {
+        r[0]: (r[1], r[2])
+        for r in db.execute(
+            'select column_name, data_type, is_nullable from information_schema.columns'
+            " where table_schema = current_schema() and table_name = 'reflect_failures'"
+        )
+    }
+    assert cols == {
+        'episode_id': ('bigint', 'NO'),
+        'model': ('text', 'NO'),
+        'prompt_version': ('text', 'NO'),
+        'attempts': ('integer', 'NO'),
+        'last_error': ('text', 'NO'),
+        'last_failed_at': (TS, 'NO'),
+    }
+
+
+def test_reflect_failures_follow_their_episode_on_delete(db: psycopg.Connection) -> None:
+    from tests.test_reflect import seed
+
+    (episode,) = seed(db, ['an ask'])
+    db.execute(
+        'insert into reflect_failures (episode_id, model, prompt_version, attempts, last_error)'
+        " values (%s, 'm', 'r1', 1, 'x')",
+        (episode,),
+    )
+    db.execute('delete from episodes where id = %s', (episode,))
+    assert one(db, 'select count(*) from reflect_failures')[0] == 0

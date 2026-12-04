@@ -184,6 +184,8 @@ def _print_score(result: score.Score, embedded: bool) -> None:
         f'detection: precision {_ratio(tp, tp + result.fp)} ({tp}/{tp + result.fp}),'
         f' recall {_ratio(tp, tp + result.fn)} ({tp}/{tp + result.fn})'
     )
+    if result.errors:
+        print(f'errors {result.errors} (bad replies)')
     if embedded:
         mean = '-' if result.mean_similarity is None else f'{result.mean_similarity:.2f}'
         print(
@@ -196,6 +198,9 @@ def _print_score(result: score.Score, embedded: bool) -> None:
 
 def _print_misses(result: score.Score) -> None:
     for pair in result.pairs:
+        if pair.kind == 'error':
+            print(f'error episode {pair.episode_id}: {clean(pair.reflector)}')
+            continue
         print(f'{pair.kind} episode {pair.episode_id}')
         print(f'  gold: {clean(pair.gold) or "-"}')
         print(f'  reflector: {clean(pair.reflector) or "-"}')

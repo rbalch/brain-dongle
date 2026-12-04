@@ -20,6 +20,7 @@ from brain_dongle import embed, lessons, llm, reflect
 LOCK_KEY_SQL = "hashtextextended('bdongle dream' || current_schema(), 0)"  # one run at a time per schema
 READY_AFTER = timedelta(hours=24)
 YIELD_SECONDS = 30
+BAD_STREAK = 5  # bad replies in a row, with no good one between, that fail the run
 NOT_YIELDING = 'bdongle dream: metrics unreadable; not yielding'
 
 
@@ -46,6 +47,7 @@ class Result:
     narrowed: int = 0
     replaced: int = 0
     left: int = 0
+    episodes_failed: int = 0
     status: str = 'running'
     hit_until: bool = False
     error: str | None = None
@@ -72,21 +74,26 @@ class Counting(llm.Chat):
 _READY = (
     ' from episodes e where not exists (select 1 from reflections r where r.episode_id = e.id'
     ' and r.model = %s and r.prompt_version = %s)'
+    ' and not exists (select 1 from reflect_failures f where f.episode_id = e.id'
+    ' and f.model = %s and f.prompt_version = %s and f.attempts >= %s)'
     ' and (exists (select 1 from episodes n where n.session_id = e.session_id and n.seq = e.seq + 1)'
     ' or e.ended_at < %s)'
 )
 
 
+def _ready_params(model: str, now: datetime) -> tuple[Any, ...]:
+    version = reflect.PROMPT_VERSION
+    return (model, version, model, version, reflect.MAX_ATTEMPTS, now - READY_AFTER)
+
+
 def ready_ids(conn: psycopg.Connection, model: str, now: datetime) -> list[int]:
     """Episodes with no reflection yet whose next message exists or that ended over 24 h ago, oldest first."""
-    rows = conn.execute(
-        'select e.id' + _READY + ' order by e.started_at, e.id', (model, reflect.PROMPT_VERSION, now - READY_AFTER)
-    ).fetchall()
+    rows = conn.execute('select e.id' + _READY + ' order by e.started_at, e.id', _ready_params(model, now)).fetchall()
     return [r[0] for r in rows]
 
 
 def ready_count(conn: psycopg.Connection, model: str, now: datetime) -> int:
-    row = conn.execute('select count(*)' + _READY, (model, reflect.PROMPT_VERSION, now - READY_AFTER)).fetchone()
+    row = conn.execute('select count(*)' + _READY, _ready_params(model, now)).fetchone()
     return row[0] if row else 0
 
 
@@ -124,18 +131,35 @@ class _Dream:
         self.embed_model = embed_model
         self.result = result
         self.failure: Exception | None = None
+        self.owner: dict[Future[reflect.Reflection], int] = {}  # which episode each worker future reflects
         self.noted = False
+        self.streak = 0
 
     def fail(self, exc: Exception) -> None:
         if self.failure is None:
             self.failure = exc
 
+    def skip(self, episode_id: int, exc: llm.LLMError) -> None:
+        """A bad reply is about one episode: record it and go on."""
+        reflect.record_failure(self.conn, episode_id, self.chat.model, str(exc))
+        self.result.episodes_failed += 1
+        self.streak += 1
+        if self.streak >= BAD_STREAK:
+            self.fail(llm.LLMError(f'{BAD_STREAK} bad replies in a row (last: {exc})'))
+
     def apply(self, r: reflect.Reflection) -> None:
         try:
             applied = lessons.apply(self.conn, self.chat, self.embedder, self.embed_model, r)
-        except (llm.LLMError, embed.EmbedError) as exc:
+        except llm.LLMError as exc:
+            if reflect.is_bad_reply(exc):
+                self.skip(r.episode_id, exc)
+            else:
+                self.fail(exc)
+            return
+        except embed.EmbedError as exc:
             self.fail(exc)
             return
+        self.streak = 0
         if applied is None:
             return
         res = self.result
@@ -154,8 +178,9 @@ class _Dream:
             'select r.episode_id from reflections r join episodes e on e.id = r.episode_id'
             ' where r.model = %s and r.prompt_version = %s and r.is_correction'
             " and not exists (select 1 from lesson_evidence l where l.episode_id = r.episode_id and l.stance = 'support')"
+            f' and not {reflect.CATCH_UP_SKIPPED}'
             ' order by e.started_at, e.id',
-            (model, reflect.PROMPT_VERSION),
+            (model, reflect.PROMPT_VERSION, reflect.MAX_ATTEMPTS),
         ).fetchall()
         for (episode_id,) in rows:
             found = reflect.get(self.conn, episode_id, model)
@@ -165,11 +190,17 @@ class _Dream:
                 return
 
     def finish(self, future: 'Future[reflect.Reflection]') -> None:
+        episode_id = self.owner.pop(future)
         try:
             r = future.result()
         except llm.LLMError as exc:
-            self.fail(exc)
+            if reflect.is_bad_reply(exc):
+                self.skip(episode_id, exc)
+            else:
+                self.fail(exc)
             return
+        if not r.is_correction:  # a correction is a good reply only once its merge pass is too
+            self.streak = 0
         reflect.save(self.conn, r)
         res = self.result
         res.reflected += 1
@@ -317,7 +348,9 @@ def _submit_all(
                 ctx = reflect.load(conn, episode_id)
                 if ctx is None:
                     continue
-                pending.add(pool.submit(reflect.reflect, dream.chat, ctx))
+                future = pool.submit(reflect.reflect, dream.chat, ctx)
+                dream.owner[future] = episode_id
+                pending.add(future)
                 submitted += 1
         finally:
             while pending:
@@ -330,7 +363,7 @@ def _store(conn: psycopg.Connection, result: Result, status: str, error: str | N
     result.error = error
     conn.execute(
         'update dream_runs set finished_at = now(), status = %s, error = %s, reflected = %s, corrections = %s,'
-        ' lessons_new = %s, lessons_reinforced = %s, lessons_narrowed = %s, lessons_replaced = %s where id = %s',
+        ' lessons_new = %s, lessons_reinforced = %s, lessons_narrowed = %s, lessons_replaced = %s, episodes_failed = %s where id = %s',
         (
             status,
             error,
@@ -340,6 +373,7 @@ def _store(conn: psycopg.Connection, result: Result, status: str, error: str | N
             result.reinforced,
             result.narrowed,
             result.replaced,
+            result.episodes_failed,
             result.run_id,
         ),
     )

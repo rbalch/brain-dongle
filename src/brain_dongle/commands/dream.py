@@ -42,9 +42,10 @@ def next_occurrence(start: datetime, hour: int, minute: int) -> datetime:
 
 
 def _counts(r: dream.Result) -> str:
+    failed = f', failed {r.episodes_failed}' if r.episodes_failed else ''
     return (
         f'reflected {r.reflected} (pushback {r.pushback}, corrections {r.corrections}), lessons new {r.new}, '
-        f'reinforced {r.reinforced}, narrowed {r.narrowed}, replaced {r.replaced}, left {r.left}'
+        f'reinforced {r.reinforced}, narrowed {r.narrowed}, replaced {r.replaced}, left {r.left}{failed}'
     )
 
 

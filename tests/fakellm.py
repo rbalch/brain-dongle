@@ -1,7 +1,10 @@
 """A stdlib fake of an OpenAI-compatible `POST /v1/chat/completions` server, for tests and Try it.
 
-Run `python tests/fakellm.py [--mode MODE] [--replies FILE.json] [--delay S] [--fail-from N]`: line one is the URL,
-then `request <name>` per chat request.
+Run `python tests/fakellm.py [--mode MODE] [--replies FILE.json] [--delay S] [--fail-from N] [--cut-when TEXT]
+[--fail-when TEXT]`: line one is the URL, then `request <name>` per chat request.
+
+`cut_when` / `fail_when` act per request: a request whose text contains the marker gets a reply cut off
+(`finish_reason: length`) or an HTTP 500. Every other request is answered as usual.
 
 It also serves `GET /metrics` like vLLM: `vllm:num_requests_running` is `fake.running` (other users) plus the chat
 requests in flight here. A request leaves the in-flight count before its reply is written.
@@ -53,6 +56,8 @@ class FakeLLM:
         echo: bool = False,
         delay: float = 0.0,
         fail_from: int | None = None,
+        cut_when: str | None = None,
+        fail_when: str | None = None,
     ) -> None:
         assert mode is None or mode in MODES
         self.requests: list[dict[str, Any]] = []
@@ -60,6 +65,8 @@ class FakeLLM:
         self.release = threading.Event()
         self.delay = delay
         self.fail_from = fail_from
+        self.cut_when = cut_when
+        self.fail_when = fail_when
         self.running = 0
         self.in_flight = 0
         self.max_in_flight = 0
@@ -108,19 +115,24 @@ class FakeLLM:
                     return
                 if fake.delay:
                     time.sleep(fake.delay)
-                if mode == '500' or (fake.fail_from is not None and number >= fake.fail_from):
+                text = _joined(body)
+                if (
+                    mode == '500'
+                    or (fake.fail_from is not None and number >= fake.fail_from)
+                    or (fake.fail_when is not None and fake.fail_when in text)
+                ):
                     self._send(500, json.dumps({'error': BODY_MARKER}).encode())
                     return
                 if mode == 'nonjson':
                     self._send(200, f'<html>{BODY_MARKER}</html>'.encode())
                     return
-                content: Any = json.dumps(pick(fake.replies, name, _joined(body)))
+                content: Any = json.dumps(pick(fake.replies, name, text))
                 finish = 'stop'
                 if mode == 'badcontent':
                     content = f'not json {BODY_MARKER}'
                 elif mode == 'nocontent':
                     content = None
-                elif mode == 'cutoff':
+                elif mode == 'cutoff' or (fake.cut_when is not None and fake.cut_when in text):
                     finish = 'length'
                 choice = {'index': 0, 'message': {'role': 'assistant', 'content': content}, 'finish_reason': finish}
                 self._send(200, json.dumps({'choices': [choice]}).encode())
@@ -164,12 +176,22 @@ def main() -> int:
     parser.add_argument('--replies')
     parser.add_argument('--delay', type=float, default=0.0)
     parser.add_argument('--fail-from', type=int)
+    parser.add_argument('--cut-when')
+    parser.add_argument('--fail-when')
     args = parser.parse_args()
     replies = None
     if args.replies:
         with open(args.replies) as f:
             replies = json.load(f)
-    fake = FakeLLM(args.mode, replies, echo=True, delay=args.delay, fail_from=args.fail_from).start()
+    fake = FakeLLM(
+        args.mode,
+        replies,
+        echo=True,
+        delay=args.delay,
+        fail_from=args.fail_from,
+        cut_when=args.cut_when,
+        fail_when=args.fail_when,
+    ).start()
     print(fake.url, flush=True)
     try:
         threading.Event().wait()

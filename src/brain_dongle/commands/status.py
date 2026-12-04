@@ -97,7 +97,9 @@ def _dream_lines(conn: psycopg.Connection, cfg: config.Config) -> list[str]:
         ).fetchone()
         when = 'never' if last is None else f'{_fmt(last[0])} {last[1]}'
         ready = dream.ready_count(conn, model, now)
-        out.append(f'reflected {done} of {ready + done} ({model} {reflect.PROMPT_VERSION}), last dream {when}')
+        skipped = reflect.skipped_count(conn, model)
+        tail = f', skipped {skipped}' if skipped else ''
+        out.append(f'reflected {done} of {ready + done} ({model} {reflect.PROMPT_VERSION}), last dream {when}{tail}')
         repeats, corrections = dream.repeat_rate(conn, model, now - timedelta(days=7))
         rate = f'{repeats}/{corrections}'
     counts = dict(conn.execute('select status, count(*) from lessons group by status').fetchall())
