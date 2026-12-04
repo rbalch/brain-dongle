@@ -48,8 +48,8 @@ def test_status_rows_and_footer(db: psycopg.Connection, cli_env: CliEnv, capsys:
     assert len(footer) == 1
     assert footer[0].endswith(' ok, 0 parse errors')
     assert footer[0].startswith(f'last ingest {datetime.now(UTC):%Y-%m-%d} ')
-    assert out[-2].startswith('quiet nights in a row: ')
-    assert out[-1] == 'episodes 0 (0 corrected), embedded 0'
+    assert out[-3].startswith('quiet nights in a row: ')
+    assert out[-2] == 'episodes 0 (0 corrected), embedded 0'
 
 
 def test_status_empty_db(db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]) -> None:
@@ -208,12 +208,12 @@ def test_status_episodes_line_is_last(
     from brain_dongle import episodes
     from tests.episode_fixtures import corrections_case
 
-    assert status(capsys).splitlines()[-1] == 'episodes 0 (0 corrected), embedded 0'
+    assert status(capsys).splitlines()[-2] == 'episodes 0 (0 corrected), embedded 0'
     corrections_case(db)
     episodes.build(db)
     out = status(capsys).splitlines()
-    assert out[-1] == 'episodes 2 (2 corrected), embedded 0'
-    assert out[-2].startswith('quiet nights in a row: ')
+    assert out[-2] == 'episodes 2 (2 corrected), embedded 0'
+    assert out[-3].startswith('quiet nights in a row: ')
 
 
 def test_status_embedded_counts_episodes_with_a_row_for_the_model(
@@ -228,11 +228,70 @@ def test_status_embedded_counts_episodes_with_a_row_for_the_model(
     server = FakeEmbed().start()
     try:
         cli_env.config.write_text(f'embed_url = "{server.url}"\nembed_model = "fake-embed"\n')
-        assert status(capsys).splitlines()[-1] == 'episodes 2 (2 corrected), embedded 0'
+        assert status(capsys).splitlines()[-2] == 'episodes 2 (2 corrected), embedded 0'
         result = embed.run(db, embed.Embedder(server.url, 'fake-embed'), 'fake-embed')
         assert result.embedded == 2
-        assert status(capsys).splitlines()[-1] == 'episodes 2 (2 corrected), embedded 2'
+        assert status(capsys).splitlines()[-2] == 'episodes 2 (2 corrected), embedded 2'
         cli_env.config.write_text(f'embed_url = "{server.url}"\nembed_model = "other-model"\n')
-        assert status(capsys).splitlines()[-1] == 'episodes 2 (2 corrected), embedded 0'
+        assert status(capsys).splitlines()[-2] == 'episodes 2 (2 corrected), embedded 0'
     finally:
         server.stop()
+
+
+def _seed_dream(db: psycopg.Connection) -> tuple[int, int]:
+    from brain_dongle import reflect
+    from tests.test_lessons import mk_lesson, refl
+    from tests.test_reflect import seed
+
+    a = seed(db, ['ask one'], sid='st-a')[0]
+    b = seed(db, ['ask two'], sid='st-b')[0]
+    db.execute("update episodes set started_at = now() - interval '1 day' where id = %s", (a,))
+    db.execute("update episodes set started_at = now() - interval '2 hours' where id = %s", (b,))
+    reflect.save(db, refl(a))
+    lesson = mk_lesson(db, 'Prefer an index to a cache.')
+    mk_lesson(db, 'candidate rule', status='candidate')
+    mk_lesson(db, 'dead rule', status='killed')
+    mk_lesson(db, 'old rule', status='replaced')
+    for episode in (a, b):
+        db.execute(
+            "insert into lesson_evidence (lesson_id, episode_id, stance) values (%s, %s, 'support')", (lesson, episode)
+        )
+    reflect.save(db, refl(b))
+    db.execute("update episodes set ended_at = now() - interval '2 hours' where id in (%s, %s)", (a, b))
+    return a, b
+
+
+def test_status_dream_lines_with_a_model(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tests.test_reflect import MODEL
+
+    _seed_dream(db)
+    cli_env.config.write_text(f'llm_url = "http://127.0.0.1:1/v1/"\nllm_model = "{MODEL}"\n')
+    db.execute(
+        "insert into dream_runs (started_at, status, model, prompt_version) values ('2026-12-02T04:30:00Z', 'ok', %s, 'r1')",
+        (MODEL,),
+    )
+    out = status(capsys).splitlines()
+    assert out[-3] == 'episodes 2 (0 corrected), embedded 0'
+    assert out[-2] == f'reflected 2 of 2 ({MODEL} r1), last dream 2026-12-02 04:30 ok'
+    assert out[-1] == 'lessons 1 live, 1 candidate, 1 killed; repeat corrections 7d 1/2'
+
+
+def test_status_dream_never_ran(db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]) -> None:
+    from tests.test_reflect import MODEL
+
+    cli_env.config.write_text(f'llm_url = "http://127.0.0.1:1/v1/"\nllm_model = "{MODEL}"\n')
+    out = status(capsys).splitlines()
+    assert out[-2] == f'reflected 0 of 0 ({MODEL} r1), last dream never'
+    assert out[-1] == 'lessons 0 live, 0 candidate, 0 killed; repeat corrections 7d 0/0'
+
+
+def test_status_without_a_model_has_only_the_lessons_line(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _seed_dream(db)
+    out = status(capsys).splitlines()
+    assert out[-1] == 'lessons 1 live, 1 candidate, 1 killed; repeat corrections 7d -'
+    assert out[-2] == 'episodes 2 (0 corrected), embedded 0'
+    assert not any(line.startswith('reflected ') for line in out)

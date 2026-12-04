@@ -6,7 +6,7 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import config, db
+from brain_dongle import config, db, dream, reflect
 from brain_dongle.alert import last_attempts
 
 
@@ -78,6 +78,33 @@ def render(conn: psycopg.Connection, cfg: config.Config) -> list[str]:
         ).fetchone()
         embedded = row[0] if row else 0
     out.append(f'episodes {total} ({corrected} corrected), embedded {embedded}')
+    out.extend(_dream_lines(conn, cfg))
+    return out
+
+
+def _dream_lines(conn: psycopg.Connection, cfg: config.Config) -> list[str]:
+    out: list[str] = []
+    rate = '-'
+    model = cfg.llm_model
+    if model:
+        now = datetime.now(UTC)
+        row = conn.execute(
+            'select count(*) from reflections where model = %s and prompt_version = %s', (model, reflect.PROMPT_VERSION)
+        ).fetchone()
+        done = row[0] if row else 0
+        last = conn.execute(
+            'select started_at, status from dream_runs order by started_at desc, id desc limit 1'
+        ).fetchone()
+        when = 'never' if last is None else f'{_fmt(last[0])} {last[1]}'
+        ready = dream.ready_count(conn, model, now)
+        out.append(f'reflected {done} of {ready + done} ({model} {reflect.PROMPT_VERSION}), last dream {when}')
+        repeats, corrections = dream.repeat_rate(conn, model, now - timedelta(days=7))
+        rate = f'{repeats}/{corrections}'
+    counts = dict(conn.execute('select status, count(*) from lessons group by status').fetchall())
+    out.append(
+        f'lessons {counts.get("live", 0)} live, {counts.get("candidate", 0)} candidate, {counts.get("killed", 0)} killed;'
+        f' repeat corrections 7d {rate}'
+    )
     return out
 
 
