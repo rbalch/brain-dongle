@@ -149,6 +149,7 @@ select * from reflector_scores order by id desc limit 5;
 | DR-06 | `bdongle dream`: batch, window, GPU yield, status lines | DR-04 | `dream --limit 50 --until <+15 min>`; `status` |
 | DR-07 | `bdongle recap` and the `dream_behind` alert | DR-06 | `recap --dry-run` after a dream; `alert --dry-run` |
 | DR-08 | NixOS dream timer and recap | DR-07 | `nix flake check`; the module renders the timer |
+| DR-09 | Fix: a scoped lesson needs a place; only an explicit `global` applies everywhere | DR-02 | `reflect` an episode whose lesson names no place; it is refused |
 
 - DR-01 and DR-02 can run in parallel.
 - After DR-02, DR-04 can start. DR-03 starts once both DR-01 and DR-02 merge.
@@ -171,6 +172,10 @@ select * from reflector_scores order by id desc limit 5;
 - How many lessons a night is too many for the recap. It caps at 30 lesson lines plus `… and <n> more`, because
   the first backfill nights could produce hundreds (Ryan, after the first week).
 - Pass-1 cost: if the backfill is too slow, a regex prefilter for pass 1 is the fallback (Ryan, after DR-06).
+- Type guards on untrusted fields (F-1202-untrusted-field-stored-without-a-type-guard, at three sightings) graduate
+  through a shared field reader first (P-1203-type-guards-graduate-through-a-shared-helper). The draft is
+  `tasks/m3-dream/fixes/DR-10-shared-field-reader.md`, held: it touches the M1 parsers and the Slack client, so
+  Ryan confirms its scope before it runs.
 
 ## Epic branch
 
