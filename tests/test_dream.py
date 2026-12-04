@@ -873,3 +873,10 @@ def test_catch_up_skips_only_a_failure_newer_than_the_reflection(env: Env) -> No
     env.db.execute("update reflect_failures set last_failed_at = now() - interval '1 hour'")
     go(env)
     assert sorted(s[1] for s in support(env.db)) == sorted([a, b])
+
+
+def test_counting_keeps_the_chat_limits() -> None:
+    default = dream.Counting(llm.Chat('http://x/', 'm'))
+    assert (default.max_tokens, default.timeout) == (16384, 900)
+    other = dream.Counting(llm.Chat('http://x/', 'm', timeout=7, max_tokens=99))
+    assert (other.max_tokens, other.timeout) == (99, 7)
