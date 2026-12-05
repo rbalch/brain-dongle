@@ -198,7 +198,15 @@ def _lesson_messages(ctx: Context, signal: str, why: str) -> list[dict[str, str]
     return [{'role': 'system', 'content': LESSON_SYSTEM}, {'role': 'user', 'content': body}]
 
 
-def _normalise(raw: dict[str, Any]) -> tuple[bool, str | None, str | None, str | None, str | None]:
+def repo_name(project: str | None) -> str | None:
+    """The last part of a project path: `~/code/nixos` -> `nixos`. None for no project, `~` or `/`."""
+    if not project:
+        return None
+    last = project.strip().rstrip('/').rsplit('/', 1)[-1].strip()
+    return None if last in ('', '~', '.', '..') else last
+
+
+def _normalise(raw: dict[str, Any], project: str | None) -> tuple[bool, str | None, str | None, str | None, str | None]:
     if raw['is_correction'] is False:
         return False, None, None, None, None
     lesson, kind, scope_type, scope_value = raw['lesson'], raw['kind'], raw['scope_type'], raw['scope_value']
@@ -213,6 +221,14 @@ def _normalise(raw: dict[str, Any]) -> tuple[bool, str | None, str | None, str |
     value = None
     if scope_type != 'global':
         value = scope_value.strip() if isinstance(scope_value, str) else ''
+        if scope_type == 'repo':
+            from_project = repo_name(project)
+            if from_project:
+                value = from_project
+            else:
+                value = repo_name(value) or ''
+                if any(c.isspace() or c == ':' for c in value):
+                    value = ''
         if not value:
             raise LLMError('bad response: invalid lesson')
     return True, lesson.strip()[:LESSON_MAX], kind, scope_type, value
@@ -231,7 +247,7 @@ def reflect(chat: Chat, ctx: Context) -> Reflection:
     if signal == 'none':
         return Reflection(ctx.episode_id, model, version, signal, False, None, None, None, None, why)
     raw = chat.complete_json(_lesson_messages(ctx, signal, why), 'lesson', LESSON_SCHEMA)
-    is_correction, lesson, kind, scope_type, scope_value = _normalise(raw)
+    is_correction, lesson, kind, scope_type, scope_value = _normalise(raw, ctx.project)
     return Reflection(ctx.episode_id, model, version, signal, is_correction, lesson, kind, scope_type, scope_value, why)
 
 

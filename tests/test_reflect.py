@@ -36,9 +36,15 @@ def point(cli_env: CliEnv, fake: FakeLLM) -> None:
     cli_env.config.write_text(f'llm_url = "{fake.url}"\nllm_model = "{MODEL}"\n')
 
 
-def seed(db: psycopg.Connection, asks: list[str], finals: list[str] | None = None, sid: str = 'sess-r') -> list[int]:
+def seed(
+    db: psycopg.Connection,
+    asks: list[str],
+    finals: list[str] | None = None,
+    sid: str = 'sess-r',
+    cwd: str | None = '/home/ryan/code/x',
+) -> list[int]:
     """One session with one episode per ask; returns the episode ids in order."""
-    s = mk_session(db, sid)
+    s = mk_session(db, sid, cwd=cwd)
     for i, ask in enumerate(asks):
         mk_turn(db, s, 2 * i, 'user', ask)
         mk_turn(db, s, 2 * i + 1, 'assistant', finals[i] if finals else f'final {i}')
@@ -258,11 +264,16 @@ def test_empty_lesson_is_refused(db: psycopg.Connection, cli_env: CliEnv, capsys
 
 
 def run_lesson(
-    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], reply: dict[str, Any], *flags: str
+    db: psycopg.Connection,
+    cli_env: CliEnv,
+    capsys: pytest.CaptureFixture[str],
+    reply: dict[str, Any],
+    *flags: str,
+    cwd: str | None = '/home/ryan/code/x',
 ) -> tuple[int, str, str]:
     fake = serve({'screen': {'signal': 'pushback', 'why': 'w'}, 'lesson': reply})
     try:
-        (e,) = seed(db, ['ask'])
+        (e,) = seed(db, ['ask'], cwd=cwd)
         point(cli_env, fake)
         return reflect_cmd(capsys, str(e), *flags)
     finally:
@@ -272,7 +283,6 @@ def run_lesson(
 @pytest.mark.parametrize(
     ('scope_type', 'value'),
     [
-        *[('repo', v) for v in ['', '   ', None, 42, ['a']]],
         ('language', ''),
         ('org', ''),
     ],
@@ -290,6 +300,66 @@ def test_scoped_lesson_without_a_place_is_refused(
     assert stored(db) == []
 
 
+@pytest.mark.parametrize('cwd', [None, '/home/ryan'], ids=['null-project', 'home-project'])
+@pytest.mark.parametrize('value', ['', '   ', None, 42, ['a'], 'other repo: notes', '/', '~'])
+def test_repo_lesson_without_a_project_needs_a_clean_name(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], cwd: str | None, value: Any
+) -> None:
+    reply = {**CORRECTION, 'scope_type': 'repo', 'scope_value': value}
+    code, _out, err = run_lesson(db, cli_env, capsys, reply, cwd=cwd)
+    assert code == 1
+    assert err.strip() == 'bdongle reflect: bad response: invalid lesson'
+    assert stored(db) == []
+
+
+@pytest.mark.parametrize('value', ['~/code/demo/sub thing: x', '', '/home/x/code/demo', 'nixos', 42])
+def test_repo_scope_comes_from_the_episode_project(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], value: Any
+) -> None:
+    reply = {**CORRECTION, 'scope_type': 'repo', 'scope_value': value}
+    code, out, _ = run_lesson(db, cli_env, capsys, reply, cwd='/home/ryan/code/demo')
+    assert code == 0
+    assert '[repo:demo]' in out
+    assert stored(db)[0][7:9] == ('repo', 'demo')
+
+
+@pytest.mark.parametrize('value', ['/srv/other-repo', '/srv/other-repo/', ' other-repo '])
+def test_repo_scope_without_a_project_reduces_the_models_value(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    reply = {**CORRECTION, 'scope_type': 'repo', 'scope_value': value}
+    code, _out, _ = run_lesson(db, cli_env, capsys, reply, cwd=None)
+    assert code == 0
+    assert stored(db)[0][7:9] == ('repo', 'other-repo')
+
+
+@pytest.mark.parametrize('cwd', ['/home/ryan/My Repo', '/home/ryan/code/a:b'])
+def test_project_derived_repo_name_is_stored_as_is(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], cwd: str
+) -> None:
+    reply = {**CORRECTION, 'scope_type': 'repo', 'scope_value': 'ignored'}
+    code, _out, _ = run_lesson(db, cli_env, capsys, reply, cwd=cwd)
+    assert code == 0
+    assert stored(db)[0][7:9] == ('repo', cwd.rsplit('/', 1)[-1])
+
+
+def test_home_project_falls_back_to_the_models_value(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reply = {**CORRECTION, 'scope_type': 'repo', 'scope_value': '/srv/other-repo'}
+    code, _out, _ = run_lesson(db, cli_env, capsys, reply, cwd='/home/ryan')
+    assert code == 0
+    assert stored(db)[0][7:9] == ('repo', 'other-repo')
+
+
+def test_repo_name() -> None:
+    assert reflect.repo_name('~/code/nixos') == 'nixos'
+    assert reflect.repo_name('~/code/braindongle/brain-dongle') == 'brain-dongle'
+    assert reflect.repo_name('/workspace/mcp-demos/figma-ai-plugin/') == 'figma-ai-plugin'
+    for none in ['~', '/', '', '  ', None, '.', '..', '~/code/x/.', '~/code/x/..']:
+        assert reflect.repo_name(none) is None
+
+
 def test_scoped_lesson_with_the_key_missing_is_refused(
     db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -300,13 +370,16 @@ def test_scoped_lesson_with_the_key_missing_is_refused(
     assert stored(db) == []
 
 
+@pytest.mark.parametrize('cwd', ['/home/ryan/code/x', None])
 def test_scope_value_is_stored_stripped(
-    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], cwd: str | None
 ) -> None:
-    code, out, _ = run_lesson(db, cli_env, capsys, {**CORRECTION, 'scope_type': 'repo', 'scope_value': ' demo '})
+    code, out, _ = run_lesson(
+        db, cli_env, capsys, {**CORRECTION, 'scope_type': 'org', 'scope_value': ' acme '}, cwd=cwd
+    )
     assert code == 0
-    assert '[repo:demo]' in out
-    assert stored(db)[0][7:9] == ('repo', 'demo')
+    assert '[org:acme]' in out
+    assert stored(db)[0][7:9] == ('org', 'acme')
 
 
 @pytest.mark.parametrize('value', ['', None, 'demo'])
