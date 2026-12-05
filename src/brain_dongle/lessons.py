@@ -15,6 +15,7 @@ EMBED_BATCH = 32
 ACTIONS = ('new', 'reinforce', 'narrow', 'replace')
 OFFERED_STATUSES = ('candidate', 'live')
 REPLACEABLE_KINDS = ('fact', 'decision')
+PROMOTE_AT = 3
 
 MERGE_SCHEMA: dict[str, Any] = {
     'type': 'object',
@@ -23,10 +24,9 @@ MERGE_SCHEMA: dict[str, Any] = {
         'lesson_id': {'type': ['integer', 'null']},
         'new_scope_type': {'type': ['string', 'null'], 'enum': [*reflect.SCOPES, None]},
         'new_scope_value': {'type': ['string', 'null']},
-        'status': {'type': 'string', 'enum': list(OFFERED_STATUSES)},
         'why': {'type': 'string'},
     },
-    'required': ['action', 'lesson_id', 'new_scope_type', 'new_scope_value', 'status', 'why'],
+    'required': ['action', 'lesson_id', 'new_scope_type', 'new_scope_value', 'why'],
     'additionalProperties': False,
 }
 MERGE_SYSTEM = (
@@ -38,8 +38,7 @@ MERGE_SYSTEM = (
     'new_scope_type and new_scope_value it should shrink to; the proposed lesson is then added as its own lesson). '
     '"replace": the proposed lesson is a fact or decision that changed, and the existing one is out of date (give its '
     'lesson_id). "new": none of these, so the proposed lesson stands on its own (lesson_id is null). '
-    'Also give status: "live" if the evidence is strong enough that an agent should follow the lesson now, '
-    'otherwise "candidate". Answer with JSON; why is one short sentence.'
+    'Answer with JSON; why is one short sentence.'
 )
 
 
@@ -127,9 +126,7 @@ class _Merge:
     action: str
     target: Lesson | None
     scope: tuple[str, str | None] | None
-    status: str
     why: str
-    forced_candidate: bool = False
 
 
 def _scope_from(reply: dict[str, Any]) -> tuple[str, str | None] | None:
@@ -154,18 +151,13 @@ def _ask_merge(chat: Chat, r: reflect.Reflection, near: list[Lesson]) -> _Merge:
             raise LLMError('bad response: invalid merge') from None
         raise
     keys = MERGE_SCHEMA['required']
-    if (
-        not all(k in reply for k in keys)
-        or reply['action'] not in ACTIONS
-        or reply['status'] not in OFFERED_STATUSES
-        or not isinstance(reply['why'], str)
-    ):
+    if not all(k in reply for k in keys) or reply['action'] not in ACTIONS or not isinstance(reply['why'], str):
         raise LLMError('bad response: invalid merge')
     scope = _scope_from(reply)
     if reply['action'] == 'narrow' and scope is not None and scope[0] == 'global':
         raise LLMError('bad response: invalid merge')
     why = reply['why'].strip()[:WHY_MAX] or None
-    action, status = reply['action'], reply['status']
+    action = reply['action']
     by_id = {found.id: found for found in near}
     lesson_id = reply['lesson_id']
     target = by_id.get(lesson_id) if type(lesson_id) is int else None
@@ -177,12 +169,11 @@ def _ask_merge(chat: Chat, r: reflect.Reflection, near: list[Lesson]) -> _Merge:
         and not (target.kind in REPLACEABLE_KINDS and r.kind in REPLACEABLE_KINDS)
     ):
         action = 'new'
-    forced = False
     if action in ('narrow', 'replace') and target is not None and _guarded(target):
-        action, forced = 'new', True
+        action = 'new'
     if action == 'new':
         target = None
-    return _Merge(action, target, scope, status, why or '', forced)
+    return _Merge(action, target, scope, why or '')
 
 
 def _event(conn: psycopg.Connection, lesson_id: int, action: str, episode_id: int, detail: str | None) -> None:
@@ -199,13 +190,11 @@ def _evidence(conn: psycopg.Connection, lesson_id: int, episode_id: int, stance:
     )
 
 
-def _insert(
-    conn: psycopg.Connection, r: reflect.Reflection, status: str, detail: str | None, supersedes: int | None = None
-) -> int:
+def _insert(conn: psycopg.Connection, r: reflect.Reflection, detail: str | None, supersedes: int | None = None) -> int:
     row = conn.execute(
         'insert into lessons (kind, rule, scope_type, scope_value, status, supersedes_id)'
-        ' values (%s, %s, %s, %s, %s, %s) returning id',
-        (r.kind, r.lesson, r.scope_type, r.scope_value, status, supersedes),
+        " values (%s, %s, %s, %s, 'candidate', %s) returning id",
+        (r.kind, r.lesson, r.scope_type, r.scope_value, supersedes),
     ).fetchone()
     assert row is not None
     lesson_id: int = row[0]
@@ -213,6 +202,14 @@ def _insert(
     _evidence(conn, lesson_id, r.episode_id, 'support')
     _event(conn, lesson_id, 'new', r.episode_id, detail)
     return lesson_id
+
+
+def _supports(conn: psycopg.Connection, lesson_id: int) -> int:
+    row = conn.execute(
+        "select count(*) from lesson_evidence where lesson_id = %s and stance = 'support'", (lesson_id,)
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
 
 
 def _supported(conn: psycopg.Connection, episode_id: int) -> bool:
@@ -246,16 +243,12 @@ def apply(
     if have is None:
         _store_vectors(conn, embedder, embed_model, {sha: r.lesson})
     near = nearest(conn, sha, embed_model)
-    remember = r.signal == 'remember'
     if not near:
-        merged = _Merge('new', None, None, 'candidate', '')
+        merged = _Merge('new', None, None, '')
         detail = None
     else:
         merged = _ask_merge(chat, r, near)
         detail = merged.why or None
-    new_status = 'live' if remember else merged.status
-    if merged.forced_candidate:
-        new_status = 'live' if remember else 'candidate'
     ep = r.episode_id
     with conn.transaction():
         # The merge call was slow: serialise applies of this episode, then re-check what it read before writing.
@@ -265,15 +258,15 @@ def apply(
         old = _lock(conn, merged.target.id) if merged.target is not None else None
         action = merged.action if old is not None else 'new'
         if old is not None and action in ('narrow', 'replace') and _guarded(old):
-            action, new_status = 'new', ('live' if remember else 'candidate')
+            action = 'new'
         if action == 'new' or old is None:
-            lesson_id = _insert(conn, r, new_status, detail)
-            return Applied('new', lesson_id, new_status)
+            lesson_id = _insert(conn, r, detail)
+            return Applied('new', lesson_id, 'candidate')
         if action == 'reinforce':
             _evidence(conn, old.id, ep, 'support')
             _event(conn, old.id, 'reinforce', ep, detail)
             status = old.status
-            if old.status == 'candidate' and not old.human_edited and (remember or merged.status == 'live'):
+            if old.status == 'candidate' and not old.human_edited and _supports(conn, old.id) >= PROMOTE_AT:
                 status = 'live'
                 _event(conn, old.id, 'promote', ep, None)
             conn.execute('update lessons set status = %s, updated_at = now() where id = %s', (status, old.id))
@@ -289,12 +282,12 @@ def apply(
                 conn.execute('update lessons set updated_at = now() where id = %s', (old.id,))
             _evidence(conn, old.id, ep, 'contradict')
             _event(conn, old.id, 'narrow', ep, _scope(*scope) if scope else 'scope unchanged')
-            lesson_id = _insert(conn, r, new_status, detail)
-            return Applied(action, lesson_id, new_status)
+            lesson_id = _insert(conn, r, detail)
+            return Applied(action, lesson_id, 'candidate')
         conn.execute("update lessons set status = 'replaced', updated_at = now() where id = %s", (old.id,))
         _event(conn, old.id, 'replace', ep, detail)
-        lesson_id = _insert(conn, r, new_status, detail, supersedes=old.id)
-        return Applied(action, lesson_id, new_status)
+        lesson_id = _insert(conn, r, detail, supersedes=old.id)
+        return Applied(action, lesson_id, 'candidate')
 
 
 class LessonNotFound(Exception):

@@ -306,7 +306,7 @@ def test_a_hand_edit_survives_a_narrow_and_is_re_embedded(env: Env) -> None:
     assert row(env.db, lid)[6] is None
     sha = embed.text_sha256(NEW_RULE)
     assert env.db.execute('select count(*) from embeddings where text_sha256 = %s', (sha,)).fetchone() == (0,)
-    env.llm.replies['merge'] = merge('narrow', lid, ('repo', 'demo'), status='live')
+    env.llm.replies['merge'] = merge('narrow', lid, ('repo', 'demo'))
     applied = run_apply(env, rb)
     assert env.db.execute(
         'select count(*) from embeddings where text_sha256 = %s and model = %s', (sha, EMBED_MODEL)
@@ -323,7 +323,7 @@ def test_a_killed_lesson_stays_killed_when_reinforced(env: Env) -> None:
     _a, b, rb = two(env)
     lid = mk_lesson(env.db, OLD_RULE, status='candidate')
     lessons.kill(env.db, lid, 'no')
-    env.llm.replies['merge'] = merge('reinforce', lid, status='live')
+    env.llm.replies['merge'] = merge('reinforce', lid)
     run_apply(env, rb)
     assert row(env.db, lid)[4] == 'killed'
     assert evidence(env.db, lid) == [(b, 'support')]

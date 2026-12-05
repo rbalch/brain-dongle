@@ -54,9 +54,9 @@ nightly: bdongle-dream 04:30, stops at 07:00, waits while anyone else uses the S
 
   A lesson Ryan has edited is never rewritten, narrowed or replaced. A conflicting rule is added as a new
   candidate instead.
-- **Promotion.** The model sets `candidate` or `live` from the evidence. A "remember this" in the ask goes
-  live at once. Ryan vetoes with `lessons kill`. Nothing serves lessons until M4, so "live" is a label for
-  now.
+- **Promotion.** New lessons start as candidates. The third supporting episode makes one live. Ryan promotes,
+  edits or kills by hand (`lessons edit`, `lessons kill`). Nothing serves lessons until M4, so "live" is a label
+  for now.
 - **Repeat correction.** A correction episode is a repeat when its lesson already had supporting evidence
   from an earlier episode in another session. The rate is repeats / corrections over a window.
 - **GPU.** `dream` runs 8 requests at a time. Before each request it reads vLLM's `/metrics`
@@ -125,8 +125,9 @@ select * from reflector_scores order by id desc limit 5;
   model is needed (Ryan, 2026-12-03; P-1203-models-are-chosen-for-quality-first).
 - **Every ready episode gets two passes,** not only the code-flagged 197. Chat pushback is the main signal
   (Ryan, 2026-12-03; grill R16).
-- **The model promotes and Ryan vetoes.** "Remember this" is live at once (Ryan, 2026-12-03; grill R13;
-  P-1203-lessons-go-live-on-the-model-s-call-and-ryan-vetoes, pending).
+- **A lesson goes live on its third supporting episode, and Ryan vetoes.** New lessons start as candidates, even
+  for "remember this"; Ryan promotes, edits or kills by hand (Ryan, 2026-12-04;
+  P-1204-lessons-go-live-on-three-sightings).
 - **A hand edit is final.** The reflector adds evidence to an edited lesson but never rewrites it (grill
   R14).
 - **The dream window is 04:30–07:00.** The job waits while anyone else uses the Spark and resumes the next

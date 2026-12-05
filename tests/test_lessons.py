@@ -40,7 +40,6 @@ def merge(
     action: str = 'new',
     lesson_id: int | None = None,
     scope: tuple[str, str] | None = None,
-    status: str = 'candidate',
     why: str = 'because',
 ) -> dict[str, Any]:
     return {
@@ -48,7 +47,6 @@ def merge(
         'lesson_id': lesson_id,
         'new_scope_type': scope[0] if scope else None,
         'new_scope_value': scope[1] if scope else None,
-        'status': status,
         'why': why,
     }
 
@@ -115,6 +113,14 @@ def snapshot(db: psycopg.Connection) -> list[list[tuple[Any, ...]]]:
     ]
 
 
+def seed_evidence(db: psycopg.Connection, lesson_id: int, rows: list[tuple[int, str]]) -> None:
+    for episode, stance in rows:
+        db.execute(
+            'insert into lesson_evidence (lesson_id, episode_id, stance) values (%s, %s, %s)',
+            (lesson_id, episode, stance),
+        )
+
+
 def merge_requests(env: Env) -> list[dict[str, Any]]:
     return [r for r in env.llm.requests if r['response_format']['json_schema']['name'] == 'merge']
 
@@ -142,24 +148,99 @@ def test_first_correction_is_new_without_a_merge_request(env: Env) -> None:
     assert events(env.db, 1) == [('new', e, None)]
 
 
-def test_remember_makes_the_new_lesson_live(env: Env) -> None:
+@pytest.mark.parametrize('signal', ['remember', 'pushback'])
+def test_a_new_lesson_is_a_candidate_whatever_its_signal(env: Env, signal: str) -> None:
     (e,) = seed(env.db, ['ask'])
-    applied = run_apply(env, refl(e, signal='remember'))
-    assert applied is not None
-    assert applied.status == 'live'
-    assert lesson_rows(env.db)[0][5] == 'live'
+    applied = run_apply(env, refl(e, signal=signal))
+    assert applied == lessons.Applied('new', 1, 'candidate')
+    assert lesson_rows(env.db)[0][5] == 'candidate'
 
 
-def test_second_correction_reinforces_and_promotes(env: Env) -> None:
-    a, b, rb = two(env)
-    run_apply(env, refl(a))
-    env.llm.replies['merge'] = merge('reinforce', 1, status='live', why='same rule again')
+def test_a_merge_new_with_near_lessons_is_a_candidate(env: Env) -> None:
+    _a, _b, rb = two(env, signal='remember')
+    mk_lesson(env.db, 'Be brief.')
+    env.llm.replies['merge'] = merge('new')
     applied = run_apply(env, rb)
-    assert applied == lessons.Applied('reinforce', 1, 'live')
-    assert [r[0] for r in lesson_rows(env.db)] == [1]
+    assert applied is not None
+    assert applied.status == 'candidate'
+    assert lesson_rows(env.db)[1][5] == 'candidate'
+
+
+def reinforcing(env: Env, count: int) -> list[int]:
+    """A fresh candidate lesson (#1) and `count` more episodes; episode ids, the first one starting the lesson."""
+    eps = seed(env.db, [f'ask {i}' for i in range(count + 1)])
+    run_apply(env, refl(eps[0]))
+    env.llm.replies['merge'] = merge('reinforce', 1, why='same rule again')
+    return eps
+
+
+def test_the_third_supporting_episode_makes_a_candidate_live(env: Env) -> None:
+    a, b, c, d = reinforcing(env, 3)
+    assert run_apply(env, refl(b)) == lessons.Applied('reinforce', 1, 'candidate')
+    assert lesson_rows(env.db)[0][5] == 'candidate'
+    assert [e[0] for e in events(env.db, 1)] == ['new', 'reinforce']
+    assert run_apply(env, refl(c, signal='remember')) == lessons.Applied('reinforce', 1, 'live')
     assert lesson_rows(env.db)[0][5] == 'live'
-    assert evidence(env.db, 1) == [(a, 'support'), (b, 'support')]
-    assert events(env.db, 1) == [('new', a, None), ('reinforce', b, 'same rule again'), ('promote', b, None)]
+    assert evidence(env.db, 1) == [(a, 'support'), (b, 'support'), (c, 'support')]
+    assert events(env.db, 1) == [
+        ('new', a, None),
+        ('reinforce', b, 'same rule again'),
+        ('reinforce', c, 'same rule again'),
+        ('promote', c, None),
+    ]
+    run_apply(env, refl(d))
+    assert [e[0] for e in events(env.db, 1)].count('promote') == 1
+    assert lesson_rows(env.db)[0][5] == 'live'
+
+
+def test_the_same_episode_applied_twice_counts_once(env: Env) -> None:
+    _a, b, _c = reinforcing(env, 2)
+    assert run_apply(env, refl(b)) is not None
+    assert run_apply(env, refl(b)) is None
+    assert lesson_rows(env.db)[0][5] == 'candidate'
+    assert env.db.execute("select count(*) from lesson_evidence where stance = 'support'").fetchone() == (2,)
+
+
+def test_a_contradiction_does_not_count_against_the_third_support(env: Env) -> None:
+    a, b, c, d = seed(env.db, ['one', 'two', 'three', 'four'])
+    lid = mk_lesson(env.db, RULE, status='candidate')
+    seed_evidence(env.db, lid, [(a, 'support'), (b, 'contradict'), (c, 'support')])
+    env.llm.replies['merge'] = merge('reinforce', lid)
+    run_apply(env, refl(d))
+    assert lesson_rows(env.db)[0][5] == 'live'
+    assert [e[0] for e in events(env.db, lid)] == ['reinforce', 'promote']
+
+
+def test_two_supports_and_a_contradiction_stay_a_candidate(env: Env) -> None:
+    a, b, c = seed(env.db, ['one', 'two', 'three'])
+    lid = mk_lesson(env.db, RULE, status='candidate')
+    seed_evidence(env.db, lid, [(a, 'support'), (b, 'contradict')])
+    env.llm.replies['merge'] = merge('reinforce', lid)
+    run_apply(env, refl(c))
+    assert lesson_rows(env.db)[0][5] == 'candidate'
+
+
+def test_the_merge_schema_and_prompt_no_longer_ask_for_a_status() -> None:
+    assert 'status' not in lessons.MERGE_SCHEMA['properties']
+    assert 'status' not in lessons.MERGE_SCHEMA['required']
+    assert 'Also give status' not in lessons.MERGE_SYSTEM
+
+
+def test_a_reply_that_still_carries_a_status_is_accepted_and_ignored(env: Env) -> None:
+    _a, _b, rb = two(env)
+    mk_lesson(env.db, 'Be brief.')
+    env.llm.replies['merge'] = {**merge('new'), 'status': 'live'}
+    applied = run_apply(env, rb)
+    assert applied is not None
+    assert applied.status == 'candidate'
+    assert lesson_rows(env.db)[1][5] == 'candidate'
+
+
+def test_a_status_in_a_reinforce_reply_does_not_promote(env: Env) -> None:
+    _a, b, _c = reinforcing(env, 2)
+    env.llm.replies['merge'] = {**merge('reinforce', 1), 'status': 'live'}
+    run_apply(env, refl(b))
+    assert lesson_rows(env.db)[0][5] == 'candidate'
     (request,) = merge_requests(env)
     text = text_of(request)
     assert RULE in text
@@ -169,7 +250,7 @@ def test_second_correction_reinforces_and_promotes(env: Env) -> None:
 def test_reinforce_keeps_a_killed_lesson_killed(env: Env) -> None:
     _a, b, rb = two(env)
     lid = mk_lesson(env.db, RULE, status='killed')
-    env.llm.replies['merge'] = merge('reinforce', lid, status='live')
+    env.llm.replies['merge'] = merge('reinforce', lid)
     run_apply(env, rb)
     assert lesson_rows(env.db)[0][5] == 'killed'
     assert evidence(env.db, lid) == [(b, 'support')]
@@ -179,16 +260,17 @@ def test_reinforce_keeps_a_killed_lesson_killed(env: Env) -> None:
 def test_reinforce_of_a_live_lesson_writes_no_promote(env: Env) -> None:
     _a, _b, rb = two(env)
     lid = mk_lesson(env.db, RULE, status='live')
-    env.llm.replies['merge'] = merge('reinforce', lid, status='live')
+    env.llm.replies['merge'] = merge('reinforce', lid)
     run_apply(env, rb)
     assert [e[0] for e in events(env.db, lid)] == ['reinforce']
 
 
 def test_reinforce_never_changes_a_human_edited_status(env: Env) -> None:
-    _a, _b, rb = two(env)
+    a, b, c = seed(env.db, ['one', 'two', 'three'])
     lid = mk_lesson(env.db, RULE, status='candidate', edited=True)
-    env.llm.replies['merge'] = merge('reinforce', lid, status='live')
-    run_apply(env, rb)
+    seed_evidence(env.db, lid, [(a, 'support'), (b, 'support')])
+    env.llm.replies['merge'] = merge('reinforce', lid)
+    run_apply(env, refl(c))
     assert lesson_rows(env.db)[0][5] == 'candidate'
     assert [e[0] for e in events(env.db, lid)] == ['reinforce']
 
@@ -223,7 +305,7 @@ def test_narrow_without_a_scope_leaves_it_and_still_adds_a_lesson(env: Env) -> N
 def test_narrow_or_replace_of_a_guarded_lesson_becomes_new(env: Env, status: str, edited: bool, action: str) -> None:
     _a, _b, rb = two(env, 'Use a cache.', kind='decision')
     lid = mk_lesson(env.db, RULE, kind='decision', status=status, edited=edited)
-    env.llm.replies['merge'] = merge(action, lid, ('repo', 'demo'), status='live')
+    env.llm.replies['merge'] = merge(action, lid, ('repo', 'demo'))
     applied = run_apply(env, rb)
     rows = lesson_rows(env.db)
     assert rows[0] == (lid, 'decision', RULE, 'global', None, status, edited, None)
@@ -234,25 +316,25 @@ def test_narrow_or_replace_of_a_guarded_lesson_becomes_new(env: Env, status: str
     assert evidence(env.db, lid) == []
 
 
-def test_remember_beats_the_guard_for_the_new_lesson(env: Env) -> None:
+def test_a_guard_reroute_adds_a_candidate_even_for_remember(env: Env) -> None:
     _a, _b, rb = two(env, 'Use a cache.', signal='remember')
     lid = mk_lesson(env.db, RULE, edited=True)
-    env.llm.replies['merge'] = merge('narrow', lid, ('repo', 'demo'), status='candidate')
+    env.llm.replies['merge'] = merge('narrow', lid, ('repo', 'demo'))
     run_apply(env, rb)
     old, new = lesson_rows(env.db)
     assert old[3:6] == ('global', None, 'live')
-    assert new[5] == 'live'
+    assert new[5] == 'candidate'
 
 
 def test_replace_of_a_decision_by_a_decision(env: Env) -> None:
     _a, b, rb = two(env, 'Use Redis.', kind='decision')
     lid = mk_lesson(env.db, 'Use Memcached.', kind='decision')
-    env.llm.replies['merge'] = merge('replace', lid, status='live', why='changed')
+    env.llm.replies['merge'] = merge('replace', lid, why='changed')
     applied = run_apply(env, rb)
     old, new = lesson_rows(env.db)
     assert old[5] == 'replaced'
     assert new[7] == lid
-    assert applied == lessons.Applied('replace', new[0], 'live')
+    assert applied == lessons.Applied('replace', new[0], 'candidate')
     assert events(env.db, lid) == [('replace', b, 'changed')]
     assert evidence(env.db, new[0]) == [(b, 'support')]
 
@@ -260,7 +342,7 @@ def test_replace_of_a_decision_by_a_decision(env: Env) -> None:
 def test_replace_of_a_behavior_is_treated_as_new(env: Env) -> None:
     _a, _b, rb = two(env, 'Use Redis.', kind='decision')
     lid = mk_lesson(env.db, 'Be brief.', kind='behavior')
-    env.llm.replies['merge'] = merge('replace', lid, status='live')
+    env.llm.replies['merge'] = merge('replace', lid)
     run_apply(env, rb)
     old, new = lesson_rows(env.db)
     assert old[5] == 'live'
@@ -270,7 +352,7 @@ def test_replace_of_a_behavior_is_treated_as_new(env: Env) -> None:
 def test_an_unoffered_lesson_id_is_treated_as_new(env: Env) -> None:
     _a, _b, rb = two(env)
     mk_lesson(env.db, 'Be brief.')
-    env.llm.replies['merge'] = merge('reinforce', 999, status='live')
+    env.llm.replies['merge'] = merge('reinforce', 999)
     applied = run_apply(env, rb)
     assert applied is not None
     assert applied.action == 'new'
@@ -290,8 +372,6 @@ def test_a_missing_lesson_id_is_treated_as_new(env: Env) -> None:
     'reply',
     [
         merge('merge-them'),
-        merge('new', status='maybe'),
-        {k: v for k, v in merge().items() if k != 'status'},
         {k: v for k, v in merge().items() if k != 'why'},
     ],
 )
@@ -467,11 +547,11 @@ def test_a_failing_merge_keeps_the_reflection_and_a_later_run_applies_it(
     assert err.strip() == 'bdongle reflect: HTTP 500'
     assert reflect.get(db, b, MODEL) is not None
     assert len(lesson_rows(db)) == 1
-    env.llm.replies['merge'] = merge('reinforce', 1, status='live')
+    env.llm.replies['merge'] = merge('reinforce', 1)
     configure(cli_env, env.llm, env.emb)
     code, out, _ = run(capsys, 'reflect', str(b))
     assert code == 0
-    assert out.splitlines()[-1] == 'lesson reinforce #1 (live)'
+    assert out.splitlines()[-1] == 'lesson reinforce #1 (candidate)'
 
 
 def test_an_invalid_merge_reply_under_reflect_exits_one(
@@ -537,10 +617,11 @@ def test_lessons_list_filters_orders_and_hides(
 def test_lessons_show_prints_events_and_evidence(
     db: psycopg.Connection, cli_env: CliEnv, env: Env, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    a, b, rb = two(env)
+    a, b, c = seed(db, ['one', 'two', 'three'])
     run_apply(env, refl(a))
-    env.llm.replies['merge'] = merge('reinforce', 1, status='live', why='same\x1b[31m rule')
-    run_apply(env, rb)
+    env.llm.replies['merge'] = merge('reinforce', 1, why='same\x1b[31m rule')
+    run_apply(env, refl(b))
+    run_apply(env, refl(c))
     db.execute('update lessons set human_edited = true where id = 1')
     code, out, _ = run(capsys, 'lessons', 'show', '1')
     assert code == 0
@@ -553,11 +634,12 @@ def test_lessons_show_prints_events_and_evidence(
     assert [line[17:] for line in ev] == [
         f'new episode {a}',
         f'reinforce episode {b}: same rule',
-        f'promote episode {b}',
+        f'reinforce episode {c}: same rule',
+        f'promote episode {c}',
     ]
     assert '\x1b' not in out
     tail = lines[last + 1 :]
-    assert [t[:2] for t in tail] == ['+ ', '+ ']
+    assert [t[:2] for t in tail] == ['+ ', '+ ', '+ ']
     assert tail[0][2:].startswith(f'{a} ')
 
 
@@ -620,7 +702,7 @@ def test_prompt_on_a_stored_correction_shows_the_merge_and_no_false_note(
     a, b = seed(db, ['first ask', 'second ask'])
     run_apply(env, refl(a))
     reflect.save(db, refl(b))
-    env.llm.replies['merge'] = merge('reinforce', 1, status='live')
+    env.llm.replies['merge'] = merge('reinforce', 1)
     configure(cli_env, env.llm, env.emb)
     code, out, _ = run(capsys, 'reflect', str(b), '--prompt')
     assert code == 0
@@ -656,7 +738,7 @@ def after_merge(monkeypatch: pytest.MonkeyPatch, change: Any) -> None:
 def test_a_lesson_killed_during_the_merge_call_is_guarded(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     _a, _b, rb = two(env, 'Use a cache.')
     lid = mk_lesson(env.db, RULE)
-    env.llm.replies['merge'] = merge('narrow', lid, ('repo', 'demo'), status='live')
+    env.llm.replies['merge'] = merge('narrow', lid, ('repo', 'demo'))
     after_merge(monkeypatch, lambda: env.db.execute("update lessons set status = 'killed' where id = %s", (lid,)))
     applied = run_apply(env, rb)
     old, new = lesson_rows(env.db)
@@ -668,7 +750,7 @@ def test_a_lesson_killed_during_the_merge_call_is_guarded(env: Env, monkeypatch:
 def test_a_lesson_hand_edited_during_the_merge_call_keeps_its_status(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     _a, _b, rb = two(env)
     lid = mk_lesson(env.db, RULE, status='candidate')
-    env.llm.replies['merge'] = merge('reinforce', lid, status='live')
+    env.llm.replies['merge'] = merge('reinforce', lid)
     after_merge(monkeypatch, lambda: env.db.execute('update lessons set human_edited = true where id = %s', (lid,)))
     run_apply(env, rb)
     assert lesson_rows(env.db)[0][5] == 'candidate'
@@ -693,22 +775,25 @@ def test_an_episode_applied_during_the_merge_call_writes_nothing(env: Env, monke
     assert snapshot(env.db) == seen[0]
 
 
-def test_remember_promotes_a_reinforced_candidate_whatever_the_model_says(env: Env) -> None:
-    _a, _b, rb = two(env, signal='remember')
+def test_the_third_support_promotes_a_seeded_candidate(env: Env) -> None:
+    a, b, c = seed(env.db, ['one', 'two', 'three'])
     lid = mk_lesson(env.db, RULE, status='candidate')
-    env.llm.replies['merge'] = merge('reinforce', lid, status='candidate')
-    applied = run_apply(env, rb)
+    seed_evidence(env.db, lid, [(a, 'support'), (b, 'support')])
+    env.llm.replies['merge'] = merge('reinforce', lid)
+    applied = run_apply(env, refl(c))
     assert applied == lessons.Applied('reinforce', lid, 'live')
     assert [e[0] for e in events(env.db, lid)] == ['reinforce', 'promote']
 
 
 @pytest.mark.parametrize('status,edited', [('killed', False), ('replaced', False), ('candidate', True)])
-def test_remember_never_overrides_a_veto_or_a_hand_edit(env: Env, status: str, edited: bool) -> None:
-    _a, _b, rb = two(env, signal='remember')
+def test_three_supports_never_override_a_veto_or_a_hand_edit(env: Env, status: str, edited: bool) -> None:
+    a, b, c = seed(env.db, ['one', 'two', 'three'])
     lid = mk_lesson(env.db, RULE, status=status, edited=edited)
-    env.llm.replies['merge'] = merge('reinforce', lid, status='live')
-    run_apply(env, rb)
+    seed_evidence(env.db, lid, [(a, 'support'), (b, 'support')])
+    env.llm.replies['merge'] = merge('reinforce', lid)
+    run_apply(env, refl(c, signal='remember'))
     assert lesson_rows(env.db)[0][5] == status
+    assert 'promote' not in [e[0] for e in events(env.db, lid)]
 
 
 def _threaded(env: Env, rb: reflect.Reflection) -> tuple[threading.Thread, list[Any]]:
@@ -743,7 +828,7 @@ def test_a_target_killed_by_another_connection_is_locked_and_reread(env: Env, te
     _a, _b, rb = two(env, 'Use a cache.')
     lid = mk_lesson(env.db, RULE)
     lessons.ensure_embedded(env.db, env.embedder, EMBED_MODEL)
-    env.llm.replies['merge'] = merge('narrow', lid, ('repo', 'demo'), status='live')
+    env.llm.replies['merge'] = merge('narrow', lid, ('repo', 'demo'))
     other = psycopg.connect(schema_url(test_schema))
     try:
         other.execute("update lessons set status = 'killed' where id = %s", (lid,))
@@ -770,3 +855,41 @@ def test_reflect_prints_the_action_taken_for_a_narrow(
     code, out, _ = run(capsys, 'reflect', str(b))
     assert code == 0
     assert out.splitlines()[-1] == 'lesson narrow #2 (candidate)'
+
+
+def test_lessons_list_shows_candidate_after_two_and_live_after_three_as_in_try_it(
+    db: psycopg.Connection, cli_env: CliEnv, env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b, c = seed(db, ['one', 'two', 'three'])
+    configure(cli_env, env.llm, env.emb)
+    env.llm.replies['merge'] = merge('reinforce', 1)
+    for ep in (a, b):
+        reflect.save(db, refl(ep))
+        assert run(capsys, 'reflect', str(ep))[0] == 0
+    assert run(capsys, 'lessons', 'list')[1].splitlines() == [f'#1 candidate behavior [global] {RULE} (+2/-0)']
+    reflect.save(db, refl(c))
+    assert run(capsys, 'reflect', str(c))[0] == 0
+    assert run(capsys, 'lessons', 'list')[1].splitlines() == [f'#1 live behavior [global] {RULE} (+3/-0)']
+
+
+def test_supports_are_counted_after_the_lesson_lock(env: Env, test_schema: str) -> None:
+    a, b, c = seed(env.db, ['one', 'two', 'three'])
+    lid = mk_lesson(env.db, RULE, status='candidate')
+    seed_evidence(env.db, lid, [(a, 'support')])
+    lessons.ensure_embedded(env.db, env.embedder, EMBED_MODEL)
+    env.llm.replies['merge'] = merge('reinforce', lid)
+    other = psycopg.connect(schema_url(test_schema))
+    try:
+        other.execute('select id from lessons where id = %s for update', (lid,))
+        thread, out = _threaded(env, refl(c))
+        time.sleep(1)
+        other.execute(
+            "insert into lesson_evidence (lesson_id, episode_id, stance) values (%s, %s, 'support')", (lid, b)
+        )
+        other.commit()
+    finally:
+        other.close()
+    thread.join(timeout=30)
+    assert out == [lessons.Applied('reinforce', lid, 'live')]
+    assert lesson_rows(env.db)[0][5] == 'live'
+    assert [e[0] for e in events(env.db, lid)] == ['reinforce', 'promote']
