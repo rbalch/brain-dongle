@@ -54,9 +54,9 @@ nightly: bdongle-dream 04:30, stops at 07:00, waits while anyone else uses the S
 
   A lesson Ryan has edited is never rewritten, narrowed or replaced. A conflicting rule is added as a new
   candidate instead.
-- **Promotion.** The model sets `candidate` or `live` from the evidence. A "remember this" in the ask goes
-  live at once. Ryan vetoes with `lessons kill`. Nothing serves lessons until M4, so "live" is a label for
-  now.
+- **Promotion.** New lessons start as candidates. The third supporting episode makes one live. Ryan promotes,
+  edits or kills by hand (`lessons edit`, `lessons kill`). Nothing serves lessons until M4, so "live" is a label
+  for now.
 - **Repeat correction.** A correction episode is a repeat when its lesson already had supporting evidence
   from an earlier episode in another session. The rate is repeats / corrections over a window.
 - **GPU.** `dream` runs 8 requests at a time. Before each request it reads vLLM's `/metrics`
@@ -125,8 +125,9 @@ select * from reflector_scores order by id desc limit 5;
   model is needed (Ryan, 2026-12-03; P-1203-models-are-chosen-for-quality-first).
 - **Every ready episode gets two passes,** not only the code-flagged 197. Chat pushback is the main signal
   (Ryan, 2026-12-03; grill R16).
-- **The model promotes and Ryan vetoes.** "Remember this" is live at once (Ryan, 2026-12-03; grill R13;
-  P-1203-lessons-go-live-on-the-model-s-call-and-ryan-vetoes, pending).
+- **A lesson goes live on its third supporting episode, and Ryan vetoes.** New lessons start as candidates, even
+  for "remember this"; Ryan promotes, edits or kills by hand (Ryan, 2026-12-04;
+  P-1204-lessons-go-live-on-three-sightings).
 - **A hand edit is final.** The reflector adds evidence to an edited lesson but never rewrites it (grill
   R14).
 - **The dream window is 04:30–07:00.** The job waits while anyone else uses the Spark and resumes the next
@@ -149,6 +150,7 @@ select * from reflector_scores order by id desc limit 5;
 | DR-06 | `bdongle dream`: batch, window, GPU yield, status lines | DR-04 | `dream --limit 50 --until <+15 min>`; `status` |
 | DR-07 | `bdongle recap` and the `dream_behind` alert | DR-06 | `recap --dry-run` after a dream; `alert --dry-run` |
 | DR-08 | NixOS dream timer and recap | DR-07 | `nix flake check`; the module renders the timer |
+| DR-09 | Fix: a scoped lesson needs a place; only an explicit `global` applies everywhere | DR-02 | `reflect` an episode whose lesson names no place; it is refused |
 
 - DR-01 and DR-02 can run in parallel.
 - After DR-02, DR-04 can start. DR-03 starts once both DR-01 and DR-02 merge.
@@ -171,6 +173,10 @@ select * from reflector_scores order by id desc limit 5;
 - How many lessons a night is too many for the recap. It caps at 30 lesson lines plus `… and <n> more`, because
   the first backfill nights could produce hundreds (Ryan, after the first week).
 - Pass-1 cost: if the backfill is too slow, a regex prefilter for pass 1 is the fallback (Ryan, after DR-06).
+- Type guards on untrusted fields (F-1202-untrusted-field-stored-without-a-type-guard, at three sightings) graduate
+  through a shared field reader first (P-1203-type-guards-graduate-through-a-shared-helper). The draft is
+  `tasks/m3-dream/fixes/DR-10-shared-field-reader.md`, held: it touches the M1 parsers and the Slack client, so
+  Ryan confirms its scope before it runs.
 
 ## Epic branch
 

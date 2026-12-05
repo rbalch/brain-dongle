@@ -28,6 +28,8 @@ class Config:
     secrets_credential: str | None = None
     embed_url: str | None = None
     embed_model: str | None = None
+    llm_url: str | None = None
+    llm_model: str | None = None
     hosts: dict[str, HostConfig] = field(default_factory=dict)
 
 
@@ -98,6 +100,8 @@ def load(path: Path | None = None) -> Config:
             'secrets_credential',
             'embed_url',
             'embed_model',
+            'llm_url',
+            'llm_model',
             'hosts',
         },
         'top level',
@@ -126,6 +130,14 @@ def load(path: Path | None = None) -> Config:
         raise ValueError('config key embed_url must be an http:// or https:// URL with a host')
     if embed_url and not embed_url.endswith('/'):
         embed_url += '/'
+    llm_url = _string(data, 'llm_url', '')
+    llm_model = _string(data, 'llm_model', '')
+    if bool(llm_url) != bool(llm_model):
+        raise ValueError('llm_url and llm_model must be set together (one is missing or empty)')
+    if llm_url and not _http_with_host(llm_url):
+        raise ValueError('config key llm_url must be an http:// or https:// URL with a host')
+    if llm_url and not llm_url.endswith('/'):
+        llm_url += '/'
     database_url = _string(data, 'database_url', defaults.database_url)
     return Config(
         database_url=os.environ.get('BDONGLE_DATABASE_URL') or database_url,
@@ -137,5 +149,7 @@ def load(path: Path | None = None) -> Config:
         secrets_credential=secrets_credential or None,
         embed_url=embed_url or None,
         embed_model=embed_model or None,
+        llm_url=llm_url or None,
+        llm_model=llm_model or None,
         hosts={name: _host(name, table) for name, table in hosts.items()},
     )
