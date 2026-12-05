@@ -62,6 +62,12 @@ def reset_schema(conn: psycopg.Connection) -> None:
     assert name.startswith('t_'), f'refusing to reset schema {name!r}'
     conn.execute(sql.SQL('drop schema if exists {} cascade').format(sql.Identifier(name)))
     conn.execute(sql.SQL('create schema {}').format(sql.Identifier(name)))
+    _stamp(conn, name)
+
+
+def _stamp(conn: psycopg.Connection, name: str) -> None:
+    """Record the schema's creation time so `_drop_stale_schemas` can sweep it if a worker dies."""
+    conn.execute(sql.SQL('comment on schema {} is {}').format(sql.Identifier(name), sql.Literal(str(int(time.time())))))
 
 
 def _drop_stale_schemas(admin: psycopg.Connection) -> None:
@@ -82,9 +88,7 @@ def _new_schema() -> str:
     name = f't_{os.getpid()}_{secrets.token_hex(3)}'
     with connect(base_url()) as admin:
         admin.execute(sql.SQL('create schema {}').format(sql.Identifier(name)))
-        admin.execute(
-            sql.SQL('comment on schema {} is {}').format(sql.Identifier(name), sql.Literal(str(int(time.time()))))
-        )
+        _stamp(admin, name)
     return name
 
 
