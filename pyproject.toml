@@ -1,6 +1,6 @@
 [project]
 name = "brain-dongle"
-version = "0.4.0"
+version = "0.5.0"
 description = "Puts Ryan's working context in a local database and model: collectors, store, and agent tools."
 readme = "README.md"
 requires-python = ">=3.13,<3.14"

@@ -3,4 +3,4 @@
 Placeholder. This package exists now so the fitness controls have a tree to scan.
 """
 
-__version__ = '0.4.0'
+__version__ = '0.5.0'
