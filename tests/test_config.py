@@ -205,3 +205,40 @@ def test_embed_url_error_does_not_echo_credentials(tmp_path: Path) -> None:
         load(write(tmp_path, 'embed_url = "ftp://user:pw@h/"\nembed_model = "m"\n'))
     assert 'pw' not in str(caught.value)
     assert 'user' not in str(caught.value)
+
+
+def test_llm_keys_default_none(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, ''))
+    assert cfg.llm_url is None
+    assert cfg.llm_model is None
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        'llm_url = "http://h/v1/"\n',
+        'llm_model = "m"\n',
+        'llm_url = "http://h/v1/"\nllm_model = ""\n',
+    ],
+    ids=['url-alone', 'model-alone', 'url-with-empty-model'],
+)
+def test_llm_one_without_the_other(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValueError, match=r'^llm_url and llm_model must be set together \(one is missing or empty\)$'):
+        load(write(tmp_path, text))
+
+
+def test_llm_url_needs_http(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r'^config key llm_url must be an http:// or https:// URL with a host$'):
+        load(write(tmp_path, 'llm_url = "ftp://h/v1/"\nllm_model = "m"\n'))
+
+
+def test_llm_empty_strings_are_unset(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, 'llm_url = ""\nllm_model = ""\n'))
+    assert cfg.llm_url is None
+    assert cfg.llm_model is None
+
+
+def test_llm_url_slash_is_appended(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, 'llm_url = "http://127.0.0.1:8081/v1"\nllm_model = "m"\n'))
+    assert cfg.llm_url == 'http://127.0.0.1:8081/v1/'
+    assert cfg.llm_model == 'm'

@@ -1,6 +1,6 @@
 # NixOS module on brain-dongle: hourly `bdongle pull --all` (01:00-06:00) from the hosts that set `pull`,
 # then nightly `db migrate`, `ingest`, `episodes build` and `alert`, and (with an embedder configured)
-# `embed` an hour later.
+# `embed` an hour later, then (with an LLM too) `dream` at 04:30 until 07:00 and a Slack `recap`.
 # Imported as inputs.braindongle.nixosModules.default, like ouija.
 self:
 { config, lib, pkgs, ... }:
@@ -25,6 +25,8 @@ let
   pulling = lib.any (h: h.pull != null) (lib.attrValues cfg.hosts);
   pullUnit = "bdongle-pull.service";
   embedding = cfg.embedUrl != null && cfg.embedModel != null;
+  dreaming = embedding && cfg.llmUrl != null && cfg.llmModel != null;
+  recapping = dreaming && cfg.secretsFile != null && cfg.slackChannel != null;
   hhmm = lib.types.strMatching "([01][0-9]|2[0-3]):[0-5][0-9]";
   pullTarget = lib.types.addCheck lib.types.str
     (v: v == "local" || lib.hasPrefix "ssh://" v) // {
@@ -48,6 +50,12 @@ let
   ''
   + lib.optionalString (cfg.embedModel != null) ''
     embed_model = ${q cfg.embedModel}
+  ''
+  + lib.optionalString (cfg.llmUrl != null) ''
+    llm_url = ${q cfg.llmUrl}
+  ''
+  + lib.optionalString (cfg.llmModel != null) ''
+    llm_model = ${q cfg.llmModel}
   ''
   + hostTables;
 in
@@ -80,6 +88,27 @@ in
       default = "04:00";
       description = "Local time of day (HH:MM) to run `bdongle embed`, after the nightly ingest.";
     };
+    llmUrl = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "https?://.+");
+      default = null;
+      example = "http://spark.invalid:8081/v1/";
+      description = "Base URL of the LLM server `bdongle dream` uses. Set together with llmModel, and needs the embedder; null turns dreaming off.";
+    };
+    llmModel = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching ".+");
+      default = null;
+      description = "Model name sent to the LLM server. Set together with llmUrl.";
+    };
+    dreamTime = lib.mkOption {
+      type = hhmm;
+      default = "04:30";
+      description = "Local time of day (HH:MM) to start `bdongle dream`, after the nightly embed.";
+    };
+    dreamUntil = lib.mkOption {
+      type = hhmm;
+      default = "07:00";
+      description = "Local time of day (HH:MM) the dream stops, so it yields the Spark to Ryan.";
+    };
     hosts = lib.mkOption {
       type = lib.types.attrsOf (lib.types.submodule {
         options.maxSilentNights = lib.mkOption {
@@ -110,7 +139,7 @@ in
       default = null;
       description = ''
         Path to the root-owned 0600 TOML secrets file (Slack tokens). systemd reads it as root and
-        passes it to the alert unit and the bdongle-slack unit only, with LoadCredential. Never read at eval time. While the alert
+        passes it to the alert unit, the recap unit and the bdongle-slack unit only, with LoadCredential. Never read at eval time. While the alert
         unit runs (a few seconds nightly), and for as long as bdongle-slack runs, other processes of
         the same user may be able to read its credentials directory.
       '';
@@ -152,10 +181,20 @@ in
 
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
-    assertions = [{
-      assertion = (cfg.embedUrl == null) == (cfg.embedModel == null);
-      message = "services.bdongle-ingest.embedUrl and embedModel must be set together (config load rejects one without the other).";
-    }];
+    assertions = [
+      {
+        assertion = (cfg.embedUrl == null) == (cfg.embedModel == null);
+        message = "services.bdongle-ingest.embedUrl and embedModel must be set together (config load rejects one without the other).";
+      }
+      {
+        assertion = (cfg.llmUrl == null) == (cfg.llmModel == null);
+        message = "services.bdongle-ingest.llmUrl and llmModel must be set together (config load rejects one without the other).";
+      }
+      {
+        assertion = cfg.llmUrl == null || cfg.embedUrl != null;
+        message = "services.bdongle-ingest.llmUrl needs embedUrl set: dreaming embeds lessons.";
+      }
+    ];
     environment.systemPackages = [ bdongle ];
     environment.etc."bdongle/config.toml".text = configText;
 
@@ -203,6 +242,45 @@ in
       };
     };
     }
+    (lib.mkIf dreaming {
+      # Dreams run in the Ryan-free window only: no Persistent, so a boot never starts a daytime run.
+      systemd.services.bdongle-dream = {
+        description = "Dream: reflect on new braindongle episodes into lessons";
+        after = [ "postgresql.service" "network-online.target" "bdongle-embed.service" ];
+        wants = [ "postgresql.service" "network-online.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.user;
+          ExecStart = "${exe} dream --until ${cfg.dreamUntil}";
+        };
+      } // lib.optionalAttrs recapping {
+        # A failed night still reports what changed.
+        onSuccess = [ "bdongle-recap.service" ];
+        onFailure = [ "bdongle-recap.service" ];
+      };
+      systemd.timers.bdongle-dream = {
+        description = "Nightly bdongle dream";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnCalendar = "*-*-* ${cfg.dreamTime}:00";
+          Persistent = false;
+        };
+      };
+    })
+    (lib.mkIf recapping {
+      # Not a template: recap needs no MONITOR_* variables.
+      systemd.services.bdongle-recap = {
+        description = "Post the braindongle dream recap to Slack";
+        after = [ "postgresql.service" "network-online.target" ];
+        wants = [ "postgresql.service" "network-online.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.user;
+          ExecStart = "${exe} recap";
+          LoadCredential = "secrets:${cfg.secretsFile}";
+        };
+      };
+    })
     (lib.mkIf (cfg.secretsFile != null && cfg.slackChannel != null && cfg.slackAllowedUsers != [ ]) {
       systemd.services.bdongle-slack = {
         description = "braindongle Slack bot (Socket Mode)";

@@ -7,13 +7,14 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import secrets, slack
+from brain_dongle import dream, secrets, slack
 from brain_dongle.config import Config
 
 WINDOW = timedelta(hours=26)
 UNFINISHED_AFTER = timedelta(hours=6)
 NIGHT = timedelta(hours=24)
 EMBED_GRACE = timedelta(hours=48)
+DREAM_GRACE = timedelta(hours=48)
 TEXT_CAP = 200
 
 
@@ -122,6 +123,19 @@ def collect(
         if waiting is not None and waiting[0] > 0:
             since = waiting[1].astimezone(UTC).date().isoformat()
             found.append(Alert('embed_behind', None, f'embedding behind: {waiting[0]} episodes waiting since {since}'))
+    if cfg.llm_model:
+        ready = dream.ready_count(conn, cfg.llm_model, now)
+        if ready > 0:
+            row = conn.execute(
+                "select max(started_at) from dream_runs where model = %s and (reflected > 0 or status = 'ok')",
+                (cfg.llm_model,),
+            ).fetchone()
+            last = row[0] if row else None
+            if last is None or last < now - DREAM_GRACE:
+                day = 'never' if last is None else last.astimezone(UTC).date().isoformat()
+                found.append(
+                    Alert('dream_behind', None, f'dreaming stuck: {ready} episodes waiting, last progress {day}')
+                )
     return found
 
 
