@@ -54,8 +54,11 @@ lint: ## Ruff lint + format check + ty type check
 	uv run ruff format --check .
 	uv run ty check
 
-test: ## Run the test suite
-	uv run pytest -q
+# Parallel workers (pytest-xdist). Capped locally so a run leaves the box's other cores free; CI passes auto.
+TEST_WORKERS ?= 8
+
+test: ## Run the test suite in parallel (TEST_WORKERS=8 by default; TEST_WORKERS=0 runs it serially)
+	uv run pytest -q -n $(TEST_WORKERS)
 
 check: ## The single gate: controls -> views --check -> governance -> ledger entries -> tests
 	$(MAKE) controls

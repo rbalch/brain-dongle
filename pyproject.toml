@@ -16,6 +16,7 @@ bdongle = "brain_dongle.cli:main"
 [dependency-groups]
 dev = [
     "pytest>=8.4.0",
+    "pytest-xdist>=3.8",
     "pyyaml>=6.0.0",
     "ruff>=0.15.0",
     "ty>=0.0.14",
