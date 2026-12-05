@@ -81,7 +81,8 @@ jobs:
         run: make entries-check
 
       - name: Tests
-        run: make test
+        # One xdist worker per vCPU; each worker migrates its own schema once.
+        run: make test TEST_WORKERS=auto
 
   nix:
     name: nix flake check
