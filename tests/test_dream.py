@@ -101,7 +101,7 @@ def reflected_ids(db: psycopg.Connection) -> list[int]:
 def test_parallel_same_lesson_gives_one_lesson_with_two_supports(env: Env) -> None:
     a, b = seed_many(env.db, 2)
     env.llm.delay = 0.3
-    env.llm.replies['merge'] = merge('reinforce', 1, status='live', why='same rule')
+    env.llm.replies['merge'] = merge('reinforce', 1, why='same rule')
     result = go(env, concurrency=2)
     assert env.llm.max_in_flight == 2
     assert (result.reflected, result.new, result.reinforced) == (2, 1, 1)
@@ -153,7 +153,7 @@ def test_narrow_and_replace_are_counted_from_the_action_taken(env: Env, action: 
 
 def test_failed_merge_keeps_the_reflection_and_catch_up_applies_it(env: Env) -> None:
     a, b = seed_many(env.db, 2)
-    env.llm.replies['merge'] = merge('reinforce', 1, status='live')
+    env.llm.replies['merge'] = merge('reinforce', 1)
     env.llm.fail_from = 5  # ep a: screen, lesson (apply is new, no merge); ep b: screen, lesson, merge fails
     with pytest.raises(dream.DreamFailed) as caught:
         go(env)
@@ -210,7 +210,7 @@ def test_oldest_started_first_then_id(quiet: Env) -> None:
 
 def test_a_correction_with_a_reinforce_merge(env: Env) -> None:
     a, b = seed_many(env.db, 2)
-    env.llm.replies['merge'] = merge('reinforce', 1, status='live')
+    env.llm.replies['merge'] = merge('reinforce', 1)
     result = go(env)
     assert (result.reflected, result.pushback, result.corrections) == (2, 2, 2)
     assert (result.new, result.reinforced, result.narrowed, result.replaced) == (1, 1, 0, 0)
@@ -231,7 +231,7 @@ def test_a_remember_lesson_is_not_a_correction_but_still_merges(db: psycopg.Conn
     e = build(db, replies={'screen': {'signal': 'remember', 'why': 'w'}, 'lesson': CORRECTION})
     try:
         a, b = seed_many(db, 2)
-        e.llm.replies['merge'] = merge('reinforce', 1, status='live')
+        e.llm.replies['merge'] = merge('reinforce', 1)
         result = go(e)
         assert (result.reflected, result.pushback, result.corrections) == (2, 2, 0)
         assert (result.new, result.reinforced) == (1, 1)
