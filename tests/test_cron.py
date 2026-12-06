@@ -52,6 +52,8 @@ def test_month_names() -> None:
         '* * * * xyz',
         '-1 * * * *',
         '* * * * mon-',
+        '*/ * * * *',
+        '² * * * *',
     ],
 )
 def test_bad_patterns(text: str) -> None:

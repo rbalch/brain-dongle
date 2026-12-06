@@ -4,7 +4,7 @@ import os
 import re
 import tomllib
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -12,6 +12,9 @@ from urllib.parse import urlsplit
 from brain_dongle import cron
 
 DEFAULT_PATH = Path('/etc/bdongle/config.toml')
+
+
+SKIP_LOOKBACK = timedelta(days=14)
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,23 @@ class HostConfig:
         """The first skip pattern `when` falls in (read as local time), or None."""
         local = when.astimezone()
         return next((pattern for pattern in self.skip if pattern.matches(local)), None)
+
+    def expected_time(self, since: datetime, until: datetime) -> timedelta:
+        """Time between `since` and `until` outside every skip pattern, sampled per minute over the last 14 days.
+
+        Anything older than 14 days counts in full: a host that quiet is overdue whatever its patterns say.
+        """
+        if not self.skip or until <= since:
+            return max(until - since, timedelta(0))
+        start = max(since, until - SKIP_LOOKBACK)
+        minute = timedelta(minutes=1)
+        sampled = 0
+        when = start
+        while when < until:
+            if self.skipped(when) is None:
+                sampled += 1
+            when += minute
+        return (start - since) + sampled * minute
 
 
 @dataclass(frozen=True)

@@ -124,8 +124,8 @@ in
           example = [ "* * * * sat,sun" ];
           description = ''
             Five-field cron patterns (minute hour day month weekday, local time). While one matches,
-            `bdongle pull --all` skips the host and the nightly alert does not call it silent.
-            The 01:00-06:00 pulls of Friday night fall on Saturday.
+            `bdongle pull` skips the host (unless --force), and the nightly alert does not count that
+            time toward maxSilentNights. The 01:00-06:00 pulls of Friday night fall on Saturday.
           '';
         };
         options.pull = lib.mkOption {

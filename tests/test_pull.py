@@ -464,6 +464,9 @@ def test_all_skips_host_whose_pattern_matches(
     assert cli.main(['pull', '--all']) == 0
     assert [r[0] for r in attempts(db)] == ['hostA']
     assert 'hostW: skipped (skip "* * * * *")' in capsys.readouterr().out
+    assert cli.main(['pull', 'hostW']) == 0
+    assert 'hostW: skipped (skip "* * * * *")' in capsys.readouterr().out
+    assert [r[0] for r in attempts(db)] == ['hostA']
     assert cli.main(['pull', 'hostW', '--force']) == 0
     assert [r[0] for r in attempts(db)] == ['hostA', 'hostW']
 

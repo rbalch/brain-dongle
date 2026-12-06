@@ -1,3 +1,5 @@
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -254,3 +256,25 @@ def test_host_skip_patterns(tmp_path: Path) -> None:
 def test_host_skip_rejects_bad_values(tmp_path: Path, value: str) -> None:
     with pytest.raises(ValueError, match=r'skip in \[hosts\.x1\]'):
         load(write(tmp_path, f'[hosts.x1]\nskip = {value}\n'))
+
+
+def test_skip_reads_local_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    host = load(write(tmp_path, '[hosts.x1]\nskip = ["* * * * sat,sun"]\n')).hosts['x1']
+    monkeypatch.setenv('TZ', 'America/New_York')
+    time.tzset()
+    try:
+        assert host.skipped(datetime(2026, 12, 5, 3, 0, tzinfo=UTC)) is None  # Friday 22:00 in New York
+        assert host.skipped(datetime(2026, 12, 5, 6, 0, tzinfo=UTC)) is not None  # Saturday 01:00
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_expected_time_leaves_out_skipped_time(tmp_path: Path) -> None:
+    host = load(write(tmp_path, '[hosts.x1]\nskip = ["* 0-11 * * *"]\n')).hosts['x1']
+    since = datetime(2026, 12, 5, 0, 0).astimezone()
+    assert host.expected_time(since, since + timedelta(days=2)) == timedelta(hours=24)
+    assert host.expected_time(since, since) == timedelta(0)
+    assert load(write(tmp_path, '[hosts.x1]\n')).hosts['x1'].expected_time(since, since + timedelta(days=40)) == (
+        timedelta(days=40)
+    )

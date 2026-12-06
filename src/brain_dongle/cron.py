@@ -51,7 +51,7 @@ def _value(token: str, names: dict[str, int], text: str) -> int:
     lowered = token.lower()
     if lowered in names:
         return names[lowered]
-    if not token.isdigit():
+    if not (token.isascii() and token.isdigit()):
         raise ValueError(f'cron pattern {text!r}: bad value {token!r}')
     return int(token)
 
@@ -61,8 +61,8 @@ def _field(part: str, low: int, high: int, names: dict[str, int], text: str) -> 
     for item in part.split(','):
         span, _, step_text = item.partition('/')
         step = 1
-        if step_text:
-            if not step_text.isdigit() or int(step_text) == 0:
+        if '/' in item:
+            if not (step_text.isascii() and step_text.isdigit()) or int(step_text) == 0:
                 raise ValueError(f'cron pattern {text!r}: bad step in {item!r}')
             step = int(step_text)
         if span == '*':
