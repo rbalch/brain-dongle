@@ -278,3 +278,10 @@ def test_expected_time_leaves_out_skipped_time(tmp_path: Path) -> None:
     assert load(write(tmp_path, '[hosts.x1]\n')).hosts['x1'].expected_time(since, since + timedelta(days=40)) == (
         timedelta(days=40)
     )
+
+
+def test_expected_time_counts_old_time_in_full(tmp_path: Path) -> None:
+    """A pattern cannot hide an outage longer than the lookback: time before it counts as silent."""
+    host = load(write(tmp_path, '[hosts.x1]\nskip = ["* * * * *"]\n')).hosts['x1']
+    until = datetime(2026, 12, 25, 0, 0).astimezone()
+    assert host.expected_time(until - timedelta(days=20), until) == timedelta(days=6)
