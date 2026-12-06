@@ -453,3 +453,24 @@ def test_local_exit_255_is_never_unreachable(
     assert len(calls) == 3
     assert beat(cli_env, 'hostA')['sources']['claude']['status'] == 'error'
     assert attempts(db)[0][1] == 'failed'
+
+
+def test_all_skips_host_whose_pattern_matches(
+    cli_env: CliEnv, db: psycopg.Connection, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_config(cli_env, {'hostA': 'local', 'hostW': 'local'})
+    with cli_env.config.open('a') as f:
+        f.write('skip = ["* * * * *"]\n')  # appended to the last table: hostW, skipped at every minute
+    assert cli.main(['pull', '--all']) == 0
+    assert [r[0] for r in attempts(db)] == ['hostA']
+    assert 'hostW: skipped (skip "* * * * *")' in capsys.readouterr().out
+    assert cli.main(['pull', 'hostW', '--force']) == 0
+    assert [r[0] for r in attempts(db)] == ['hostA', 'hostW']
+
+
+def test_pattern_that_does_not_match_pulls(cli_env: CliEnv, db: psycopg.Connection, home: Path) -> None:
+    write_config(cli_env, {'hostW': 'local'})
+    with cli_env.config.open('a') as f:
+        f.write('skip = ["* * 31 2 *"]\n')  # 31 February never comes
+    assert cli.main(['pull', '--all']) == 0
+    assert [r[0] for r in attempts(db)] == ['hostW']

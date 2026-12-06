@@ -242,3 +242,15 @@ def test_llm_url_slash_is_appended(tmp_path: Path) -> None:
     cfg = load(write(tmp_path, 'llm_url = "http://127.0.0.1:8081/v1"\nllm_model = "m"\n'))
     assert cfg.llm_url == 'http://127.0.0.1:8081/v1/'
     assert cfg.llm_model == 'm'
+
+
+def test_host_skip_patterns(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, '[hosts.x1]\nskip = ["* * * * sat,sun"]\n[hosts.other]\n'))
+    assert [p.text for p in cfg.hosts['x1'].skip] == ['* * * * sat,sun']
+    assert cfg.hosts['other'].skip == ()
+
+
+@pytest.mark.parametrize('value', ['"* * * * sat"', '[1]', '["* * * sat"]'])
+def test_host_skip_rejects_bad_values(tmp_path: Path, value: str) -> None:
+    with pytest.raises(ValueError, match=r'skip in \[hosts\.x1\]'):
+        load(write(tmp_path, f'[hosts.x1]\nskip = {value}\n'))

@@ -737,3 +737,23 @@ def test_dream_progress_of_another_model_does_not_count(
     db.execute("update dream_runs set model = 'other-model'")
     assert alert('--dry-run') == 0
     assert lines(capsys) == ['dreaming stuck: 1 episodes waiting, last progress never']
+
+
+def test_skipped_host_is_not_silent(
+    db: psycopg.Connection, capsys: pytest.CaptureFixture[str], config: CliEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('TZ', 'UTC')
+    time.tzset()
+    try:
+        run_row(db, 10)
+        ship(db, 'laptop', 2)
+        ship(db, 'box', 2 * 24 + 1)
+        config.config.write_text(CONFIG.replace('[hosts.laptop]', 'skip = ["* * * * thu"]\n\n[hosts.laptop]'))
+        assert alert('--dry-run') == 0  # NOW is a Thursday
+        assert lines(capsys) == []
+        config.config.write_text(CONFIG.replace('[hosts.laptop]', 'skip = ["* * * * fri"]\n\n[hosts.laptop]'))
+        assert alert('--dry-run') == 0
+        assert lines(capsys) == ['box has not been pulled for 2 nights (last 2026-12-08)']
+    finally:
+        monkeypatch.undo()
+        time.tzset()

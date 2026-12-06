@@ -94,6 +94,8 @@ def collect(
         return f'; last attempt {_stamp(started)} {state}' + (f': {reason}' if reason else '')
 
     for host in sorted(cfg.hosts):
+        if cfg.hosts[host].skipped(now):  # an off-hours box (a work laptop at the weekend) is not expected
+            continue
         last = last_ship.get(host)
         if last is None:
             found.append(Alert('silent_host', host, f'{host} has never been pulled{attempt_suffix(host)}'))
