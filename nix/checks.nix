@@ -28,6 +28,7 @@ let
           hosts.alpha = { };
           hosts.beta.maxSilentNights = 3;
           hosts.cortex.pull = "ssh://cortex";
+          hosts.cortex.skip = [ "* * * * sat,sun" ];
           hosts.dongle.pull = "local";
           secretsFile = "/etc/bdongle/synthetic-secrets.toml";
           slackChannel = "CFAKE00001";
@@ -213,6 +214,8 @@ in
     (t "ingest has no LoadCredential" (!(svc.serviceConfig ? LoadCredential)))
     (t "snake_case key" (has "max_silent_nights = 3" configText))
     (t "no camelCase key" (!has "maxSilentNights" configText))
+    (t "skip patterns rendered" (has "skip = [\"* * * * sat,sun\"]" configText))
+    (t "skip omitted when empty" (lib.length (lib.splitString "skip = " configText) == 2))
     (t "hosts tables" (has "[hosts.alpha]" configText && has "[hosts.beta]" configText))
     (t "secrets credential key present" (has "secrets_credential = \"secrets\"" configText))
     (t "slack channel key present" (has "slack_channel = \"CFAKE00001\"" configText))
@@ -263,7 +266,7 @@ in
     (t "pull timer OnCalendar" (pullTimer.OnCalendar == "*-*-* 01..06:00:00"))
     (t "pull timer Persistent" (pullTimer.Persistent == true))
     (t "pull timer wantedBy timers.target" (lib.elem "timers.target" c.systemd.timers.bdongle-pull.wantedBy))
-    (t "ssh pull rendered under its host" (has "[hosts.cortex]\nmax_silent_nights = 1\npull = \"ssh://cortex\"\n" configText))
+    (t "ssh pull rendered under its host" (has "[hosts.cortex]\nmax_silent_nights = 1\nskip = [\"* * * * sat,sun\"]\npull = \"ssh://cortex\"\n" configText))
     (t "local pull rendered under its host" (has "[hosts.dongle]\nmax_silent_nights = 1\npull = \"local\"\n" configText))
     (t "no pull key for a host without pull" (!has "[hosts.alpha]\nmax_silent_nights = 1\npull" configText))
     (t "no pull service when no host pulls" (!(cNoPull.systemd.services ? bdongle-pull)))

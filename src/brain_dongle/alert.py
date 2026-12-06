@@ -99,7 +99,8 @@ def collect(
             found.append(Alert('silent_host', host, f'{host} has never been pulled{attempt_suffix(host)}'))
             continue
         nights = (now - last) // NIGHT
-        if nights > cfg.hosts[host].max_silent_nights:
+        # Time inside the host's skip patterns (a work laptop's weekend) is not counted as silent.
+        if cfg.hosts[host].expected_time(last, now) // NIGHT > cfg.hosts[host].max_silent_nights:
             day = last.astimezone(UTC).date().isoformat()
             found.append(
                 Alert(

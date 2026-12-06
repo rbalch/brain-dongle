@@ -2,7 +2,7 @@ import os
 import secrets
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -15,6 +15,21 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from brain_dongle.db import connect, default_migrations_dir, migrate
 
 DEFAULT_TEST_URL = 'postgresql:///braindongle_test'
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    """Escape lone surrogates in captured output so an xdist worker can send the report (execnet needs UTF-8).
+
+    Tests that feed non-UTF-8 file names log them, and a surrogate in a report kills the worker.
+    """
+    report = yield
+    report.sections = [
+        (title, text.encode('utf-8', 'backslashreplace').decode('utf-8')) for title, text in report.sections
+    ]
+    return report
 
 
 def assert_test_db(url: str) -> None:
@@ -47,6 +62,12 @@ def reset_schema(conn: psycopg.Connection) -> None:
     assert name.startswith('t_'), f'refusing to reset schema {name!r}'
     conn.execute(sql.SQL('drop schema if exists {} cascade').format(sql.Identifier(name)))
     conn.execute(sql.SQL('create schema {}').format(sql.Identifier(name)))
+    _stamp(conn, name)
+
+
+def _stamp(conn: psycopg.Connection, name: str) -> None:
+    """Record the schema's creation time so `_drop_stale_schemas` can sweep it if a worker dies."""
+    conn.execute(sql.SQL('comment on schema {} is {}').format(sql.Identifier(name), sql.Literal(str(int(time.time())))))
 
 
 def _drop_stale_schemas(admin: psycopg.Connection) -> None:
@@ -56,27 +77,72 @@ def _drop_stale_schemas(admin: psycopg.Connection) -> None:
     ).fetchall()
     for name, stamp in rows:
         if stamp and stamp.isdigit() and int(stamp) < time.time() - 86400:
-            admin.execute(sql.SQL('drop schema if exists {} cascade').format(sql.Identifier(name)))
+            try:
+                admin.execute(sql.SQL('drop schema if exists {} cascade').format(sql.Identifier(name)))
+            except psycopg.Error:
+                pass  # another xdist worker dropped it first; it is gone either way
 
 
-@pytest.fixture(scope='session')
-def test_schema() -> Iterator[str]:
-    """One schema per pytest session, so parallel checkouts never share tables."""
+def _new_schema() -> str:
+    """Create a stamped `t_*` schema and return its name. The pid keeps xdist workers apart."""
     name = f't_{os.getpid()}_{secrets.token_hex(3)}'
     with connect(base_url()) as admin:
-        _drop_stale_schemas(admin)
         admin.execute(sql.SQL('create schema {}').format(sql.Identifier(name)))
-        admin.execute(
-            sql.SQL('comment on schema {} is {}').format(sql.Identifier(name), sql.Literal(str(int(time.time()))))
-        )
-    yield name
+        _stamp(admin, name)
+    return name
+
+
+def _drop_schema(name: str) -> None:
+    assert name.startswith('t_'), f'refusing to drop schema {name!r}'
     with connect(base_url()) as admin:
         admin.execute(sql.SQL('drop schema if exists {} cascade').format(sql.Identifier(name)))
 
 
-@pytest.fixture
-def db(test_schema: str) -> Iterator[psycopg.Connection]:
+@pytest.fixture(scope='session')
+def test_schema() -> Iterator[str]:
+    """One migrated schema per pytest session (per xdist worker), so parallel runs never share tables."""
+    with connect(base_url()) as admin:
+        _drop_stale_schemas(admin)
+    name = _new_schema()
+    with connect(schema_url(name)) as conn:
+        migrate(conn, default_migrations_dir())
+    yield name
+    _drop_schema(name)
+
+
+@pytest.fixture(scope='session')
+def _truncate_all(test_schema: str) -> sql.Composed:
+    """One TRUNCATE over every table the migrations made, bar `schema_migrations` (no migration seeds rows)."""
     with connect(schema_url(test_schema)) as conn:
+        rows = conn.execute(
+            "select tablename from pg_tables where schemaname = current_schema() and tablename <> 'schema_migrations'"
+            ' order by tablename'
+        ).fetchall()
+    assert rows, 'the migrated test schema has no tables'
+    tables = sql.SQL(', ').join(sql.Identifier(test_schema, r[0]) for r in rows)
+    return sql.SQL('truncate {} restart identity cascade').format(tables)
+
+
+@pytest.fixture
+def db(test_schema: str, _truncate_all: sql.Composed) -> Iterator[psycopg.Connection]:
+    """The session's migrated schema, emptied. Tests on it must not change DDL; use `fresh_db` for that."""
+    with connect(schema_url(test_schema)) as conn:
+        conn.execute(_truncate_all)
+        yield conn
+
+
+@pytest.fixture(scope='session')
+def fresh_schema() -> Iterator[str]:
+    """A second per-session schema that `fresh_db` rebuilds for every test, apart from the shared one."""
+    name = _new_schema()
+    yield name
+    _drop_schema(name)
+
+
+@pytest.fixture
+def fresh_db(fresh_schema: str) -> Iterator[psycopg.Connection]:
+    """A schema dropped, recreated and migrated for this test alone: for tests that reset it or change DDL."""
+    with connect(schema_url(fresh_schema)) as conn:
         reset_schema(conn)
         migrate(conn, default_migrations_dir())
         yield conn

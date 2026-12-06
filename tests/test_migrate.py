@@ -165,10 +165,10 @@ def test_migrate_applies_then_noop(db: psycopg.Connection) -> None:
     assert migrate(db, default_migrations_dir()) == []
 
 
-def test_migrate_on_empty_db_returns_applied(db: psycopg.Connection) -> None:
-    reset_schema(db)
-    assert migrate(db, default_migrations_dir()) == shipped_versions()
-    assert migrate(db, default_migrations_dir()) == []
+def test_migrate_on_empty_db_returns_applied(fresh_db: psycopg.Connection) -> None:
+    reset_schema(fresh_db)
+    assert migrate(fresh_db, default_migrations_dir()) == shipped_versions()
+    assert migrate(fresh_db, default_migrations_dir()) == []
 
 
 TYPES: dict[str, dict[str, str]] = {
@@ -348,30 +348,30 @@ def test_parent_session_fk_sets_null(db: psycopg.Connection) -> None:
     assert one(db, 'select parent_session_id from sessions where id = %s', (child,))[0] is None
 
 
-def test_failed_migration_rolls_back_alone(db: psycopg.Connection, tmp_path: Path) -> None:
+def test_failed_migration_rolls_back_alone(fresh_db: psycopg.Connection, tmp_path: Path) -> None:
     shutil.copy(default_migrations_dir() / '0001_m1.sql', tmp_path / '0001_m1.sql')
-    reset_schema(db)
+    reset_schema(fresh_db)
     (tmp_path / '0002_bad.sql').write_text('create table half (x int); select 1/0;')
     (tmp_path / '0003_after.sql').write_text('create table after (x int);')
     with pytest.raises(errors.DivisionByZero):
-        migrate(db, tmp_path)
-    assert one(db, "select to_regclass('half')")[0] is None
-    assert one(db, "select to_regclass('after')")[0] is None
-    assert [r[0] for r in db.execute('select version from schema_migrations')] == ['0001_m1']
+        migrate(fresh_db, tmp_path)
+    assert one(fresh_db, "select to_regclass('half')")[0] is None
+    assert one(fresh_db, "select to_regclass('after')")[0] is None
+    assert [r[0] for r in fresh_db.execute('select version from schema_migrations')] == ['0001_m1']
 
 
-def test_migration_and_its_record_commit_together(db: psycopg.Connection, tmp_path: Path) -> None:
+def test_migration_and_its_record_commit_together(fresh_db: psycopg.Connection, tmp_path: Path) -> None:
     # The file succeeds, then the runner's own bookkeeping insert fails (the file already took the version).
     # Without a per-file transaction, `half` would stay behind even though the migration is not recorded.
     shutil.copy(default_migrations_dir() / '0001_m1.sql', tmp_path / '0001_m1.sql')
-    reset_schema(db)
+    reset_schema(fresh_db)
     (tmp_path / '0002_dup.sql').write_text(
         "create table half (x int); insert into schema_migrations (version) values ('0002_dup');"
     )
     with pytest.raises(errors.UniqueViolation):
-        migrate(db, tmp_path)
-    assert one(db, "select to_regclass('half')")[0] is None
-    assert [r[0] for r in db.execute('select version from schema_migrations')] == ['0001_m1']
+        migrate(fresh_db, tmp_path)
+    assert one(fresh_db, "select to_regclass('half')")[0] is None
+    assert [r[0] for r in fresh_db.execute('select version from schema_migrations')] == ['0001_m1']
 
 
 def test_columns_and_nullability(db: psycopg.Connection) -> None:
@@ -500,26 +500,26 @@ def test_reset_schema_refuses_a_schema_that_is_not_a_test_schema() -> None:
             admin.execute(sql.SQL('drop schema if exists {} cascade').format(ident))
 
 
-def test_0011_applies_on_top_of_0010_and_existing_rows_get_zero(db: psycopg.Connection, tmp_path: Path) -> None:
+def test_0011_applies_on_top_of_0010_and_existing_rows_get_zero(fresh_db: psycopg.Connection, tmp_path: Path) -> None:
     for path in default_migrations_dir().glob('*.sql'):
         if path.stem < '0011':
             shutil.copy(path, tmp_path / path.name)
-    reset_schema(db)
-    assert migrate(db, tmp_path)[-1] == '0010_dream_runs'
-    db.execute("insert into dream_runs (status, model, prompt_version) values ('ok', 'm', 'r1')")
-    db.execute(
+    reset_schema(fresh_db)
+    assert migrate(fresh_db, tmp_path)[-1] == '0010_dream_runs'
+    fresh_db.execute("insert into dream_runs (status, model, prompt_version) values ('ok', 'm', 'r1')")
+    fresh_db.execute(
         'insert into reflector_scores (model, prompt_version, labeled, tp, fp, fn, tn, lessons_compared,'
         " lessons_matched, kind_right) values ('m', 'r1', 4, 1, 1, 1, 1, 0, 0, 0)"
     )
     (new,) = [p for p in default_migrations_dir().glob('0011_*.sql')]
     assert new.name == '0011_reflect_failures.sql'
     shutil.copy(new, tmp_path / new.name)
-    assert migrate(db, tmp_path) == ['0011_reflect_failures']
-    assert one(db, 'select episodes_failed from dream_runs')[0] == 0
-    assert one(db, 'select errors from reflector_scores')[0] == 0
+    assert migrate(fresh_db, tmp_path) == ['0011_reflect_failures']
+    assert one(fresh_db, 'select episodes_failed from dream_runs')[0] == 0
+    assert one(fresh_db, 'select errors from reflector_scores')[0] == 0
     cols = {
         r[0]: (r[1], r[2])
-        for r in db.execute(
+        for r in fresh_db.execute(
             'select column_name, data_type, is_nullable from information_schema.columns'
             " where table_schema = current_schema() and table_name = 'reflect_failures'"
         )
@@ -547,26 +547,28 @@ def test_reflect_failures_follow_their_episode_on_delete(db: psycopg.Connection)
     assert one(db, 'select count(*) from reflect_failures')[0] == 0
 
 
-def test_0012_pushback_follows_existing_labels_and_scores_get_zero(db: psycopg.Connection, tmp_path: Path) -> None:
+def test_0012_pushback_follows_existing_labels_and_scores_get_zero(
+    fresh_db: psycopg.Connection, tmp_path: Path
+) -> None:
     for path in default_migrations_dir().glob('*.sql'):
         if path.stem < '0012':
             shutil.copy(path, tmp_path / path.name)
-    reset_schema(db)
-    assert migrate(db, tmp_path)[-1] == '0011_reflect_failures'
-    db.execute("insert into gold_labels (episode_id, is_correction, lesson, kind) values (1, true, 'x', 'fact')")
-    db.execute('insert into gold_labels (episode_id, is_correction) values (2, false)')
-    db.execute(
+    reset_schema(fresh_db)
+    assert migrate(fresh_db, tmp_path)[-1] == '0011_reflect_failures'
+    fresh_db.execute("insert into gold_labels (episode_id, is_correction, lesson, kind) values (1, true, 'x', 'fact')")
+    fresh_db.execute('insert into gold_labels (episode_id, is_correction) values (2, false)')
+    fresh_db.execute(
         'insert into reflector_scores (model, prompt_version, labeled, tp, fp, fn, tn, lessons_compared,'
         " lessons_matched, kind_right) values ('m', 'r1', 4, 1, 1, 1, 1, 0, 0, 0)"
     )
     (new,) = [p for p in default_migrations_dir().glob('0012_*.sql')]
     assert new.name == '0012_durable_gold.sql'
     shutil.copy(new, tmp_path / new.name)
-    assert migrate(db, tmp_path) == ['0012_durable_gold']
-    assert db.execute('select episode_id, pushback from gold_labels order by episode_id').fetchall() == [
+    assert migrate(fresh_db, tmp_path) == ['0012_durable_gold']
+    assert fresh_db.execute('select episode_id, pushback from gold_labels order by episode_id').fetchall() == [
         (1, True),
         (2, False),
     ]
-    assert one(db, 'select pushback_tp, pushback_fp, pushback_fn from reflector_scores') == (0, 0, 0)
+    assert one(fresh_db, 'select pushback_tp, pushback_fp, pushback_fn from reflector_scores') == (0, 0, 0)
     with pytest.raises(errors.CheckViolation):
-        db.execute('insert into gold_labels (episode_id, is_correction, pushback) values (3, false, true)')
+        fresh_db.execute('insert into gold_labels (episode_id, is_correction, pushback) values (3, false, true)')
