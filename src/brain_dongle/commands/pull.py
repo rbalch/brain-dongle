@@ -4,6 +4,7 @@ import argparse
 import logging
 import shlex
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -59,9 +60,13 @@ def run(args: argparse.Namespace) -> int:
                 print(shlex.join(puller.atuin_rsync_argv(name, target)))
         return 0
     code = 0
+    now = datetime.now(UTC)
     with db.connect(cfg.database_url) as conn:
         puller = pull.Puller(inbox, conn, args.staging)
         for name in names:
+            if not args.force and (pattern := cfg.hosts[name].skipped(now)):
+                print(f'{name}: skipped (skip "{pattern.text}")')
+                continue
             if not args.force and (when := recent_ok(conn, name)):
                 print(f'{name}: skipped (ok at {when} UTC)')
                 continue
@@ -86,7 +91,11 @@ def register(subparsers: Any) -> None:
     )
     parser.add_argument('host', nargs='?', help='a configured host with a pull target')
     parser.add_argument('--all', action='store_true', help='pull every configured host that has a pull target')
-    parser.add_argument('--force', action='store_true', help='pull even if a pull succeeded in the last 12 hours')
+    parser.add_argument(
+        '--force',
+        action='store_true',
+        help="pull even if a pull succeeded in the last 12 hours or the host's skip pattern matches now",
+    )
     parser.add_argument('--dry-run', action='store_true', help='print the rsync commands, change nothing')
     parser.add_argument('--inbox', type=Path, help='inbox directory (default: config)')
     parser.add_argument('--staging', type=Path, help='staging directory (default: pull-staging beside the inbox)')

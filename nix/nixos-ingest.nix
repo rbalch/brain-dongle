@@ -18,6 +18,8 @@ let
 
       [hosts.${key name}]
       max_silent_nights = ${toString h.maxSilentNights}
+    '' + lib.optionalString (h.skip != [ ]) ''
+      skip = ${q h.skip}
     '' + lib.optionalString (h.pull != null) ''
       pull = ${q h.pull}
     '')
@@ -115,6 +117,16 @@ in
           type = lib.types.ints.unsigned;
           default = 1;
           description = "Nights without a heartbeat before alerting.";
+        };
+        options.skip = lib.mkOption {
+          type = lib.types.listOf (lib.types.strMatching "[^ ]+( +[^ ]+){4}");
+          default = [ ];
+          example = [ "* * * * sat,sun" ];
+          description = ''
+            Five-field cron patterns (minute hour day month weekday, local time). While one matches,
+            `bdongle pull` skips the host (unless --force), and the nightly alert does not count that
+            time toward maxSilentNights. The 01:00-06:00 pulls of Friday night fall on Saturday.
+          '';
         };
         options.pull = lib.mkOption {
           type = lib.types.nullOr pullTarget;

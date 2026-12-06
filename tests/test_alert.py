@@ -737,3 +737,33 @@ def test_dream_progress_of_another_model_does_not_count(
     db.execute("update dream_runs set model = 'other-model'")
     assert alert('--dry-run') == 0
     assert lines(capsys) == ['dreaming stuck: 1 episodes waiting, last progress never']
+
+
+@pytest.mark.parametrize(
+    ('now', 'silent'),
+    [
+        ('2026-12-06T08:00:00Z', False),  # Sunday 03:00 in New York: inside the weekend
+        ('2026-12-07T08:00:00Z', False),  # Monday 03:00, the Monday pulls failed: 26 h outside the pattern
+        ('2026-12-08T08:00:00Z', True),  # Tuesday 03:00, still nothing: 50 h outside the pattern
+    ],
+)
+def test_skipped_time_is_not_silent(
+    db: psycopg.Connection,
+    capsys: pytest.CaptureFixture[str],
+    config: CliEnv,
+    monkeypatch: pytest.MonkeyPatch,
+    now: str,
+    silent: bool,
+) -> None:
+    """A work laptop off from Friday night to Monday morning, last pulled Friday 01:00 in New York."""
+    monkeypatch.setenv('TZ', 'America/New_York')
+    time.tzset()
+    try:
+        config.config.write_text('[hosts.box]\nmax_silent_nights = 1\nskip = ["* * * * sat,sun"]\n')
+        db.execute("insert into ships (host, shipped_at, sources) values ('box', '2026-12-04T06:00:00Z', '{}')")
+        assert cli.main(['alert', '--now', now, '--dry-run']) == 0
+        box = [line for line in lines(capsys) if line.startswith('box ')]
+        assert bool(box) == silent
+    finally:
+        monkeypatch.undo()
+        time.tzset()

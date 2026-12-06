@@ -4,17 +4,46 @@ import os
 import re
 import tomllib
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from brain_dongle import cron
+
 DEFAULT_PATH = Path('/etc/bdongle/config.toml')
+
+
+SKIP_LOOKBACK = timedelta(days=14)
 
 
 @dataclass(frozen=True)
 class HostConfig:
     max_silent_nights: int = 1
     pull: str | None = None
+    skip: tuple[cron.Cron, ...] = ()  # local times this host is not pulled or expected
+
+    def skipped(self, when: datetime) -> cron.Cron | None:
+        """The first skip pattern `when` falls in (read as local time), or None."""
+        local = when.astimezone()
+        return next((pattern for pattern in self.skip if pattern.matches(local)), None)
+
+    def expected_time(self, since: datetime, until: datetime) -> timedelta:
+        """Time between `since` and `until` outside every skip pattern, sampled per minute over the last 14 days.
+
+        Anything older than 14 days counts in full: a host that quiet is overdue whatever its patterns say.
+        """
+        if not self.skip or until <= since:
+            return max(until - since, timedelta(0))
+        start = max(since, until - SKIP_LOOKBACK)
+        minute = timedelta(minutes=1)
+        sampled = 0
+        when = start
+        while when < until:
+            if self.skipped(when) is None:
+                sampled += 1
+            when += minute
+        return (start - since) + sampled * minute
 
 
 @dataclass(frozen=True)
@@ -71,14 +100,25 @@ def _pull(name: str, value: Any) -> str | None:
     return value
 
 
+def _skip(name: str, value: Any) -> tuple[cron.Cron, ...]:
+    if type(value) is not list or not all(type(v) is str for v in value):
+        raise ValueError(f'skip in [hosts.{name}] must be a list of cron patterns, got {value!r}')
+    try:
+        return tuple(cron.parse(v) for v in value)
+    except ValueError as exc:
+        raise ValueError(f'skip in [hosts.{name}]: {exc}') from None
+
+
 def _host(name: str, table: Any) -> HostConfig:
     if not isinstance(table, dict):
         raise TypeError(f'[hosts.{name}] must be a table')
-    _reject_unknown(table, {'max_silent_nights', 'pull'}, f'[hosts.{name}]')
+    _reject_unknown(table, {'max_silent_nights', 'pull', 'skip'}, f'[hosts.{name}]')
     nights = table.get('max_silent_nights', 1)
     if type(nights) is not int:  # an exact check: bool is an int subclass and must not pass
         raise ValueError(f'max_silent_nights in [hosts.{name}] must be an integer, got {nights!r}')
-    return HostConfig(max_silent_nights=nights, pull=_pull(name, table.get('pull')))
+    return HostConfig(
+        max_silent_nights=nights, pull=_pull(name, table.get('pull')), skip=_skip(name, table.get('skip', []))
+    )
 
 
 def load(path: Path | None = None) -> Config:

@@ -1,3 +1,5 @@
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -242,3 +244,44 @@ def test_llm_url_slash_is_appended(tmp_path: Path) -> None:
     cfg = load(write(tmp_path, 'llm_url = "http://127.0.0.1:8081/v1"\nllm_model = "m"\n'))
     assert cfg.llm_url == 'http://127.0.0.1:8081/v1/'
     assert cfg.llm_model == 'm'
+
+
+def test_host_skip_patterns(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, '[hosts.x1]\nskip = ["* * * * sat,sun"]\n[hosts.other]\n'))
+    assert [p.text for p in cfg.hosts['x1'].skip] == ['* * * * sat,sun']
+    assert cfg.hosts['other'].skip == ()
+
+
+@pytest.mark.parametrize('value', ['"* * * * sat"', '[1]', '["* * * sat"]'])
+def test_host_skip_rejects_bad_values(tmp_path: Path, value: str) -> None:
+    with pytest.raises(ValueError, match=r'skip in \[hosts\.x1\]'):
+        load(write(tmp_path, f'[hosts.x1]\nskip = {value}\n'))
+
+
+def test_skip_reads_local_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    host = load(write(tmp_path, '[hosts.x1]\nskip = ["* * * * sat,sun"]\n')).hosts['x1']
+    monkeypatch.setenv('TZ', 'America/New_York')
+    time.tzset()
+    try:
+        assert host.skipped(datetime(2026, 12, 5, 3, 0, tzinfo=UTC)) is None  # Friday 22:00 in New York
+        assert host.skipped(datetime(2026, 12, 5, 6, 0, tzinfo=UTC)) is not None  # Saturday 01:00
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_expected_time_leaves_out_skipped_time(tmp_path: Path) -> None:
+    host = load(write(tmp_path, '[hosts.x1]\nskip = ["* 0-11 * * *"]\n')).hosts['x1']
+    since = datetime(2026, 12, 5, 0, 0).astimezone()
+    assert host.expected_time(since, since + timedelta(days=2)) == timedelta(hours=24)
+    assert host.expected_time(since, since) == timedelta(0)
+    assert load(write(tmp_path, '[hosts.x1]\n')).hosts['x1'].expected_time(since, since + timedelta(days=40)) == (
+        timedelta(days=40)
+    )
+
+
+def test_expected_time_counts_old_time_in_full(tmp_path: Path) -> None:
+    """A pattern cannot hide an outage longer than the lookback: time before it counts as silent."""
+    host = load(write(tmp_path, '[hosts.x1]\nskip = ["* * * * *"]\n')).hosts['x1']
+    until = datetime(2026, 12, 25, 0, 0).astimezone()
+    assert host.expected_time(until - timedelta(days=20), until) == timedelta(days=6)
