@@ -114,6 +114,12 @@ let
       services.bdongle-ingest.llmModel = "synthetic-llm";
     }];
   };
+  nixosServe = nixos.extendModules {
+    modules = [{ services.bdongle-ingest.serve = true; }];
+  };
+  nixosServeNull = nixosNull.extendModules {
+    modules = [{ services.bdongle-ingest.serve = true; }];
+  };
   # Evaluates the dream unit for a dreamTime/dreamUntil value; fails at eval for a bad one.
   dreamEval = attr: v:
     let u = (nixosDream.extendModules { modules = [{ services.bdongle-ingest.${attr} = v; }]; }).config.systemd;
@@ -124,6 +130,11 @@ let
   dreamTimer = cDream.systemd.timers.bdongle-dream;
   recapSvc = cDream.systemd.services.bdongle-recap;
   dreamText = cDream.environment.etc."bdongle/config.toml".text;
+  cServe = nixosServe.config;
+  serveSvc = cServe.systemd.services.bdongle-serve;
+  serveText = cServe.environment.etc."bdongle/config.toml".text;
+  serveTop = lib.head (lib.splitString "[hosts." serveText);
+  failingServeToken = cfg: lib.filter (a: lib.hasInfix "serve_token" a.message) (failing cfg);
   failing = cfg: lib.filter (a: !a.assertion) cfg.assertions;
   failingLlmPairing = cfg: lib.filter
     (a: lib.hasInfix "llmUrl" a.message && lib.hasInfix "llmModel" a.message && !lib.hasInfix "embedUrl" a.message)
@@ -367,5 +378,26 @@ in
       && nixosDreamNull.config.systemd.services ? bdongle-dream
       && !(nixosDreamNull.config.systemd.services.bdongle-dream.unitConfig ? OnSuccess)
       && !(nixosDreamNull.config.systemd.services.bdongle-dream.unitConfig ? OnFailure)))
+    (t "serve unit ExecStart is bdongle serve" (lib.hasSuffix "bdongle serve" (toString serveSvc.serviceConfig.ExecStart)))
+    (t "serve unit simple as user" (serveSvc.serviceConfig.Type == "simple" && serveSvc.serviceConfig.User == "testuser"))
+    (t "serve unit Restart" (serveSvc.serviceConfig.Restart == "always" && serveSvc.serviceConfig.RestartSec == 10))
+    (t "serve unit LoadCredential" (
+      lib.toList serveSvc.serviceConfig.LoadCredential == [ "secrets:/etc/bdongle/synthetic-secrets.toml" ]))
+    (t "serve unit wantedBy multi-user" (lib.elem "multi-user.target" serveSvc.wantedBy))
+    (t "serve unit after and wants postgres and network" (
+      lib.all (u: lib.elem u serveSvc.after && lib.elem u serveSvc.wants) [ "postgresql.service" "network-online.target" ]))
+    (t "serve port open on tailscale0" (cServe.networking.firewall.interfaces.tailscale0.allowedTCPPorts == [ 8765 ]))
+    (t "serve port not on the global firewall list" (!lib.elem 8765 cServe.networking.firewall.allowedTCPPorts))
+    (t "tailscale0 is the only interface opening the serve port" (
+      lib.attrNames (lib.filterAttrs (_: i: lib.elem 8765 i.allowedTCPPorts) cServe.networking.firewall.interfaces) == [ "tailscale0" ]))
+    (t "serve keys rendered before the host tables" (
+      has "serve_host = \"0.0.0.0\"" serveTop && has "serve_port = 8765" serveTop))
+    (t "no serve unit or serve_ line by default" (
+      !(c.systemd.services ? bdongle-serve) && !has "serve_" configText
+      && !lib.elem 8765 c.networking.firewall.allowedTCPPorts
+      && !(c.networking.firewall.interfaces ? tailscale0 && lib.elem 8765 c.networking.firewall.interfaces.tailscale0.allowedTCPPorts)))
+    (t "serve without secretsFile fails exactly one assertion naming serve_token" (
+      lib.length (failing nixosServeNull.config) == 1 && lib.length (failingServeToken nixosServeNull.config) == 1))
+    (t "serve assertion holds with a secretsFile" (failingServeToken cServe == [ ] && failing cServe == [ ]))
   ];
 }

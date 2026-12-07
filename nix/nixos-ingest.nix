@@ -47,6 +47,10 @@ let
   + lib.optionalString (cfg.slackAllowedUsers != [ ]) ''
     slack_allowed_users = ${q cfg.slackAllowedUsers}
   ''
+  + lib.optionalString cfg.serve ''
+    serve_host = ${q cfg.serveHost}
+    serve_port = ${toString cfg.servePort}
+  ''
   + lib.optionalString (cfg.embedUrl != null) ''
     embed_url = ${q cfg.embedUrl}
   ''
@@ -111,6 +115,22 @@ in
       default = "07:00";
       description = "Local time of day (HH:MM) the dream stops, so it yields the Spark to Ryan.";
     };
+    serve = lib.mkEnableOption "the bdongle-serve daemon (`bdongle serve`), which needs secretsFile with serve_token";
+    servePort = lib.mkOption {
+      type = lib.types.port;
+      default = 8765;
+      description = "TCP port `bdongle serve` listens on.";
+    };
+    serveHost = lib.mkOption {
+      type = lib.types.str;
+      default = "0.0.0.0";
+      description = "Address `bdongle serve` binds to.";
+    };
+    serveInterface = lib.mkOption {
+      type = lib.types.str;
+      default = "tailscale0";
+      description = "The only interface whose firewall opens servePort.";
+    };
     hosts = lib.mkOption {
       type = lib.types.attrsOf (lib.types.submodule {
         options.maxSilentNights = lib.mkOption {
@@ -150,9 +170,9 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = ''
-        Path to the root-owned 0600 TOML secrets file (Slack tokens). systemd reads it as root and
-        passes it to the alert unit, the recap unit and the bdongle-slack unit only, with LoadCredential. Never read at eval time. While the alert
-        unit runs (a few seconds nightly), and for as long as bdongle-slack runs, other processes of
+        Path to the root-owned 0600 TOML secrets file (Slack tokens, serve_token). systemd reads it as root and
+        passes it to the alert unit, the recap unit, the bdongle-slack unit and the bdongle-serve unit only, with LoadCredential. Never read at eval time. While the alert
+        unit runs (a few seconds nightly), and for as long as bdongle-slack or bdongle-serve runs, other processes of
         the same user may be able to read its credentials directory.
       '';
     };
@@ -308,6 +328,29 @@ in
           LoadCredential = "secrets:${cfg.secretsFile}";
         };
       };
+    })
+    {
+      assertions = [{
+        assertion = !cfg.serve || cfg.secretsFile != null;
+        message = "services.bdongle-ingest.serve needs secretsFile set: bdongle serve reads serve_token from it.";
+      }];
+    }
+    (lib.mkIf (cfg.serve && cfg.secretsFile != null) {
+      systemd.services.bdongle-serve = {
+        description = "braindongle serve daemon (/prime and MCP)";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "postgresql.service" "network-online.target" ];
+        wants = [ "postgresql.service" "network-online.target" ];
+        serviceConfig = {
+          Type = "simple";
+          User = cfg.user;
+          ExecStart = "${exe} serve";
+          Restart = "always";
+          RestartSec = 10;
+          LoadCredential = "secrets:${cfg.secretsFile}";
+        };
+      };
+      networking.firewall.interfaces.${cfg.serveInterface}.allowedTCPPorts = [ cfg.servePort ];
     })
     (lib.mkIf embedding {
       # No LoadCredential: the embedder needs no secret.
