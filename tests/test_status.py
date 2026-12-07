@@ -364,3 +364,16 @@ def test_status_served_24h_line(db: psycopg.Connection, cli_env: CliEnv, capsys:
     out = status(capsys).splitlines()
     assert out[-1] == 'served 24h: 1 sessions, 2 lessons'
     assert out[-2].startswith('lessons ')
+
+
+def test_status_remembered_waiting_line(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not any(line.startswith('remembered') for line in status(capsys).splitlines())
+    db.execute("insert into remembered (text) values ('fresh')")
+    db.execute("insert into remembered (text, error) values ('retry', 'x')")
+    db.execute("insert into remembered (text, error) values ('dead', 'gave up: boom')")
+    db.execute("insert into remembered (text, filed_at) values ('done', now())")
+    out = status(capsys).splitlines()
+    assert out[-1] == 'remembered 2 waiting'
+    assert out[-2].startswith('served 24h:')
