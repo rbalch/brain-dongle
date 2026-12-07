@@ -1,4 +1,6 @@
-"""The dream: reflect every ready episode with several requests at a time, then merge the lessons one at a time.
+"""The dream: file the remember queue, then reflect every ready episode with several requests at a time.
+
+Waiting `remembered` rows are filed first, one at a time (`remember.file`). Lessons merge one at a time.
 
 Passes 1 and 2 (`reflect.reflect`) run in worker threads and never touch the database. The main thread saves each
 reflection and applies its lesson (`lessons.apply`, pass 3), one episode at a time, so a rule an earlier episode
@@ -15,7 +17,7 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import embed, lessons, llm, reflect
+from brain_dongle import embed, lessons, llm, reflect, remember
 
 LOCK_KEY_SQL = "hashtextextended('bdongle dream' || current_schema(), 0)"  # one run at a time per schema
 READY_AFTER = timedelta(hours=24)
@@ -51,6 +53,8 @@ class Result:
     status: str = 'running'
     hit_until: bool = False
     error: str | None = None
+    remembered_filed: int = 0
+    remembered_failed: int = 0
 
 
 class Counting(llm.Chat):
@@ -190,6 +194,37 @@ class _Dream:
             if self.failure is not None:
                 return
 
+    def file_remembered(
+        self,
+        busy: Callable[[], int | None],
+        sleep: Callable[[float], None],
+        until: datetime | None,
+        clock: Callable[[], datetime],
+    ) -> None:
+        """File each waiting remembered row in turn, yielding to others. Sets `hit_until` when the window closes."""
+        res = self.result
+        for row_id in remember.waiting(self.conn):
+            if until is not None and clock() >= until:
+                res.hit_until = True
+                return
+            if not self.wait_for_others(busy, sleep, until, clock):
+                res.hit_until = True
+                return
+            try:
+                outcome = remember.file(self.conn, self.chat, self.embedder, self.embed_model, row_id)
+            except (llm.LLMError, embed.EmbedError) as exc:
+                self.fail(exc)
+                return
+            if outcome.startswith('error '):
+                res.remembered_failed += 1
+                self.streak += 1
+                if self.streak >= BAD_STREAK:
+                    self.fail(llm.LLMError(f'{BAD_STREAK} bad replies in a row (last: {outcome[6:]})'))
+                    return
+            elif outcome != 'skipped':
+                res.remembered_filed += 1
+                self.streak = 0
+
     def finish(self, future: 'Future[reflect.Reflection]') -> None:
         episode_id = self.owner.pop(future)
         try:
@@ -302,6 +337,8 @@ def _run(
     try:
         dream.catch_up(model)
         if dream.failure is None:
+            dream.file_remembered(busy, sleep, until, clock)
+        if dream.failure is None and not result.hit_until:
             limited = _submit_all(dream, model, now, until, limit, concurrency, busy, sleep, clock)
         result.left = ready_count(conn, model, now)
     except BaseException as exc:

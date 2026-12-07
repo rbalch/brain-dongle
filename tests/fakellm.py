@@ -30,6 +30,12 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         'scope_value': '',
         'why': 'fake',
     },
+    'remember': {
+        'lesson': 'Run make check before every push.',
+        'kind': 'workflow',
+        'scope_type': 'global',
+        'scope_value': None,
+    },
 }
 
 

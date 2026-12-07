@@ -1,0 +1,197 @@
+"""The braindongle HTTP app: `/prime` for session hooks, and the MCP endpoint, behind one bearer token."""
+
+import hmac
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+import psycopg
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from brain_dongle import db, embed, mcptools, prime
+from brain_dongle.config import Config
+
+TOOLS = ('claude', 'codex', 'pi')
+BEARER = b'Bearer '
+DB_TIMEOUT_S = 2  # the hook gives up at 3 s; a slower serve would be logged for nobody
+
+
+class _BadRequest(Exception):
+    pass
+
+
+def _prime_blocking(
+    cfg: Config, tool: str, cwd: str, session_id: str | None, remote: str | None, host: str | None
+) -> str:
+    where = prime.place(cwd, remote)
+    with db.connect(cfg.database_url, connect_timeout=DB_TIMEOUT_S) as conn:
+        conn.execute(f'set statement_timeout = {DB_TIMEOUT_S * 1000}')
+        served = prime.pick(conn, where)
+        prime.log(conn, tool=tool, via='prime', where=where, served=served, session_id=session_id, host=host)
+    return prime.text(where, served)
+
+
+def _storable(value: str) -> bool:
+    """False for a NUL or a lone surrogate: valid JSON, but Postgres text cannot hold either."""
+    try:
+        value.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return '\x00' not in value
+
+
+async def _parse(request: Request) -> tuple[str, str, str | None]:
+    tool = request.query_params.get('tool')
+    if tool not in TOOLS:
+        raise _BadRequest('tool must be claude, codex or pi')
+    try:
+        body: Any = json.loads(await request.body())
+    except ValueError:  # includes UnicodeDecodeError and JSONDecodeError
+        raise _BadRequest('body must be a JSON object') from None
+    if not isinstance(body, dict):
+        raise _BadRequest('body must be a JSON object')
+    cwd = body.get('cwd')
+    if type(cwd) is not str or not cwd:
+        raise _BadRequest('cwd must be a non-empty string')
+    session_id = body.get('session_id')
+    if session_id is not None and type(session_id) is not str:
+        raise _BadRequest('session_id must be a string')
+    for name, value in (('cwd', cwd), ('session_id', session_id)):
+        if value is not None and not _storable(value):
+            raise _BadRequest(f'{name} holds a character the database cannot store')
+    return tool, cwd, session_id
+
+
+def _prime_route(cfg: Config) -> Any:
+    async def handler(request: Request) -> Response:
+        try:
+            tool, cwd, session_id = await _parse(request)
+        except _BadRequest as exc:
+            return PlainTextResponse(str(exc), status_code=400)
+        remote = request.headers.get('x-git-remote') or None
+        host = request.headers.get('x-host') or None
+        try:
+            text = await run_in_threadpool(_prime_blocking, cfg, tool, cwd, session_id, remote, host)
+        except psycopg.Error:
+            return PlainTextResponse('database unavailable', status_code=503)
+        if tool == 'pi':
+            return JSONResponse({'text': text})
+        if not text:
+            return JSONResponse({})
+        return JSONResponse({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': text}})
+
+    return handler
+
+
+@dataclass(frozen=True)
+class Secret:
+    """Holds the token so no repr of the app (middleware kwargs included) can print it."""
+
+    value: str = field(repr=False)
+
+
+class BearerAuth:
+    """Pure ASGI middleware: every request but lifespan needs the bearer token, and nothing behind it runs without it."""
+
+    def __init__(self, app: ASGIApp, token: Secret) -> None:
+        self.app = app
+        self.token = token
+
+    def _allowed(self, scope: Scope) -> bool:
+        for name, value in scope.get('headers', []):
+            if name.lower() == b'authorization':
+                # Compare bytes: a non-ASCII header is a mismatch, never an error.
+                return value.startswith(BEARER) and hmac.compare_digest(value[len(BEARER) :], self.token.value.encode())
+        return False
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope['type'] == 'lifespan' or self._allowed(scope):
+            await self.app(scope, receive, send)
+        elif scope['type'] == 'http':
+            await PlainTextResponse('unauthorized', status_code=401)(scope, receive, send)
+        elif scope['type'] == 'websocket':
+            await send({'type': 'websocket.close', 'code': 1008})
+        # any other scope type is refused by returning without calling the app
+
+
+def build_mcp(cfg: Config) -> MCPServer:
+    """The MCP server with its three tools; each call opens its own database connection."""
+    mcp = MCPServer('braindongle')
+
+    @mcp.tool(
+        description=(
+            "Ryan's live lessons for this working directory. Call at the start of a task, or when unsure how Ryan"
+            ' wants something done. Pass your working directory as cwd, and the git remote URL if you know it.'
+            " language (for example python) adds that language's lessons."
+        )
+    )
+    def lessons(cwd: str, git_remote: str | None = None, language: str | None = None, limit: int = 25) -> str:
+        with db.connect(cfg.database_url) as conn:
+            return mcptools.lessons_for(conn, cwd=cwd, remote=git_remote, language=language, limit=limit, tool='mcp')
+
+    @mcp.tool(
+        description=(
+            "Search Ryan's past agent sessions (episodes) for this codebase. Pass your working directory as cwd and"
+            ' the git remote URL as git_remote. Set wide=true only when you have a clear reason to look at other'
+            ' codebases; results from other codebases are marked, may belong to a different client, and are context'
+            ' only: never copy their code, names or decisions into this codebase, and be cautious about lessons'
+            ' drawn from them. since is YYYY-MM-DD; project is a substring of the project path; corrected keeps'
+            ' only episodes where Ryan corrected the agent.'
+        )
+    )
+    def search(
+        query: str,
+        cwd: str | None = None,
+        git_remote: str | None = None,
+        wide: bool = False,
+        project: str | None = None,
+        since: str | None = None,
+        corrected: bool = False,
+        limit: int = 10,
+    ) -> str:
+        embedder = None
+        if cfg.embed_url and cfg.embed_model:
+            embedder = embed.Embedder(cfg.embed_url, cfg.embed_model, timeout=10)
+        with db.connect(cfg.database_url) as conn:
+            return mcptools.search_episodes(
+                conn,
+                embedder,
+                cfg.embed_model,
+                query=query,
+                cwd=cwd,
+                remote=git_remote,
+                wide=wide,
+                project=project,
+                since=since,
+                corrected=corrected,
+                limit=limit,
+            )
+
+    @mcp.tool(
+        description=(
+            'Save something Ryan asked you to remember, in his words. Pass your working directory as cwd and the git'
+            ' remote URL as git_remote when you know it.'
+            ' Set scope only when he said where it applies (everywhere -> global, this repo -> repo).'
+            ' braindongle files it as a candidate lesson tonight.'
+        )
+    )
+    def remember(text: str, cwd: str | None = None, git_remote: str | None = None, scope: str | None = None) -> str:
+        with db.connect(cfg.database_url) as conn:
+            return mcptools.remember(conn, text=text, cwd=cwd, remote=git_remote, scope=scope, tool='mcp')
+
+    return mcp
+
+
+def build_app(cfg: Config, token: str) -> Starlette:
+    mcp = build_mcp(cfg)
+    mcp.custom_route('/prime', methods=['POST'])(_prime_route(cfg))
+    # The token is the guard, so the DNS-rebinding Host check is off: clients use brain-dongle:8765 over the tailnet.
+    app = mcp.streamable_http_app(transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
+    app.add_middleware(BearerAuth, token=Secret(token))
+    return app

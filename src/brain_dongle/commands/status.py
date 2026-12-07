@@ -107,6 +107,16 @@ def _dream_lines(conn: psycopg.Connection, cfg: config.Config) -> list[str]:
         f'lessons {counts.get("live", 0)} live, {counts.get("candidate", 0)} candidate, {counts.get("killed", 0)} killed;'
         f' repeat corrections 7d {rate}'
     )
+    sessions, served = conn.execute(
+        'select count(*), coalesce(sum((select count(*) from serve_lessons l where l.serve_id = s.id)), 0)'
+        " from serves s where s.at > now() - interval '24 hours'"
+    ).fetchone() or (0, 0)
+    out.append(f'served 24h: {sessions} sessions, {served} lessons')
+    row = conn.execute(
+        "select count(*) from remembered where filed_at is null and coalesce(error, '') not like 'gave up:%'"
+    ).fetchone()
+    if row and row[0]:
+        out.append(f'remembered {row[0]} waiting')
     return out
 
 
