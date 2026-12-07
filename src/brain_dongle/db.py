@@ -10,9 +10,11 @@ import psycopg
 MIGRATION_NAME = re.compile(r'^(\d{4}_[A-Za-z0-9_]+)\.sql$')
 
 
-def connect(url: str) -> psycopg.Connection:
+def connect(url: str, *, connect_timeout: int | None = None) -> psycopg.Connection:
     """Open an autocommit connection; callers open transactions explicitly."""
-    return psycopg.connect(url, autocommit=True)
+    if connect_timeout is None:
+        return psycopg.connect(url, autocommit=True)
+    return psycopg.connect(url, autocommit=True, connect_timeout=connect_timeout)
 
 
 def default_migrations_dir() -> Path:

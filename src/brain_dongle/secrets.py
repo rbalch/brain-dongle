@@ -1,4 +1,4 @@
-"""The secrets file: TOML with the Slack tokens. Nothing here prints or raises with a token value."""
+"""The secrets file: TOML with the Slack tokens and the serve token. Nothing here prints or raises with a token value."""
 
 import os
 import tomllib
@@ -7,7 +7,7 @@ from pathlib import Path
 
 from brain_dongle.config import Config
 
-KEYS = ('slack_bot_token', 'slack_app_token')
+KEYS = ('slack_bot_token', 'slack_app_token', 'serve_token')
 
 
 class SecretsError(Exception):
@@ -18,6 +18,7 @@ class SecretsError(Exception):
 class Secrets:
     slack_bot_token: str | None = field(default=None, repr=False)
     slack_app_token: str | None = field(default=None, repr=False)
+    serve_token: str | None = field(default=None, repr=False)
 
 
 def _path(cfg: Config) -> Path | None:
@@ -45,4 +46,8 @@ def load(cfg: Config) -> Secrets:
             raise SecretsError(f'unknown key in secrets file: {key}')
         if type(value) is not str or not value:
             raise SecretsError(f'secrets key {key} must be a non-empty string')
-    return Secrets(slack_bot_token=data.get('slack_bot_token'), slack_app_token=data.get('slack_app_token'))
+    return Secrets(
+        slack_bot_token=data.get('slack_bot_token'),
+        slack_app_token=data.get('slack_app_token'),
+        serve_token=data.get('serve_token'),
+    )

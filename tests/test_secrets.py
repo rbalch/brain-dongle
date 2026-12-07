@@ -73,3 +73,25 @@ def test_missing_file(tmp_path: Path) -> None:
 def test_non_utf8_file(tmp_path: Path) -> None:
     with pytest.raises(SecretsError, match='secrets file is not valid TOML'):
         load(write(tmp_path, b'\xff\xfe'))
+
+
+def test_loads_serve_token(tmp_path: Path) -> None:
+    s = load(write(tmp_path, 'serve_token = "test-token"\n'))
+    assert s.serve_token == 'test-token'
+    assert 'test-token' not in repr(s)
+
+
+def test_serve_token_defaults_none() -> None:
+    assert load(Config()).serve_token is None
+
+
+@pytest.mark.parametrize('text', ['serve_token = ""', 'serve_token = 5'])
+def test_bad_serve_token_message_names_the_key_only(tmp_path: Path, text: str) -> None:
+    with pytest.raises(SecretsError, match='serve_token'):
+        load(write(tmp_path, text + '\n'))
+
+
+def test_serve_token_value_never_in_unknown_key_errors(tmp_path: Path) -> None:
+    with pytest.raises(SecretsError) as exc:
+        load(write(tmp_path, 'serve_token = "test-token"\nbogus = "x"\n'))
+    assert 'test-token' not in str(exc.value)

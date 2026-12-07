@@ -59,6 +59,8 @@ class Config:
     embed_model: str | None = None
     llm_url: str | None = None
     llm_model: str | None = None
+    serve_host: str = '127.0.0.1'
+    serve_port: int = 8765
     hosts: dict[str, HostConfig] = field(default_factory=dict)
 
 
@@ -142,6 +144,8 @@ def load(path: Path | None = None) -> Config:
             'embed_model',
             'llm_url',
             'llm_model',
+            'serve_host',
+            'serve_port',
             'hosts',
         },
         'top level',
@@ -178,6 +182,12 @@ def load(path: Path | None = None) -> Config:
         raise ValueError('config key llm_url must be an http:// or https:// URL with a host')
     if llm_url and not llm_url.endswith('/'):
         llm_url += '/'
+    serve_host = _string(data, 'serve_host', defaults.serve_host)
+    if not serve_host:
+        raise ValueError('config key serve_host must not be empty')
+    serve_port = data.get('serve_port', defaults.serve_port)
+    if type(serve_port) is not int or not 1 <= serve_port <= 65535:  # exact check: bool is an int subclass
+        raise ValueError(f'config key serve_port must be an integer from 1 to 65535, got {serve_port!r}')
     database_url = _string(data, 'database_url', defaults.database_url)
     return Config(
         database_url=os.environ.get('BDONGLE_DATABASE_URL') or database_url,
@@ -191,5 +201,7 @@ def load(path: Path | None = None) -> Config:
         embed_model=embed_model or None,
         llm_url=llm_url or None,
         llm_model=llm_model or None,
+        serve_host=serve_host,
+        serve_port=serve_port,
         hosts={name: _host(name, table) for name, table in hosts.items()},
     )
