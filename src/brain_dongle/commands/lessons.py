@@ -143,6 +143,24 @@ def _kill(args: argparse.Namespace) -> int:
     return 0
 
 
+def _rescope(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with db.connect(cfg.database_url) as conn:
+        rows = lessons.rescope(conn, args.apply)
+    for r in rows:
+        label = f'#{r.lesson_id} {clean(r.status)} {clean(r.scope_type)}:{clean(r.old, limit=60)}'
+        if r.outcome == 'left':
+            print(f'{label} → left (no place)')
+        elif r.outcome == 'skipped':
+            print(f'{label} → skipped (changed)')
+        else:
+            print(f'{label} → {clean(r.scope_type)}:{clean(r.new)}')
+    changed = sum(r.outcome == 'change' for r in rows)
+    left = sum(r.outcome == 'left' for r in rows)
+    print(f'{"rescoped" if args.apply else "would rescope"} {changed}, left {left}')
+    return 0
+
+
 def _help(parser: argparse.ArgumentParser) -> Any:
     def handler(args: argparse.Namespace) -> int:
         parser.print_help()
@@ -176,3 +194,6 @@ def register(subparsers: Any) -> None:
     killing.add_argument('id', type=int)
     killing.add_argument('--reason', help='why, kept in the lesson history')
     killing.set_defaults(handler=_kill)
+    rescoping = sub.add_parser('rescope', help='repair stored scopes that name no place (lists unless --apply)')
+    rescoping.add_argument('--apply', action='store_true', help='write the changes')
+    rescoping.set_defaults(handler=_rescope)

@@ -2,7 +2,7 @@ import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, LiteralString
 
 import psycopg
 import pytest
@@ -893,3 +893,290 @@ def test_supports_are_counted_after_the_lesson_lock(env: Env, test_schema: str) 
     assert out == [lessons.Applied('reinforce', lid, 'live')]
     assert lesson_rows(env.db)[0][5] == 'live'
     assert [e[0] for e in events(env.db, lid)] == ['reinforce', 'promote']
+
+
+@pytest.mark.parametrize(
+    ('scope_type', 'value', 'want'),
+    [
+        ('repo', '~/code/nixos', 'nixos'),
+        ('repo', 'home-depot/thd-code-context', 'thd-code-context'),
+        ('repo', 'resume external title only', None),
+        ('repo', 'nixos:terminal', None),
+        ('repo', 'HugeOS (excluding x)', None),
+        ('org', ' acme ', 'acme'),
+        ('org', 'one-thd (excluding y)', None),
+        ('org', 'acme/web', None),
+        ('language', 'Java', 'java'),
+        ('language', 'c sharp', None),
+    ],
+)
+def test_place_value(scope_type: str, value: str, want: str | None) -> None:
+    assert lessons.place_value(scope_type, value) == want
+
+
+def narrow_in(env: Env, cwd: str | None, scope: tuple[str, str]) -> tuple[int, int]:
+    _a, b = seed(env.db, ['first ask', 'second ask'], cwd=cwd)
+    lid = mk_lesson(env.db, RULE)
+    env.llm.replies['merge'] = merge('narrow', lid, scope)
+    run_apply(env, refl(b, 'Use a cache in demo.'))
+    return lid, b
+
+
+def test_narrow_to_prose_uses_the_episode_repo(env: Env) -> None:
+    lid, b = narrow_in(env, '/home/ryan/code/demo', ('repo', 'terminals and other exempt apps'))
+    old, new = lesson_rows(env.db)
+    assert old[3:5] == ('repo', 'demo')
+    assert events(env.db, lid) == [('narrow', b, 'repo:demo')]
+    assert new[2] == 'Use a cache in demo.'
+
+
+def test_narrow_to_prose_without_a_project_leaves_the_scope(env: Env) -> None:
+    lid, b = narrow_in(env, None, ('repo', 'terminals and other exempt apps'))
+    old, new = lesson_rows(env.db)
+    assert old[3:5] == ('global', None)
+    (event,) = events(env.db, lid)
+    assert event[0] == 'narrow'
+    assert event[2].startswith('scope unchanged (not a place:')
+    assert new[5] == 'candidate'
+    assert evidence(env.db, new[0]) == [(b, 'support')]
+
+
+def test_narrow_to_a_path_stores_the_repo_name(env: Env) -> None:
+    narrow_in(env, None, ('repo', '~/code/demo'))
+    assert lesson_rows(env.db)[0][3:5] == ('repo', 'demo')
+
+
+def test_org_narrow_to_prose_leaves_the_scope_even_with_a_project(env: Env) -> None:
+    lid, _ = narrow_in(env, '/home/ryan/code/demo', ('org', 'one-thd (excluding y)'))
+    assert lesson_rows(env.db)[0][3:5] == ('global', None)
+    assert events(env.db, lid)[0][2].startswith('scope unchanged (not a place:')
+
+
+def test_org_narrow_to_a_name_is_stored(env: Env) -> None:
+    lid, b = narrow_in(env, None, ('org', 'acme'))
+    assert lesson_rows(env.db)[0][3:5] == ('org', 'acme')
+    assert events(env.db, lid) == [('narrow', b, 'org:acme')]
+
+
+def test_the_merge_prompt_asks_for_a_bare_place() -> None:
+    assert 'never a condition' in lessons.MERGE_SYSTEM
+
+
+def rescope_fixture(db: psycopg.Connection) -> dict[str, int]:
+    # third has the lower episode id but the later evidence: created_at order and episode_id order disagree.
+    third_ep = seed(db, ['c'], sid='s-third', cwd='/home/ryan/code/third')[0]
+    other_ep = seed(db, ['a'], sid='s-other', cwd='/home/ryan/code/other')[0]
+    home_ep = seed(db, ['d'], sid='s-home', cwd=None)[0]
+    ids = {
+        'path': mk_lesson(db, 'R1', scope=('repo', '~/code/demo')),
+        'prose': mk_lesson(db, 'R2', scope=('repo', 'prose only here')),
+        'noev': mk_lesson(db, 'R3', scope=('repo', 'prose with no evidence')),
+        'home': mk_lesson(db, 'R4', scope=('repo', 'prose two')),
+        'org': mk_lesson(db, 'R5', scope=('org', 'one-thd (x)')),
+        'edited': mk_lesson(db, 'R6', scope=('repo', '~/code/x'), edited=True),
+        'clean': mk_lesson(db, 'R7', scope=('repo', 'demo')),
+    }
+    seed_evidence(db, ids['prose'], [(other_ep, 'support'), (third_ep, 'support')])
+    db.execute(
+        "update lesson_evidence set created_at = now() - interval '1 day' where lesson_id = %s and episode_id = %s",
+        (ids['prose'], other_ep),
+    )
+    seed_evidence(db, ids['home'], [(home_ep, 'support')])
+    seed_evidence(db, ids['org'], [(other_ep, 'support')])
+    return ids
+
+
+def scopes(db: psycopg.Connection) -> dict[int, tuple[str, str | None]]:
+    rows = db.execute('select id, scope_type, scope_value from lessons order by id').fetchall()
+    return {i: (t, v) for i, t, v in rows}
+
+
+def test_rescope_lists_then_applies_then_finds_nothing(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ids = rescope_fixture(db)
+    before = snapshot(db)
+    code, out, _ = run(capsys, 'lessons', 'rescope')
+    assert code == 0
+    lines = out.splitlines()
+    assert len(lines) == 6
+    assert lines[0] == f'#{ids["path"]} live repo:~/code/demo → repo:demo'
+    assert lines[-1] == 'would rescope 2, left 3'
+    assert snapshot(db) == before
+
+    code, out, _ = run(capsys, 'lessons', 'rescope', '--apply')
+    assert code == 0
+    assert out.splitlines()[-1] == 'rescoped 2, left 3'
+    got = scopes(db)
+    assert got[ids['path']] == ('repo', 'demo')
+    assert got[ids['prose']] == ('repo', 'other')
+    assert got[ids['noev']] == ('repo', 'prose with no evidence')
+    assert got[ids['home']] == ('repo', 'prose two')
+    assert got[ids['org']] == ('org', 'one-thd (x)')
+    assert got[ids['edited']] == ('repo', '~/code/x')
+    assert events(db, ids['path']) == [('rescope', None, 'repo:~/code/demo → repo:demo')]
+    assert events(db, ids['prose']) == [('rescope', None, 'repo:prose only here → repo:other')]
+    assert events(db, ids['edited']) == []
+    assert events(db, ids['noev']) == []
+
+    code, out, _ = run(capsys, 'lessons', 'rescope', '--apply')
+    assert code == 0
+    assert out.splitlines()[-1] == 'rescoped 0, left 3'
+
+
+def test_rescope_left_lines_say_no_place(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ids = rescope_fixture(db)
+    _, out, _ = run(capsys, 'lessons', 'rescope')
+    assert f'#{ids["noev"]} live repo:prose with no evidence → left (no place)' in out.splitlines()
+
+
+def test_rescope_event_is_allowed_and_unknown_actions_are_not(db: psycopg.Connection) -> None:
+    lid = mk_lesson(db, 'R')
+    db.execute("insert into lesson_events (lesson_id, action) values (%s, 'rescope')", (lid,))
+    with pytest.raises(psycopg.errors.CheckViolation):
+        db.execute("insert into lesson_events (lesson_id, action) values (%s, 'bogus')", (lid,))
+
+
+def narrow_from(
+    env: Env, cwd: str | None, old: tuple[str, str | None], new: tuple[str, str]
+) -> tuple[int, int, list[tuple[Any, ...]]]:
+    _a, b = seed(env.db, ['first ask', 'second ask'], cwd=cwd)
+    lid = mk_lesson(env.db, RULE, scope=old)
+    env.llm.replies['merge'] = merge('narrow', lid, new)
+    run_apply(env, refl(b, 'Use a cache in demo.'))
+    return lid, b, lesson_rows(env.db)
+
+
+def test_a_narrow_never_moves_a_repo_lesson_to_another_repo_by_prose(env: Env) -> None:
+    lid, b, rows = narrow_from(
+        env, '/home/ryan/code/client-b-app', ('repo', 'client-a-app'), ('repo', 'only the settings page')
+    )
+    assert rows[0][3:5] == ('repo', 'client-a-app')
+    assert events(env.db, lid) == [
+        ('narrow', b, 'scope unchanged (not inside repo:client-a-app: only the settings page)')
+    ]
+
+
+def test_a_narrow_never_moves_a_repo_lesson_to_another_clean_repo(env: Env) -> None:
+    lid, b, rows = narrow_from(env, '/home/ryan/code/demo', ('repo', 'x'), ('repo', 'other'))
+    assert rows[0][3:5] == ('repo', 'x')
+    assert events(env.db, lid) == [('narrow', b, 'scope unchanged (not inside repo:x: other)')]
+
+
+def test_a_narrow_of_a_repo_lesson_to_the_same_repo_is_kept(env: Env) -> None:
+    lid, _b, rows = narrow_from(env, '/home/ryan/code/demo', ('repo', 'Demo'), ('repo', 'prose about demo'))
+    assert rows[0][3:5] == ('repo', 'Demo')
+    assert events(env.db, lid) == [('narrow', _b, 'repo:Demo')]
+    assert len(rows) == 2
+
+
+def test_a_narrow_of_an_org_lesson_to_a_repo_leaves_it(env: Env) -> None:
+    lid, b, rows = narrow_from(env, '/home/ryan/code/demo', ('org', 'acme'), ('repo', 'demo'))
+    assert rows[0][3:5] == ('org', 'acme')
+    assert events(env.db, lid) == [('narrow', b, 'scope unchanged (not inside org:acme: demo)')]
+
+
+def test_a_narrow_of_an_org_lesson_to_the_same_org_is_kept(env: Env) -> None:
+    lid, b, rows = narrow_from(env, None, ('org', 'acme'), ('org', 'acme'))
+    assert rows[0][3:5] == ('org', 'acme')
+    assert events(env.db, lid) == [('narrow', b, 'org:acme')]
+
+
+def test_a_global_lesson_narrowed_with_prose_takes_the_episode_repo(env: Env) -> None:
+    lid, b, rows = narrow_from(env, '/home/ryan/code/demo', ('global', None), ('repo', 'only on fridays'))
+    assert rows[0][3:5] == ('repo', 'demo')
+    assert events(env.db, lid) == [('narrow', b, 'repo:demo')]
+
+
+def test_a_language_lesson_can_narrow_to_a_repo(env: Env) -> None:
+    _, _, rows = narrow_from(env, None, ('language', 'python'), ('repo', 'demo'))
+    assert rows[0][3:5] == ('repo', 'demo')
+
+
+def test_the_episode_repo_fallback_drops_a_git_suffix(env: Env) -> None:
+    _, _, rows = narrow_from(env, '/home/ryan/code/demo.git', ('global', None), ('repo', 'only on fridays'))
+    assert rows[0][3:5] == ('repo', 'demo')
+
+
+@pytest.mark.parametrize(
+    ('value', 'want'),
+    [
+        ('rbalch/brain-dongle.git', 'brain-dongle'),
+        ('brain-dongle.git', 'brain-dongle'),
+        ('git@github.com:rbalch/brain-dongle.git', None),
+        ('.git', None),
+    ],
+)
+def test_place_value_drops_one_git_suffix(value: str, want: str | None) -> None:
+    assert lessons.place_value('repo', value) == want
+
+
+def test_rescope_cuts_a_long_old_value_to_sixty_characters(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lid = mk_lesson(db, 'R', scope=('repo', 'x' * 100 + ' prose'))
+    _, out, _ = run(capsys, 'lessons', 'rescope')
+    assert out.splitlines()[0] == f'#{lid} live repo:{"x" * 60} → left (no place)'
+
+
+def test_rescope_skips_a_row_that_changed_between_the_read_and_the_write(
+    db: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lid = mk_lesson(db, 'R', scope=('repo', '~/code/demo'))
+    real = lessons.place_value
+
+    def meddle(scope_type: str, value: str | None) -> str | None:
+        db.execute("update lessons set scope_value = 'edited-meanwhile' where id = %s", (lid,))
+        return real(scope_type, value)
+
+    monkeypatch.setattr(lessons, 'place_value', meddle)
+    rows = lessons.rescope(db, True)
+    assert [(r.lesson_id, r.outcome) for r in rows] == [(lid, 'skipped')]
+    assert scopes(db)[lid] == ('repo', 'edited-meanwhile')
+    assert events(db, lid) == []
+
+
+def test_a_language_lesson_never_moves_to_another_language(env: Env) -> None:
+    lid, b, rows = narrow_from(env, None, ('language', 'python'), ('language', 'java'))
+    assert rows[0][3:5] == ('language', 'python')
+    assert events(env.db, lid) == [('narrow', b, 'scope unchanged (not inside language:python: java)')]
+
+
+def test_a_language_lesson_narrowed_to_itself_is_narrowed(env: Env) -> None:
+    lid, _b, rows = narrow_from(env, None, ('language', 'Python'), ('language', 'python'))
+    assert events(env.db, lid)[0][2] != 'scope unchanged (not inside language:Python: python)'
+    assert rows[0][3:5] == ('language', 'python')
+
+
+def _meddle(db: psycopg.Connection, monkeypatch: pytest.MonkeyPatch, lid: int, statement: LiteralString) -> None:
+    real = lessons.place_value
+
+    def meddle(scope_type: str, value: str | None) -> str | None:
+        db.execute(statement, (lid,))
+        return real(scope_type, value)
+
+    monkeypatch.setattr(lessons, 'place_value', meddle)
+
+
+def test_rescope_does_not_count_a_row_whose_value_changed_meanwhile(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lid = mk_lesson(db, 'R', scope=('repo', '~/code/demo'))
+    _meddle(db, monkeypatch, lid, "update lessons set scope_value = 'elsewhere' where id = %s")
+    code, out, _ = run(capsys, 'lessons', 'rescope', '--apply')
+    assert code == 0
+    assert out.splitlines() == [f'#{lid} live repo:~/code/demo → skipped (changed)', 'rescoped 0, left 0']
+
+
+def test_rescope_does_not_write_a_row_that_became_hand_edited_meanwhile(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lid = mk_lesson(db, 'R', scope=('repo', '~/code/demo'))
+    _meddle(db, monkeypatch, lid, 'update lessons set human_edited = true where id = %s')
+    code, out, _ = run(capsys, 'lessons', 'rescope', '--apply')
+    assert code == 0
+    assert out.splitlines() == [f'#{lid} live repo:~/code/demo → skipped (changed)', 'rescoped 0, left 0']
+    assert scopes(db)[lid] == ('repo', '~/code/demo')
+    assert events(db, lid) == []
