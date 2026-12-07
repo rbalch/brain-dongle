@@ -285,3 +285,29 @@ def test_expected_time_counts_old_time_in_full(tmp_path: Path) -> None:
     host = load(write(tmp_path, '[hosts.x1]\nskip = ["* * * * *"]\n')).hosts['x1']
     until = datetime(2026, 12, 25, 0, 0).astimezone()
     assert host.expected_time(until - timedelta(days=20), until) == timedelta(days=6)
+
+
+def test_serve_defaults(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, ''))
+    assert (cfg.serve_host, cfg.serve_port) == ('127.0.0.1', 8765)
+
+
+def test_serve_keys_parse(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, 'serve_host = "0.0.0.0"\nserve_port = 9000\n'))
+    assert (cfg.serve_host, cfg.serve_port) == ('0.0.0.0', 9000)
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        'serve_port = 0',
+        'serve_port = 65536',
+        'serve_port = true',
+        'serve_port = "80"',
+        'serve_host = ""',
+        'serve_host = 5',
+    ],
+)
+def test_bad_serve_keys(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValueError, match='serve_'):
+        load(write(tmp_path, text + '\n'))
