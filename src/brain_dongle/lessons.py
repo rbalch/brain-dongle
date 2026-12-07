@@ -35,7 +35,8 @@ MERGE_SYSTEM = (
     + reflect._DATA_RULE
     + 'Choose an action. "reinforce": the proposed lesson says the same rule as an existing one (give its lesson_id). '
     '"narrow": the two conflict, and the existing lesson should apply to a smaller scope (give its lesson_id and the '
-    'new_scope_type and new_scope_value it should shrink to; the proposed lesson is then added as its own lesson). '
+    'new_scope_type and new_scope_value it should shrink to: new_scope_value is a bare repo name, org name or '
+    'language, never a condition; the proposed lesson is then added as its own lesson). '
     '"replace": the proposed lesson is a fact or decision that changed, and the existing one is out of date (give its '
     'lesson_id). "new": none of these, so the proposed lesson stands on its own (lesson_id is null). '
     'Answer with JSON; why is one short sentence.'
@@ -108,6 +109,57 @@ def nearest(conn: psycopg.Connection, rule_sha: str, model: str, k: int = NEARES
 
 def _scope(scope_type: str, scope_value: str | None) -> str:
     return scope_type if not scope_value else f'{scope_type}:{scope_value}'
+
+
+_NOT_PLACE = frozenset(':()[]')
+
+
+def place_value(scope_type: str, value: str | None) -> str | None:
+    """The place a scope value names, or None when it is prose. A condition belongs in the rule, not the scope."""
+    if not value:
+        return None
+    if scope_type == 'repo':
+        if ':' in value:
+            return None
+        name = (reflect.repo_name(value) or '').removesuffix('.git')
+    elif scope_type in ('org', 'language'):
+        name = value.strip()
+        if '/' in name:
+            return None
+        if scope_type == 'language':
+            name = name.lower()
+    else:
+        return None
+    if not name or any(c.isspace() or c in _NOT_PLACE for c in name):
+        return None
+    return name
+
+
+def _inside(old: Lesson, scope_type: str, name: str) -> bool:
+    """A narrow only shrinks: a new place must lie inside the old scope, never beside it."""
+    if old.scope_type == 'global' or (old.scope_type == 'language' and scope_type != 'language'):
+        return True
+    return scope_type == old.scope_type and name.lower() == (old.scope_value or '').strip().lower()
+
+
+def _narrowed(
+    conn: psycopg.Connection, episode_id: int, old: Lesson, scope: tuple[str, str | None] | None
+) -> tuple[tuple[str, str | None] | None, str]:
+    """The scope a narrow stores, and the event detail. Never prose, and never a place outside the old scope."""
+    if scope is None:
+        return None, 'scope unchanged'
+    name = place_value(scope[0], scope[1])
+    if name is None and scope[0] == 'repo':
+        row = conn.execute('select project from episodes where id = %s', (episode_id,)).fetchone()
+        name = place_value('repo', row[0] if row else None)
+    shown = (scope[1] or '')[:80]
+    if name is None:
+        return None, f'scope unchanged (not a place: {shown})'
+    if not _inside(old, scope[0], name):
+        return None, f'scope unchanged (not inside {_scope(old.scope_type, old.scope_value)}: {shown})'
+    if old.scope_type in ('repo', 'org'):
+        return (old.scope_type, old.scope_value), _scope(old.scope_type, old.scope_value)
+    return (scope[0], name), f'{scope[0]}:{name}'
 
 
 @dataclass
@@ -287,7 +339,7 @@ def apply(
             conn.execute('update lessons set status = %s, updated_at = now() where id = %s', (status, old.id))
             return Applied('reinforce', old.id, status)
         if action == 'narrow':
-            scope = merged.scope
+            scope, narrow_detail = _narrowed(conn, ep, old, merged.scope)
             if scope is not None:
                 conn.execute(
                     'update lessons set scope_type = %s, scope_value = %s, updated_at = now() where id = %s',
@@ -296,7 +348,7 @@ def apply(
             else:
                 conn.execute('update lessons set updated_at = now() where id = %s', (old.id,))
             _evidence(conn, old.id, ep, 'contradict')
-            _event(conn, old.id, 'narrow', ep, _scope(*scope) if scope else 'scope unchanged')
+            _event(conn, old.id, 'narrow', ep, narrow_detail)
             lesson_id = _insert(conn, r, detail)
             return Applied(action, lesson_id, 'candidate')
         conn.execute("update lessons set status = 'replaced', updated_at = now() where id = %s", (old.id,))
@@ -446,3 +498,48 @@ def kill(conn: psycopg.Connection, lesson_id: int, reason: str | None = None) ->
             "insert into lesson_events (lesson_id, action, detail) values (%s, 'kill', %s)", (lesson_id, reason or None)
         )
         return 'killed'
+
+
+@dataclass
+class RescopeRow:
+    lesson_id: int
+    status: str
+    scope_type: str
+    old: str
+    new: str | None
+    outcome: str  # 'change', 'left' (no place) or 'skipped' (the row changed since it was read)
+
+
+def rescope(conn: psycopg.Connection, apply: bool) -> list[RescopeRow]:
+    """Repair stored scopes that name no place. Hand edits are skipped. Writes only when `apply` is true."""
+    rows = conn.execute(
+        'select l.id, l.status, l.scope_type, l.scope_value,'
+        ' (select x.project from lesson_evidence e join episodes x on x.id = e.episode_id'
+        '  where e.lesson_id = l.id order by e.created_at, e.episode_id limit 1)'
+        " from lessons l where l.scope_type in ('repo', 'org', 'language') and not l.human_edited"
+        ' order by l.id'
+    ).fetchall()
+    out: list[RescopeRow] = []
+    for lesson_id, status, scope_type, old, project in rows:
+        new = place_value(scope_type, old)
+        if old == new:
+            continue
+        if new is None and scope_type == 'repo':
+            new = place_value('repo', project)
+        if new is None:
+            out.append(RescopeRow(lesson_id, status, scope_type, old, None, 'left'))
+            continue
+        outcome = 'change'
+        if apply:
+            with conn.transaction():
+                done = conn.execute(
+                    'update lessons set scope_value = %s, updated_at = now()'
+                    ' where id = %s and not human_edited and scope_value = %s',
+                    (new, lesson_id, old),
+                )
+                if done.rowcount:
+                    _event(conn, lesson_id, 'rescope', None, f'{scope_type}:{old} → {scope_type}:{new}'[:200])
+                else:
+                    outcome = 'skipped'
+        out.append(RescopeRow(lesson_id, status, scope_type, old, new, outcome))
+    return out

@@ -327,3 +327,23 @@ def test_repeat_line_uses_a_seven_day_window(db: psycopg.Connection, capsys: pyt
         db.execute("insert into lesson_evidence (lesson_id, episode_id, stance) values (1, %s, 'support')", (ep,))
     assert cli.main(['recap', '--dry-run']) == 0
     assert out(capsys)[-1] == 'repeat corrections 7d: 1/1'
+
+
+def test_rescope_events_are_ignored(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
+    mk_run(db)
+    fresh = mk_lesson(db, 'F rule.', status='candidate')
+    event(db, fresh, 'new')
+    assert cli.main(['recap', '--dry-run']) == 0
+    plain = out(capsys)
+    other = mk_lesson(db, 'O rule.', scope=('repo', 'demo'))
+    event(db, other, 'rescope', 'repo:~/code/demo → repo:demo')
+    assert cli.main(['recap', '--dry-run']) == 0
+    assert out(capsys) == plain
+
+
+def test_an_unknown_event_action_still_raises_in_the_recap(fresh_db: psycopg.Connection) -> None:
+    fresh_db.execute('alter table lesson_events drop constraint lesson_events_action_check')
+    mk_run(fresh_db)
+    event(fresh_db, mk_lesson(fresh_db, 'R'), 'bogus')
+    with pytest.raises(KeyError):
+        recap.lines(fresh_db, MODEL, datetime.now(UTC))

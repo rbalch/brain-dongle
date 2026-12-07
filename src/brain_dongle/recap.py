@@ -36,14 +36,15 @@ def lines(conn: psycopg.Connection, model: str, now: datetime) -> tuple[list[int
     rows = conn.execute('select distinct lesson_id, action from lesson_events where at >= %s', (runs[0][1],)).fetchall()
     by_action: dict[str, set[int]] = {action: set() for action in ACTIONS}
     for lesson_id, action in rows:
-        by_action[action].add(lesson_id)
+        if action != 'rescope':  # maintenance, not learning
+            by_action[action].add(lesson_id)
     info = {
         r[0]: r
         for r in conn.execute(
             'select l.id, l.status, l.kind, l.scope_type, l.scope_value, l.rule, l.supersedes_id,'
             " (select count(*) from lesson_evidence v where v.lesson_id = l.id and v.stance = 'support')"
             ' from lessons l where l.id = any(%s)',
-            (sorted({lesson_id for lesson_id, _ in rows}),),
+            (sorted({lesson_id for lesson_id, action in rows if action != 'rescope'}),),
         ).fetchall()
     }
     out: list[str] = []
