@@ -49,6 +49,12 @@ def _counts(r: dream.Result) -> str:
     )
 
 
+def _report(r: dream.Result) -> None:
+    print(_counts(r))
+    if r.remembered_filed or r.remembered_failed:
+        print(f'remembered: {r.remembered_filed} filed, {r.remembered_failed} failed')
+
+
 def run(args: argparse.Namespace) -> int:
     cfg = config.load()
     if cfg.llm_url is None or cfg.llm_model is None or cfg.embed_url is None or cfg.embed_model is None:
@@ -77,10 +83,10 @@ def run(args: argparse.Namespace) -> int:
             print(f'bdongle dream: {exc}', file=sys.stderr)
             return 1
         except dream.DreamFailed as exc:
-            print(_counts(exc.result))
+            _report(exc.result)
             print(f'bdongle dream: {exc}', file=sys.stderr)
             return 1
-    print(_counts(result))
+    _report(result)
     if result.hit_until and until is not None:
         print(f'stopped at --until {until:%H:%M}')
     return 0
