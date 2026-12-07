@@ -537,11 +537,10 @@ def test_running_is_none_without_the_sample() -> None:
 
 
 def test_running_is_none_on_a_refused_connection() -> None:
-    sock = socket.socket()
-    sock.bind(('127.0.0.1', 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    assert llm.running(f'http://127.0.0.1:{port}/v1/') is None
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+        assert llm.running(f'http://127.0.0.1:{port}/v1/') is None
 
 
 def test_running_reads_the_fake(env: Env) -> None:

@@ -92,8 +92,8 @@ def test_refused_connection(env: Path, monkeypatch: pytest.MonkeyPatch, capsys: 
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
         port = s.getsockname()[1]
-    monkeypatch.setenv('BDONGLE_SLACK_API_URL', f'http://127.0.0.1:{port}/api/')
-    assert cli.main(['slack', 'check']) == 1
+        monkeypatch.setenv('BDONGLE_SLACK_API_URL', f'http://127.0.0.1:{port}/api/')
+        assert cli.main(['slack', 'check']) == 1
     captured = capsys.readouterr()
     assert captured.err.startswith('bdongle slack: ') and captured.err.count('\n') == 1
     assert 'Error' in captured.err
