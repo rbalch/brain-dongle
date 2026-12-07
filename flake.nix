@@ -43,6 +43,8 @@
             rsync
             sqlite
             jq
+            # tests/pi_extension_test.mjs runs the pi extension (strips types itself).
+            nodejs_24
           ];
 
           # Nix owns the interpreter; uv never downloads its own, so the shell and
