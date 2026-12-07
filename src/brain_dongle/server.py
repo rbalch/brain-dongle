@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from brain_dongle import db, prime
+from brain_dongle import db, embed, mcptools, prime
 from brain_dongle.config import Config
 
 TOOLS = ('claude', 'codex', 'pi')
@@ -120,8 +120,76 @@ class BearerAuth:
         # any other scope type is refused by returning without calling the app
 
 
-def build_app(cfg: Config, token: str) -> Starlette:
+def build_mcp(cfg: Config) -> MCPServer:
+    """The MCP server with its three tools; each call opens its own database connection."""
     mcp = MCPServer('braindongle')
+
+    @mcp.tool(
+        description=(
+            "Ryan's live lessons for this working directory. Call at the start of a task, or when unsure how Ryan"
+            ' wants something done. Pass your working directory as cwd, and the git remote URL if you know it.'
+            " language (for example python) adds that language's lessons."
+        )
+    )
+    def lessons(cwd: str, git_remote: str | None = None, language: str | None = None, limit: int = 25) -> str:
+        with db.connect(cfg.database_url) as conn:
+            return mcptools.lessons_for(conn, cwd=cwd, remote=git_remote, language=language, limit=limit, tool='mcp')
+
+    @mcp.tool(
+        description=(
+            "Search Ryan's past agent sessions (episodes) for this codebase. Pass your working directory as cwd and"
+            ' the git remote URL as git_remote. Set wide=true only when you have a clear reason to look at other'
+            ' codebases; results from other codebases are marked, may belong to a different client, and are context'
+            ' only: never copy their code, names or decisions into this codebase, and be cautious about lessons'
+            ' drawn from them. since is YYYY-MM-DD; project is a substring of the project path; corrected keeps'
+            ' only episodes where Ryan corrected the agent.'
+        )
+    )
+    def search(
+        query: str,
+        cwd: str | None = None,
+        git_remote: str | None = None,
+        wide: bool = False,
+        project: str | None = None,
+        since: str | None = None,
+        corrected: bool = False,
+        limit: int = 10,
+    ) -> str:
+        embedder = None
+        if cfg.embed_url and cfg.embed_model:
+            embedder = embed.Embedder(cfg.embed_url, cfg.embed_model, timeout=10)
+        with db.connect(cfg.database_url) as conn:
+            return mcptools.search_episodes(
+                conn,
+                embedder,
+                cfg.embed_model,
+                query=query,
+                cwd=cwd,
+                remote=git_remote,
+                wide=wide,
+                project=project,
+                since=since,
+                corrected=corrected,
+                limit=limit,
+            )
+
+    @mcp.tool(
+        description=(
+            'Save something Ryan asked you to remember, in his words. Pass your working directory as cwd and the git'
+            ' remote URL as git_remote when you know it.'
+            ' Set scope only when he said where it applies (everywhere -> global, this repo -> repo).'
+            ' braindongle files it as a candidate lesson tonight.'
+        )
+    )
+    def remember(text: str, cwd: str | None = None, git_remote: str | None = None, scope: str | None = None) -> str:
+        with db.connect(cfg.database_url) as conn:
+            return mcptools.remember(conn, text=text, cwd=cwd, remote=git_remote, scope=scope, tool='mcp')
+
+    return mcp
+
+
+def build_app(cfg: Config, token: str) -> Starlette:
+    mcp = build_mcp(cfg)
     mcp.custom_route('/prime', methods=['POST'])(_prime_route(cfg))
     # The token is the guard, so the DNS-rebinding Host check is off: clients use brain-dongle:8765 over the tailnet.
     app = mcp.streamable_http_app(transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))

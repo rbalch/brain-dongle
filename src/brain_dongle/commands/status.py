@@ -112,6 +112,11 @@ def _dream_lines(conn: psycopg.Connection, cfg: config.Config) -> list[str]:
         " from serves s where s.at > now() - interval '24 hours'"
     ).fetchone() or (0, 0)
     out.append(f'served 24h: {sessions} sessions, {served} lessons')
+    row = conn.execute(
+        "select count(*) from remembered where filed_at is null and coalesce(error, '') not like 'gave up:%'"
+    ).fetchone()
+    if row and row[0]:
+        out.append(f'remembered {row[0]} waiting')
     return out
 
 
