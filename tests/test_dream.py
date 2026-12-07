@@ -10,7 +10,7 @@ import psycopg
 import pytest
 from psycopg import sql
 
-from brain_dongle import cli, dream, embed, lessons, llm, reflect
+from brain_dongle import cli, dream, embed, lessons, llm, reflect, remember
 from brain_dongle.commands import dream as dream_cmd
 from brain_dongle.db import connect
 from tests.conftest import CliEnv, base_url, schema_url
@@ -537,11 +537,10 @@ def test_running_is_none_without_the_sample() -> None:
 
 
 def test_running_is_none_on_a_refused_connection() -> None:
-    sock = socket.socket()
-    sock.bind(('127.0.0.1', 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    assert llm.running(f'http://127.0.0.1:{port}/v1/') is None
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+        assert llm.running(f'http://127.0.0.1:{port}/v1/') is None
 
 
 def test_running_reads_the_fake(env: Env) -> None:
@@ -911,3 +910,162 @@ def test_counting_keeps_the_chat_limits() -> None:
     assert (default.max_tokens, default.timeout) == (16384, 900)
     other = dream.Counting(llm.Chat('http://x/', 'm', timeout=7, max_tokens=99))
     assert (other.max_tokens, other.timeout) == (99, 7)
+
+
+# --- filing the remember queue ---
+
+REMEMBER_REPLY = {
+    'lesson': 'Run make check before every push.',
+    'kind': 'workflow',
+    'scope_type': 'global',
+    'scope_value': None,
+}
+
+
+def queue_remembered(db: psycopg.Connection, n: int = 1, text: str = 'Always run make check.') -> list[int]:
+    ids = []
+    for i in range(n):
+        row = db.execute('insert into remembered (text) values (%s) returning id', (f'{text} {i}',)).fetchone()
+        assert row is not None
+        ids.append(row[0])
+    return ids
+
+
+def filed(db: psycopg.Connection) -> list[tuple[Any, ...]]:
+    return db.execute('select id, filed_at is not null, lesson_id from remembered order by id').fetchall()
+
+
+def test_dream_files_waiting_rows_before_any_episode(env: Env) -> None:
+    env.llm.replies['remember'] = REMEMBER_REPLY
+    env.llm.replies['merge'] = merge('new')
+    seed_many(env.db, 2)
+    queue_remembered(env.db, 2)
+    result = go(env)
+    assert (result.remembered_filed, result.remembered_failed, result.reflected) == (2, 0, 2)
+    assert env.llm.names()[:2] == ['remember', 'remember']
+    assert 'screen' in env.llm.names()[2:]
+    assert all(f[1] for f in filed(env.db))
+
+
+def test_limit_zero_files_the_queue_and_reflects_nothing(env: Env) -> None:
+    env.llm.replies['remember'] = REMEMBER_REPLY
+    env.llm.replies['merge'] = merge('new')
+    seed_many(env.db, 2)
+    queue_remembered(env.db, 2)
+    result = go(env, limit=0)
+    assert (result.remembered_filed, result.reflected) == (2, 0)
+    assert set(env.llm.names()) <= {'remember', 'merge'}
+    assert 'screen' not in env.llm.names()
+
+
+def test_a_failed_catch_up_skips_filing(env: Env) -> None:
+    seed_many(env.db, 1)
+    go(env)  # reflect and apply: one lesson
+    env.db.execute('delete from lesson_evidence')
+    env.llm.replies['merge'] = merge('new')
+    env.llm.fail_from = 1
+    queue_remembered(env.db)
+    with pytest.raises(dream.DreamFailed):
+        go(env)
+    assert filed(env.db)[0][1] is False
+    assert 'remember' not in env.llm.names()
+
+
+def test_filing_stops_at_until_and_skips_the_episodes(env: Env) -> None:
+    seed_many(env.db, 2)
+    queue_remembered(env.db, 2)
+    reads: list[int] = []
+
+    def clock() -> datetime:
+        reads.append(1)
+        return UNTIL - timedelta(minutes=1) if len(reads) <= 1 else UNTIL
+
+    env.llm.replies['remember'] = REMEMBER_REPLY
+    result = go(env, until=UNTIL, clock=clock)
+    assert (result.remembered_filed, result.reflected, result.hit_until, result.status) == (1, 0, True, 'stopped')
+    assert [f[1] for f in filed(env.db)] == [True, False]
+    assert 'screen' not in env.llm.names()
+
+
+def test_filing_stops_when_the_yield_wait_closes_the_window(env: Env) -> None:
+    seed_many(env.db, 1)
+    queue_remembered(env.db, 2)
+    env.llm.replies['remember'] = REMEMBER_REPLY
+    slept: list[float] = []
+    now = {'t': UNTIL - timedelta(minutes=1)}
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now['t'] = UNTIL
+
+    result = go(env, until=UNTIL, busy=lambda: 5, sleep=sleep, clock=lambda: now['t'])
+    assert (result.remembered_filed, result.reflected, result.hit_until) == (0, 0, True)
+    assert slept == [dream.YIELD_SECONDS]
+    assert env.llm.requests == []
+
+
+def test_filing_waits_while_others_use_the_spark(env: Env) -> None:
+    env.llm.replies['remember'] = REMEMBER_REPLY
+    queue_remembered(env.db)
+    seen = iter([3, 2, 0])
+    slept: list[float] = []
+    result = go(env, busy=lambda: next(seen), sleep=slept.append)
+    assert slept == [dream.YIELD_SECONDS] * 2
+    assert result.remembered_filed == 1
+
+
+def test_a_good_remember_reply_resets_the_bad_streak(env: Env) -> None:
+    env.llm.replies['remember'] = REMEMBER_REPLY
+    for i, text in enumerate(['BAD-R'] * 4 + ['GOOD-R'] + ['BAD-R'] * 4):
+        queue_remembered(env.db, 1, f'{text}{i}')
+    env.llm.cut_when = 'BAD-R'
+    result = go(env)
+    assert (result.status, result.remembered_filed, result.remembered_failed) == ('ok', 1, 8)
+
+
+def test_five_bad_remember_replies_in_a_row_fail_the_run(env: Env) -> None:
+    queue_remembered(env.db, 5, 'BAD-R')
+    env.llm.cut_when = 'BAD-R'
+    with pytest.raises(dream.DreamFailed) as caught:
+        go(env)
+    assert str(caught.value) == '5 bad replies in a row (last: bad response: cut off)'
+    assert caught.value.result.remembered_failed == 5
+
+
+def test_the_command_prints_the_remembered_counts(
+    env: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure(env, cli_env)
+    env.llm.replies['remember'] = REMEMBER_REPLY
+    env.llm.replies['merge'] = merge('new')
+    queue_remembered(env.db, 2)
+    capsys.readouterr()
+    assert cli.main(['dream', '--limit', '0']) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        'reflected 0 (pushback 0, corrections 0), lessons new 0, reinforced 0, narrowed 0, replaced 0, left 0',
+        'remembered: 2 filed, 0 failed',
+    ]
+    assert cli.main(['dream']) == 0
+    assert 'remembered' not in capsys.readouterr().out
+
+
+def test_the_command_prints_the_remembered_counts_when_the_run_fails(
+    env: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure(env, cli_env)
+    env.llm.replies['remember'] = REMEMBER_REPLY
+    env.llm.fail_when = 'BOOM'
+    queue_remembered(env.db, 1, 'fine')
+    queue_remembered(env.db, 1, 'BOOM')
+    capsys.readouterr()
+    assert cli.main(['dream']) == 1
+    out = capsys.readouterr()
+    assert out.out.splitlines()[-1] == 'remembered: 1 filed, 0 failed'
+    assert out.err == 'bdongle dream: HTTP 500\n'
+
+
+def test_a_skipped_row_counts_as_neither_filed_nor_failed(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    queue_remembered(env.db)
+    monkeypatch.setattr(remember, 'file', lambda *args, **kwargs: 'skipped')
+    result = go(env)
+    assert (result.remembered_filed, result.remembered_failed) == (0, 0)

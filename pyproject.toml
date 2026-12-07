@@ -1,13 +1,16 @@
 [project]
 name = "brain-dongle"
-version = "0.5.1"
+version = "0.6.0"
 description = "Puts Ryan's working context in a local database and model: collectors, store, and agent tools."
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
+    "mcp>=2.3,<3",
     "psycopg[binary]>=3.3",
     "slack-bolt>=1.30",
     "slack-sdk>=3.48",
+    "starlette>=1.7",
+    "uvicorn>=0.51",
 ]
 
 [project.scripts]

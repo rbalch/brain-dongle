@@ -162,7 +162,7 @@ def load(conn: psycopg.Connection, episode_id: int) -> Context | None:
     )
 
 
-BLOCKS = ('ask', 'final_reply', 'next_message', 'screen_why', 'tool_calls', 'proposed', 'nearest')
+BLOCKS = ('ask', 'final_reply', 'next_message', 'screen_why', 'tool_calls', 'proposed', 'nearest', 'remember', 'repo')
 _BLOCK_TAG = re.compile(r'<(\s*/?\s*(?:' + '|'.join(BLOCKS) + r')\b)', re.IGNORECASE)
 
 

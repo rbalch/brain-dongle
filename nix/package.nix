@@ -18,7 +18,14 @@ python313Packages.buildPythonApplication {
 
   # pyproject asks for psycopg[binary]; nixpkgs' deps check ignores the extra and
   # psycopg links libpq itself.
-  dependencies = [ python313Packages.psycopg python313Packages.slack-sdk python313Packages.slack-bolt ];
+  dependencies = [
+    python313Packages.psycopg
+    python313Packages.slack-sdk
+    python313Packages.slack-bolt
+    python313Packages.mcp
+    python313Packages.uvicorn
+    python313Packages.starlette
+  ];
 
   nativeBuildInputs = [ makeWrapper ];
 
