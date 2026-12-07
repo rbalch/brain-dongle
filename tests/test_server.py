@@ -1,7 +1,5 @@
 import asyncio
 import json
-import os
-import stat
 import subprocess
 import threading
 from collections.abc import Iterator, MutableMapping
@@ -15,6 +13,7 @@ from starlette.testclient import TestClient
 from brain_dongle import cli, prime, server
 from brain_dongle.config import Config
 from brain_dongle.db import connect
+from tests import hookstub
 from tests.conftest import CliEnv, schema_url
 from tests.test_lessons import mk_lesson
 
@@ -314,45 +313,12 @@ def test_serve_runs_uvicorn_with_config_then_flags(
 HOOK = Path(__file__).parent.parent / 'hooks' / 'claude-session-start.sh'
 
 
-STUB_CURL = """#!/bin/sh
-printf '%s\\n' "$@" > "$STUB_DIR/argv"
-prev=
-for a in "$@"; do
-  case "$prev" in
-    -H) case "$a" in @*) cat "${a#@}" >> "$STUB_DIR/headers" ;; *) printf '%s\\n' "$a" >> "$STUB_DIR/headers" ;; esac ;;
-    --data-binary) if [ "$a" = "@-" ]; then cat > "$STUB_DIR/stdin"; fi ;;
-  esac
-  prev=$a
-done
-echo '{"stub":true}'
-exit "$STUB_EXIT"
-"""
-
-
-def stub_curl(tmp_path: Path, exit_code: int = 0) -> dict[str, str]:
-    """A curl that records argv, every -H (reading `@file` ones now), and stdin only for `--data-binary @-`."""
-    bin_dir = tmp_path / 'bin'
-    bin_dir.mkdir()
-    stub = bin_dir / 'curl'
-    stub.write_text(STUB_CURL)
-    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-    return {
-        **os.environ,
-        'PATH': f'{bin_dir}:{os.environ["PATH"]}',
-        'BDONGLE_TOKEN_FILE': str(tmp_path / 'token'),
-        'STUB_DIR': str(tmp_path),
-        'STUB_EXIT': str(exit_code),
-    }
-
-
 def run_hook(env: dict[str, str], body: str = '{"cwd":"/x"}') -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ['bash', str(HOOK)], input=body, capture_output=True, text=True, env=env, timeout=20, check=False
-    )
+    return hookstub.run_hook(HOOK, env, body)
 
 
 def test_hook_posts_body_token_and_tool(tmp_path: Path) -> None:
-    env = stub_curl(tmp_path)
+    env = hookstub.stub_curl(tmp_path)
     (tmp_path / 'token').write_text(TOKEN + '\n')
     done = run_hook(env, '{"session_id":"s","cwd":"/x"}')
     assert done.returncode == 0
@@ -365,7 +331,7 @@ def test_hook_posts_body_token_and_tool(tmp_path: Path) -> None:
 
 
 def test_hook_reads_the_remote_of_the_project_dir(tmp_path: Path) -> None:
-    env = stub_curl(tmp_path)
+    env = hookstub.stub_curl(tmp_path)
     (tmp_path / 'token').write_text(TOKEN)
     repo = tmp_path / 'proj'
     repo.mkdir()
@@ -376,12 +342,12 @@ def test_hook_reads_the_remote_of_the_project_dir(tmp_path: Path) -> None:
 
 
 def test_hook_exits_0_without_a_token_file(tmp_path: Path) -> None:
-    env = stub_curl(tmp_path)
+    env = hookstub.stub_curl(tmp_path)
     assert run_hook(env).returncode == 0
     assert not (tmp_path / 'argv').exists()
 
 
 def test_hook_exits_0_when_curl_fails(tmp_path: Path) -> None:
-    env = stub_curl(tmp_path, exit_code=22)
+    env = hookstub.stub_curl(tmp_path, exit_code=22)
     (tmp_path / 'token').write_text(TOKEN)
     assert run_hook(env).returncode == 0

@@ -50,6 +50,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Node
+        # tests/pi_extension_test.mjs needs Node 24 (the flake's nodejs_24).
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
