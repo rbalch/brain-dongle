@@ -105,6 +105,11 @@ select * from remembered order by id desc limit 10;
 - **Remember: the model picks the scope unless Ryan states one; it is not live on one sighting** (Ryan,
   2026-12-07; P-1207-remember-scope-is-the-model-s-unless-ryan-says, pending;
   P-1204-lessons-go-live-on-three-sightings).
+- **MCP search stays home unless the agent has a reason** (Ryan, 2026-12-07, during SV-03 review;
+  P-1207-search-stays-home-unless-the-agent-has-a-reason). Home is the caller's repo root by whole-folder path
+  prefix (worktrees cut to their repo, `~`, `~/code` and `/` are not repos), widened to the owner folder only when
+  it matches the remote; `wide=true` searches all and marks hits outside the caller's place. The `bdongle search`
+  CLI stays unscoped.
 - **Remember is filed at night,** so the daytime server never waits on the Spark's chat model
   (P-1203-nightly-gpu-jobs-yield-to-ryan).
 - **Demo order:** preview, Claude hook, MCP, Codex and pi, Nix (Ryan, 2026-12-07;
