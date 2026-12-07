@@ -110,9 +110,24 @@ def _scope(scope_type: str, scope_value: str | None) -> str:
     return scope_type if not scope_value else f'{scope_type}:{scope_value}'
 
 
-def _merge_messages(r: reflect.Reflection, near: list[Lesson]) -> list[dict[str, str]]:
+@dataclass
+class _Proposal:
+    """What the merge pass reads of a proposed lesson, whether a reflection or a remembered rule offered it."""
+
+    kind: str
+    rule: str
+    scope_type: str
+    scope_value: str | None
+    why: str
+
+
+def _proposal(r: reflect.Reflection) -> _Proposal:
     assert r.lesson is not None
-    proposed = f'{r.kind} [{_scope(r.scope_type or "global", r.scope_value)}]\nrule: {r.lesson}\nwhy: {r.why or ""}'
+    return _Proposal(r.kind or '', r.lesson, r.scope_type or 'global', r.scope_value, r.why or '')
+
+
+def _merge_messages(p: _Proposal, near: list[Lesson]) -> list[dict[str, str]]:
+    proposed = f'{p.kind} [{_scope(p.scope_type, p.scope_value)}]\nrule: {p.rule}\nwhy: {p.why}'
     blocks = [reflect._block('proposed', proposed)]
     for found in near:
         head = f'#{found.id} {found.status} {found.kind} [{_scope(found.scope_type, found.scope_value)}]'
@@ -143,7 +158,7 @@ def _scope_from(reply: dict[str, Any]) -> tuple[str, str | None] | None:
     return scope_type, value.strip()
 
 
-def _ask_merge(chat: Chat, r: reflect.Reflection, near: list[Lesson]) -> _Merge:
+def _ask_merge(chat: Chat, r: _Proposal, near: list[Lesson]) -> _Merge:
     try:
         reply = chat.complete_json(_merge_messages(r, near), 'merge', MERGE_SCHEMA)
     except LLMError as exc:
@@ -176,7 +191,7 @@ def _ask_merge(chat: Chat, r: reflect.Reflection, near: list[Lesson]) -> _Merge:
     return _Merge(action, target, scope, why or '')
 
 
-def _event(conn: psycopg.Connection, lesson_id: int, action: str, episode_id: int, detail: str | None) -> None:
+def _event(conn: psycopg.Connection, lesson_id: int, action: str, episode_id: int | None, detail: str | None) -> None:
     conn.execute(
         'insert into lesson_events (lesson_id, action, episode_id, detail) values (%s, %s, %s, %s)',
         (lesson_id, action, episode_id, detail),
@@ -247,7 +262,7 @@ def apply(
         merged = _Merge('new', None, None, '')
         detail = None
     else:
-        merged = _ask_merge(chat, r, near)
+        merged = _ask_merge(chat, _proposal(r), near)
         detail = merged.why or None
     ep = r.episode_id
     with conn.transaction():
@@ -288,6 +303,63 @@ def apply(
         _event(conn, old.id, 'replace', ep, detail)
         lesson_id = _insert(conn, r, detail, supersedes=old.id)
         return Applied(action, lesson_id, 'candidate')
+
+
+REMEMBER_WHY = 'Ryan asked an agent to remember this.'
+
+
+def remember_merge(
+    conn: psycopg.Connection,
+    chat: Chat,
+    embedder: embed.Embedder,
+    embed_model: str,
+    *,
+    rule: str,
+    kind: str,
+    scope_type: str,
+    scope_value: str | None,
+    remembered_id: int,
+) -> Applied | None:
+    """File one remembered rule as a candidate lesson, or note it against the nearest one. None when already filed.
+
+    There is no episode: no evidence is written and nothing is promoted. A narrow or a replace is a new candidate,
+    and a reinforce adds an event only, so a remember never rewrites a lesson or revives a killed one. The lesson
+    write and the row's `filed_at` happen in one transaction.
+    """
+    ensure_embedded(conn, embedder, embed_model)
+    sha = embed.text_sha256(rule)
+    have = conn.execute('select 1 from embeddings where text_sha256 = %s and model = %s', (sha, embed_model)).fetchone()
+    if have is None:
+        _store_vectors(conn, embedder, embed_model, {sha: rule})
+    near = nearest(conn, sha, embed_model)
+    merged = _Merge('new', None, None, '')
+    if near:
+        merged = _ask_merge(chat, _Proposal(kind, rule, scope_type, scope_value, REMEMBER_WHY), near)
+    detail = f'remember #{remembered_id}'
+    with conn.transaction():
+        row = conn.execute('select filed_at from remembered where id = %s for update', (remembered_id,)).fetchone()
+        if row is None or row[0] is not None:
+            return None
+        old = _lock(conn, merged.target.id) if merged.action == 'reinforce' and merged.target is not None else None
+        if old is not None:
+            _event(conn, old.id, 'reinforce', None, detail)
+            conn.execute('update lessons set updated_at = now() where id = %s', (old.id,))
+            lesson_id, applied = old.id, Applied('reinforce', old.id, old.status)
+        else:
+            new = conn.execute(
+                'insert into lessons (kind, rule, scope_type, scope_value, status)'
+                " values (%s, %s, %s, %s, 'candidate') returning id",
+                (kind, rule, scope_type, scope_value),
+            ).fetchone()
+            assert new is not None
+            lesson_id = new[0]
+            _event(conn, lesson_id, 'new', None, detail)
+            applied = Applied('new', lesson_id, 'candidate')
+        conn.execute(
+            'update remembered set filed_at = now(), lesson_id = %s, error = null where id = %s',
+            (lesson_id, remembered_id),
+        )
+        return applied
 
 
 class LessonNotFound(Exception):
