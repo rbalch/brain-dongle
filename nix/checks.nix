@@ -114,6 +114,12 @@ let
       services.bdongle-ingest.llmModel = "synthetic-llm";
     }];
   };
+  nixosJudge = nixosDream.extendModules {
+    modules = [{ services.bdongle-ingest.judge = true; }];
+  };
+  nixosJudgeNoLlm = nixos.extendModules {
+    modules = [{ services.bdongle-ingest.judge = true; }];
+  };
   nixosServe = nixos.extendModules {
     modules = [{ services.bdongle-ingest.serve = true; }];
   };
@@ -139,6 +145,8 @@ let
   failingLlmPairing = cfg: lib.filter
     (a: lib.hasInfix "llmUrl" a.message && lib.hasInfix "llmModel" a.message && !lib.hasInfix "embedUrl" a.message)
     (failing cfg);
+  failingJudge = cfg: lib.filter (a: lib.hasInfix "judge" a.message) (failing cfg);
+  judgeText = nixosJudge.config.environment.etc."bdongle/config.toml".text;
   failingLlmNeedsEmbed = cfg: lib.filter
     (a: lib.hasInfix "llmUrl" a.message && lib.hasInfix "embedUrl" a.message && !lib.hasInfix "llmModel" a.message)
     (failing cfg);
@@ -353,6 +361,13 @@ in
       let top = lib.head (lib.splitString "[hosts." dreamText); in
       has "llm_url" top && has "llm_model" top))
     (t "llm keys absent when null" (!has "llm_url" embedText && !has "llm_model" embedText))
+    (t "judge line rendered before the host tables" (
+      let top = lib.head (lib.splitString "[hosts." judgeText); in has "judge = true" top))
+    (t "judge key absent by default" (!has "judge" dreamText))
+    (t "judge without llm fails exactly one assertion naming judge" (
+      lib.length (failingJudge nixosJudgeNoLlm.config) == 1))
+    (t "judge assertion holds with llm set or judge off" (
+      failingJudge nixosJudge.config == [ ] && failingJudge cDream == [ ]))
     (t "dreamTime and dreamUntil render" (
       nixosDreamTimes.config.systemd.timers.bdongle-dream.timerConfig.OnCalendar == "*-*-* 05:00:00"
       && lib.hasSuffix "bdongle dream --until 06:30" (toString nixosDreamTimes.config.systemd.services.bdongle-dream.serviceConfig.ExecStart)))
