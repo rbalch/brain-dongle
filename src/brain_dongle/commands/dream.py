@@ -53,6 +53,8 @@ def _report(r: dream.Result) -> None:
     print(_counts(r))
     if r.remembered_filed or r.remembered_failed:
         print(f'remembered: {r.remembered_filed} filed, {r.remembered_failed} failed')
+    if r.promoted or r.held:
+        print(f'judged: {r.promoted} promoted, {r.held} held')
 
 
 def run(args: argparse.Namespace) -> int:
@@ -78,6 +80,7 @@ def run(args: argparse.Namespace) -> int:
                 busy=lambda: llm.running(llm_url),
                 sleep=lambda seconds: sleep(seconds),
                 clock=lambda: now(),
+                judge=cfg.judge,
             )
         except dream.AlreadyRunning as exc:
             print(f'bdongle dream: {exc}', file=sys.stderr)

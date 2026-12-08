@@ -55,6 +55,8 @@ class Result:
     error: str | None = None
     remembered_filed: int = 0
     remembered_failed: int = 0
+    promoted: int = 0
+    held: int = 0
 
 
 class Counting(llm.Chat):
@@ -129,7 +131,10 @@ class _Dream:
         embedder: embed.Embedder,
         embed_model: str,
         result: Result,
+        *,
+        judge: bool = False,
     ) -> None:
+        self.judge = judge
         self.conn = conn
         self.chat = chat
         self.embedder = embedder
@@ -154,7 +159,10 @@ class _Dream:
 
     def apply(self, r: reflect.Reflection) -> None:
         try:
-            applied = lessons.apply(self.conn, self.chat, self.embedder, self.embed_model, r)
+            if self.judge:  # the judge promotes, so a reinforce only adds evidence
+                applied = lessons.apply(self.conn, self.chat, self.embedder, self.embed_model, r, promote=False)
+            else:
+                applied = lessons.apply(self.conn, self.chat, self.embedder, self.embed_model, r)
         except llm.LLMError as exc:
             if reflect.is_bad_reply(exc):
                 self.skip(r.episode_id, exc)
@@ -224,6 +232,41 @@ class _Dream:
             elif outcome != 'skipped':
                 res.remembered_filed += 1
                 self.streak = 0
+
+    def promote_judged(
+        self,
+        busy: Callable[[], int | None],
+        sleep: Callable[[float], None],
+        until: datetime | None,
+        clock: Callable[[], datetime],
+    ) -> None:
+        """Judge each lesson the judge may promote, one at a time, yielding to others. Sets `hit_until` at the window."""
+        res = self.result
+        streak = 0
+        for lesson_id in lessons.ready(self.conn):
+            if until is not None and clock() >= until:
+                res.hit_until = True
+                return
+            if not self.wait_for_others(busy, sleep, until, clock):
+                res.hit_until = True
+                return
+            try:
+                outcome = lessons.promote_judged(self.conn, self.chat, lesson_id, model=self.chat.model)
+            except (llm.LLMError, embed.EmbedError) as exc:
+                if isinstance(exc, llm.LLMError) and reflect.is_bad_reply(exc):
+                    streak += 1
+                    if streak >= BAD_STREAK:
+                        self.fail(llm.LLMError(f'{BAD_STREAK} bad replies in a row (last: {exc})'))
+                        return
+                    continue
+                self.fail(exc)
+                return
+            if outcome == 'promoted':
+                res.promoted += 1
+                streak = 0
+            elif outcome.startswith('held'):
+                res.held += 1
+                streak = 0
 
     def finish(self, future: 'Future[reflect.Reflection]') -> None:
         episode_id = self.owner.pop(future)
@@ -295,13 +338,16 @@ def run(
     busy: Callable[[], int | None],
     sleep: Callable[[float], None],
     clock: Callable[[], datetime],
+    judge: bool = False,
 ) -> Result:
     """Reflect the ready episodes. Raises AlreadyRunning, or DreamFailed once the run row is updated."""
     got = conn.execute(f'select pg_try_advisory_lock({LOCK_KEY_SQL})').fetchone()
     if not got or not got[0]:
         raise AlreadyRunning('another run is active')
     try:
-        return _run(conn, chat, embedder, embed_model, model, now, until, limit, concurrency, busy, sleep, clock)
+        return _run(
+            conn, chat, embedder, embed_model, model, now, until, limit, concurrency, busy, sleep, clock, judge=judge
+        )
     finally:
         try:
             conn.execute(f'select pg_advisory_unlock({LOCK_KEY_SQL})')
@@ -322,6 +368,8 @@ def _run(
     busy: Callable[[], int | None],
     sleep: Callable[[float], None],
     clock: Callable[[], datetime],
+    *,
+    judge: bool = False,
 ) -> Result:
     conn.execute(
         "update dream_runs set status = 'failed', error = 'interrupted', finished_at = now() where status = 'running'"
@@ -332,12 +380,14 @@ def _run(
     ).fetchone()
     assert row is not None
     result = Result(run_id=row[0])
-    dream = _Dream(conn, Counting(chat), embedder, embed_model, result)
+    dream = _Dream(conn, Counting(chat), embedder, embed_model, result, judge=judge)
     limited = False
     try:
         dream.catch_up(model)
         if dream.failure is None:
             dream.file_remembered(busy, sleep, until, clock)
+        if judge and dream.failure is None and not result.hit_until:
+            dream.promote_judged(busy, sleep, until, clock)
         if dream.failure is None and not result.hit_until:
             limited = _submit_all(dream, model, now, until, limit, concurrency, busy, sleep, clock)
         result.left = ready_count(conn, model, now)

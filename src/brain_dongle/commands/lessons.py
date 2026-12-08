@@ -6,7 +6,7 @@ from typing import Any, LiteralString, cast
 
 from psycopg import sql
 
-from brain_dongle import config, db, lessons
+from brain_dongle import config, db, lessons, llm
 from brain_dongle.commands.episodes import format_line
 from brain_dongle.commands.show import _fmt, clean
 from brain_dongle.episodes import EpisodeRow
@@ -73,7 +73,7 @@ def _show(args: argparse.Namespace) -> int:
         ).fetchall()
         evidence = conn.execute(
             'select e.stance, x.id, x.started_at, s.source, s.host, x.project, x.turns, x.tool_calls, x.corrections,'
-            ' x.ask_text from lesson_evidence e join episodes x on x.id = e.episode_id'
+            ' x.ask_text, e.verdict, e.why from lesson_evidence e join episodes x on x.id = e.episode_id'
             ' join sessions s on s.id = x.session_id where e.lesson_id = %s order by x.id',
             (lesson_id,),
         ).fetchall()
@@ -81,9 +81,11 @@ def _show(args: argparse.Namespace) -> int:
         why_not = lessons.qualifies(conn, lesson_id) if status == 'candidate' else None
     print(f'#{lesson_id} {clean(status)} {clean(kind)} [{_scope(scope_type, scope_value)}]')
     print(clean(rule))
+    rejected = f', {seen.rejected} rejected' if seen.rejected else ''
     print(
         f'sightings: {lessons.count(seen.episodes, "episode")}, {lessons.count(seen.sessions, "session")},'
         f' {lessons.count(seen.days, "day")}, {lessons.count(seen.repos, "repo")}, {seen.contradicts} contradicts'
+        + rejected
     )
     if why_not:
         print(f'not live yet: {why_not}')
@@ -99,12 +101,16 @@ def _show(args: argparse.Namespace) -> int:
         extra = f': {clean(detail)}' if detail else ''
         print(f'{_fmt(at)} {clean(action)}{episode}{extra}')
     print('evidence:')
-    for stance, *episode in evidence:
+    for stance, *episode, verdict, why in evidence:
         row = EpisodeRow(*episode)
         line = format_line(row)
         if row.started_at is not None:
             local = row.started_at.astimezone().strftime('%Y-%m-%d %H:%M')
             line = line.replace(_fmt(row.started_at), local, 1)
+        if verdict == 'shown':
+            line += ' ✓'
+        elif verdict == 'rejected':
+            line += f' ✗ {clean(why)}' if why else ' ✗'
         print(('+ ' if stance == 'support' else '- ') + line)
     return 0
 
@@ -179,8 +185,18 @@ def _rescope(args: argparse.Namespace) -> int:
 
 def _requalify(args: argparse.Namespace) -> int:
     cfg = config.load()
+    chat = None
+    if cfg.judge:
+        if cfg.llm_url is None or cfg.llm_model is None:
+            print('bdongle lessons: judge is on but llm_url and llm_model are not configured', file=sys.stderr)
+            return 1
+        chat = llm.Chat(cfg.llm_url, cfg.llm_model)
     with db.connect(cfg.database_url) as conn:
-        rows = lessons.requalify(conn, args.apply)
+        try:
+            rows = lessons.requalify(conn, args.apply, chat=chat, model=cfg.llm_model)
+        except llm.LLMError as exc:
+            print(f'bdongle lessons: {exc}', file=sys.stderr)
+            return 1
         live = conn.execute("select count(*) from lessons where status = 'live'").fetchone()
     assert live is not None
     for r in rows:
