@@ -5,7 +5,7 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import embed, reflect
+from brain_dongle import embed, judge, reflect
 from brain_dongle.llm import Chat, LLMError
 
 APPLY_LOCK_CLASS = 0x6C657373
@@ -281,23 +281,33 @@ class Sightings:
     days: int
     repos: int
     contradicts: int
+    rejected: int = 0  # support rows the judge rejected; they count toward nothing above
 
 
 def sightings_many(conn: psycopg.Connection, lesson_ids: list[int]) -> dict[int, Sightings]:
-    """What each lesson's evidence adds up to; days are local days, repos the last part of each project path."""
+    """What each lesson's evidence adds up to; days are local days, repos the last part of each project path.
+
+    Support rows the judge rejected are left out of every count but `rejected`.
+    """
     rows = conn.execute(
-        'select v.lesson_id, v.stance, e.session_id, e.started_at, e.project'
+        'select v.lesson_id, v.stance, e.session_id, e.started_at, e.project, v.verdict'
         ' from lesson_evidence v join episodes e on e.id = v.episode_id where v.lesson_id = any(%s)',
         (lesson_ids,),
     ).fetchall()
     found: dict[int, Sightings] = {}
     for lesson_id in lesson_ids:
         mine = [r for r in rows if r[0] == lesson_id]
-        support = [r for r in mine if r[1] == 'support']
+        given = [r for r in mine if r[1] == 'support']
+        support = [r for r in given if r[5] != 'rejected']
         repos = {reflect.repo_name(r[4]) for r in support} - {None}
         days = {r[3].astimezone().date() for r in support if r[3] is not None}
         found[lesson_id] = Sightings(
-            len(support), len({r[2] for r in support}), len(days), len(repos), len(mine) - len(support)
+            len(support),
+            len({r[2] for r in support}),
+            len(days),
+            len(repos),
+            len(mine) - len(given),
+            len(given) - len(support),
         )
     return found
 
@@ -323,9 +333,19 @@ def qualifies(conn: psycopg.Connection, lesson_id: int) -> str | None:
         short.append(count(s.sessions, 'session'))
     if s.days < MIN_DAYS:
         short.append(count(s.days, 'day'))
-    if row[0] == 'global' and s.repos < GLOBAL_MIN_REPOS:
+    if row[0] == 'global' and s.repos < GLOBAL_MIN_REPOS and not _said_everywhere(conn, lesson_id):
         short.append(count(s.repos, 'repo'))
     return ', '.join(short) or None
+
+
+def _said_everywhere(conn: psycopg.Connection, lesson_id: int) -> bool:
+    """True when the judge found Ryan's own words saying this applies everywhere, in a row it kept."""
+    row = conn.execute(
+        "select 1 from lesson_evidence where lesson_id = %s and stance = 'support' and verdict = 'shown'"
+        ' and everywhere limit 1',
+        (lesson_id,),
+    ).fetchone()
+    return row is not None
 
 
 def _supported(conn: psycopg.Connection, episode_id: int) -> bool:
@@ -346,9 +366,18 @@ def _guarded(lesson: Lesson) -> bool:
 
 
 def apply(
-    conn: psycopg.Connection, chat: Chat, embedder: embed.Embedder, embed_model: str, r: reflect.Reflection
+    conn: psycopg.Connection,
+    chat: Chat,
+    embedder: embed.Embedder,
+    embed_model: str,
+    r: reflect.Reflection,
+    *,
+    promote: bool = True,
 ) -> Applied | None:
-    """Turn a saved correction into a lesson, or strengthen one. None when there is nothing to do."""
+    """Turn a saved correction into a lesson, or strengthen one. None when there is nothing to do.
+
+    With `promote` false a reinforce adds its evidence but never sets the lesson live (the judge decides that).
+    """
     if not r.is_correction or r.lesson is None:
         return None
     if _supported(conn, r.episode_id):
@@ -382,7 +411,7 @@ def apply(
             _evidence(conn, old.id, ep, 'support')
             _event(conn, old.id, 'reinforce', ep, detail)
             status = old.status
-            if old.status == 'candidate' and not old.human_edited and qualifies(conn, old.id) is None:
+            if promote and old.status == 'candidate' and not old.human_edited and qualifies(conn, old.id) is None:
                 status = 'live'
                 _event(conn, old.id, 'promote', ep, None)
             conn.execute('update lessons set status = %s, updated_at = now() where id = %s', (status, old.id))
@@ -404,6 +433,53 @@ def apply(
         _event(conn, old.id, 'replace', ep, detail)
         lesson_id = _insert(conn, r, detail, supersedes=old.id)
         return Applied(action, lesson_id, 'candidate')
+
+
+def ready(conn: psycopg.Connection) -> list[int]:
+    """Candidate lessons, not hand-edited, the judge may now promote, by id.
+
+    Those at the bar, and global ones whose only unmet part is repos while a support row is unjudged: the judge
+    may find Ryan saying "everywhere".
+    """
+    rows = conn.execute(
+        "select id, scope_type from lessons where status = 'candidate' and not human_edited order by id"
+    ).fetchall()
+    out: list[int] = []
+    for lesson_id, scope_type in rows:
+        if qualifies(conn, lesson_id) is None:
+            out.append(lesson_id)
+            continue
+        if scope_type != 'global':
+            continue
+        s = sightings(conn, lesson_id)
+        if s.episodes < PROMOTE_AT or s.sessions < MIN_SESSIONS or s.days < MIN_DAYS:
+            continue
+        unjudged = conn.execute(
+            "select 1 from lesson_evidence where lesson_id = %s and stance = 'support' and verdict is null limit 1",
+            (lesson_id,),
+        ).fetchone()
+        if unjudged is not None:
+            out.append(lesson_id)
+    return out
+
+
+def promote_judged(conn: psycopg.Connection, chat: judge.Chatty, lesson_id: int, *, model: str) -> str:
+    """Judge the lesson's unjudged evidence, then set it live if it still qualifies.
+
+    Returns `promoted`, `held: <unmet parts>` or `skipped` (it changed while the judge ran). Errors from the judge
+    are not caught here.
+    """
+    judge.judge_lesson(conn, chat, lesson_id, model=model)
+    with conn.transaction():
+        now = _lock(conn, lesson_id)
+        if now is None or now.status != 'candidate' or now.human_edited:
+            return 'skipped'
+        reason = qualifies(conn, lesson_id)
+        if reason is not None:
+            return f'held: {reason}'
+        conn.execute("update lessons set status = 'live', updated_at = now() where id = %s", (lesson_id,))
+        _event(conn, lesson_id, 'promote', None, 'judged')
+    return 'promoted'
 
 
 REMEMBER_WHY = 'Ryan asked an agent to remember this.'
@@ -605,14 +681,24 @@ class RequalifyRow:
     outcome: str  # 'demote', or 'skipped' (the row changed since it was read)
 
 
-def requalify(conn: psycopg.Connection, apply: bool) -> list[RequalifyRow]:
-    """List live lessons that fail the promotion bar; with `apply`, move them back to candidate. Hand edits stay."""
+def requalify(
+    conn: psycopg.Connection, apply: bool, *, chat: judge.Chatty | None = None, model: str | None = None
+) -> list[RequalifyRow]:
+    """List live lessons that fail the promotion bar; with `apply`, move them back to candidate. Hand edits stay.
+
+    With a `chat`, each lesson's unjudged evidence is judged first (the verdicts are written even in a dry run), and
+    the bar counts only evidence the judge kept. `model` names the judge in those verdicts and is then required.
+    """
+    if chat is not None and model is None:
+        raise ValueError('requalify needs a model when it is given a chat')
     rows = conn.execute(
         "select id, kind, scope_type, scope_value, rule from lessons where status = 'live' and not human_edited"
         ' order by id'
     ).fetchall()
     out: list[RequalifyRow] = []
     for lesson_id, kind, scope_type, scope_value, rule in rows:
+        if chat is not None and model is not None:
+            judge.judge_lesson(conn, chat, lesson_id, model=model)
         reason = qualifies(conn, lesson_id)
         if reason is not None:
             out.append(RequalifyRow(lesson_id, kind, scope_type, scope_value, rule, reason, 'demote'))

@@ -7,7 +7,7 @@ from typing import Any, LiteralString
 import psycopg
 import pytest
 
-from brain_dongle import cli, embed, lessons, llm, reflect
+from brain_dongle import cli, embed, judge, lessons, llm, reflect
 from tests.conftest import CliEnv, schema_url
 from tests.fakeembed import DIMS, FakeEmbed
 from tests.fakellm import FakeLLM
@@ -1290,7 +1290,7 @@ def test_a_global_lesson_across_two_repos_goes_live(env: Env) -> None:
 def test_repos_count_by_last_path_part_and_skip_a_null_project(env: Env) -> None:
     a, b, c = sessions_on(env.db, [('s1', '~/code/a', 0), ('s2', '/srv/a', 1), ('s3', None, 2)])
     lid = candidate(env, [a, b, c])
-    assert lessons.sightings(env.db, lid) == lessons.Sightings(3, 3, 3, 1, 0)
+    assert lessons.sightings(env.db, lid) == lessons.Sightings(3, 3, 3, 1, 0, 0)
 
 
 @pytest.fixture
@@ -1315,7 +1315,7 @@ def test_sightings_count_contradicts_separately(env: Env) -> None:
     a, b, c = sessions_on(env.db, [('s1', X, 0), ('s2', Y, 1), ('s3', '/home/ryan/code/z', 2)])
     lid = mk_lesson(env.db, RULE, status='candidate')
     seed_evidence(env.db, lid, [(a, 'support'), (b, 'contradict'), (c, 'contradict')])
-    assert lessons.sightings(env.db, lid) == lessons.Sightings(1, 1, 1, 1, 2)
+    assert lessons.sightings(env.db, lid) == lessons.Sightings(1, 1, 1, 1, 2, 0)
 
 
 def test_lessons_list_line_shape_and_singular(
@@ -1510,3 +1510,283 @@ def test_requalify_writes_the_fresh_reason_when_support_lands_between_read_and_w
 def test_demote_event_is_allowed(db: psycopg.Connection) -> None:
     lid = mk_lesson(db, 'R')
     db.execute("insert into lesson_events (lesson_id, action) values (%s, 'demote')", (lid,))
+
+
+# --- LQ-04: judged evidence counts, and the judge gates promotion ---
+
+
+def verdict(
+    db: psycopg.Connection, lesson_id: int, episode: int, kind: str, *, everywhere: bool = False, why: str = 'w'
+) -> None:
+    db.execute(
+        'update lesson_evidence set verdict = %s, everywhere = %s, why = %s, judged_at = now(), judge_model = %s'
+        ' where lesson_id = %s and episode_id = %s',
+        (kind, everywhere, why, 'm', lesson_id, episode),
+    )
+
+
+def verdict_of(db: psycopg.Connection, lesson_id: int) -> list[Any]:
+    rows = db.execute(
+        'select verdict from lesson_evidence where lesson_id = %s order by episode_id', (lesson_id,)
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def three_days(env: Env, prefix: str, cwd: str | None = X) -> list[int]:
+    return sessions_on(env.db, [(f'{prefix}-1', cwd, 0), (f'{prefix}-2', cwd, 1), (f'{prefix}-3', cwd, 2)])
+
+
+def test_a_rejected_row_is_not_counted_and_show_marks_judged_lines(
+    env: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b, c = three_days(env, 'rj')
+    lid = candidate(env, [a, b, c], REPO_X)
+    assert lessons.qualifies(env.db, lid) is None
+    verdict(env.db, lid, a, 'shown')
+    verdict(env.db, lid, b, 'rejected', why='nope')
+    assert lessons.qualifies(env.db, lid) == '2 episodes'
+    assert lessons.sightings(env.db, lid) == lessons.Sightings(2, 2, 2, 1, 0, 1)
+    _, out, _ = run(capsys, 'lessons', 'show', str(lid))
+    lines = out.splitlines()
+    assert lines[2] == 'sightings: 2 episodes, 2 sessions, 2 days, 1 repo, 0 contradicts, 1 rejected'
+    assert lines[3] == 'not live yet: 2 episodes'
+    shown = lines[lines.index('evidence:') + 1 :]
+    assert [line.endswith(' ✓') for line in shown] == [True, False, False]
+    assert shown[1].endswith(' ✗ nope')
+    assert '✓' not in shown[2]
+    assert '✗' not in shown[2]
+
+
+def test_show_has_no_rejected_clause_when_none_is_rejected(
+    env: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = one_session(env.db, 2)
+    lid = candidate(env, [a, b], REPO_X)
+    _, out, _ = run(capsys, 'lessons', 'show', str(lid))
+    assert out.splitlines()[2] == 'sightings: 2 episodes, 1 session, 1 day, 1 repo, 0 contradicts'
+
+
+def test_a_shown_row_and_a_null_row_both_count(env: Env) -> None:
+    a, b, c = three_days(env, 'cn')
+    lid = candidate(env, [a, b, c], REPO_X)
+    verdict(env.db, lid, a, 'shown')
+    assert lessons.qualifies(env.db, lid) is None
+    assert lessons.sightings(env.db, lid).rejected == 0
+
+
+def test_a_global_lesson_in_one_repo_qualifies_on_a_shown_everywhere_row(env: Env) -> None:
+    a, b, c = three_days(env, 'ev')
+    lid = candidate(env, [a, b, c])
+    assert lessons.qualifies(env.db, lid) == '1 repo'
+    verdict(env.db, lid, b, 'shown', everywhere=True)
+    assert lessons.qualifies(env.db, lid) is None
+
+
+def test_everywhere_on_a_rejected_row_does_not_count(env: Env) -> None:
+    a, b, c = three_days(env, 'er')
+    lid = candidate(env, [a, b, c])
+    verdict(env.db, lid, a, 'shown')
+    verdict(env.db, lid, b, 'shown')
+    verdict(env.db, lid, c, 'rejected', everywhere=True)
+    assert lessons.qualifies(env.db, lid) == '2 episodes, 1 repo'
+
+
+def test_apply_without_promote_adds_evidence_and_never_promotes(env: Env) -> None:
+    a, b, c = three_days(env, 'np')
+    lid = candidate(env, [a, b], REPO_X)
+    env.llm.replies['merge'] = merge('reinforce', lid)
+    got = lessons.apply(env.db, env.chat, env.embedder, EMBED_MODEL, refl(c), promote=False)
+    assert got == lessons.Applied('reinforce', lid, 'candidate')
+    assert evidence(env.db, lid) == [(a, 'support'), (b, 'support'), (c, 'support')]
+    assert [e[0] for e in events(env.db, lid)] == ['reinforce']
+    assert lessons.qualifies(env.db, lid) is None
+    assert status_of(env, lid) == 'candidate'
+
+
+def test_ready_lists_what_the_judge_could_promote(env: Env) -> None:
+    a1, a2, a3 = three_days(env, 'ra')
+    one_repo_global = candidate(env, [a1, a2, a3])  # the judge may still find an "everywhere"
+    b1, b2, b3 = three_days(env, 'rb', '/home/ryan/code/y')
+    at_bar = candidate(env, [b1, b2, b3], ('repo', 'y'))
+    short = candidate(env, one_session(env.db, 3, cwd='/home/ryan/code/z'), ('global', None))
+    d1, d2, d3 = three_days(env, 'rd', '/home/ryan/code/w')
+    edited = candidate(env, [d1, d2, d3], ('repo', 'w'))
+    env.db.execute('update lessons set human_edited = true where id = %s', (edited,))
+    live = mk_lesson(env.db, 'live rule', scope=('repo', 'w'))
+    seed_evidence(env.db, live, [(d1, 'support'), (d2, 'support'), (d3, 'support')])
+    two_only = mk_lesson(env.db, 'two only', scope=('repo', 'w'), status='candidate')
+    seed_evidence(env.db, two_only, [(d1, 'support'), (d2, 'support')])
+    assert lessons.ready(env.db) == [one_repo_global, at_bar]
+    assert short not in lessons.ready(env.db)
+    for e in (a1, a2, a3):
+        verdict(env.db, one_repo_global, e, 'shown')
+    assert lessons.ready(env.db) == [at_bar]
+    verdict(env.db, one_repo_global, a2, 'shown', everywhere=True)
+    assert lessons.ready(env.db) == [one_repo_global, at_bar]
+
+
+def test_promote_judged_promotes_when_every_row_is_shown(env: Env) -> None:
+    a, b, c = three_days(env, 'pj')
+    lid = candidate(env, [a, b, c], REPO_X)
+    assert lessons.promote_judged(env.db, env.chat, lid, model=MODEL) == 'promoted'
+    assert status_of(env, lid) == 'live'
+    assert verdict_of(env.db, lid) == ['shown', 'shown', 'shown']
+    assert events(env.db, lid) == [('promote', None, 'judged')]
+    assert env.llm.names() == ['judge'] * 3
+
+
+def test_promote_judged_holds_when_a_rejection_drops_it_below_the_bar(env: Env) -> None:
+    a, b, c = three_days(env, 'ph')
+    lid = candidate(env, [a, b, c], REPO_X)
+    env.llm.replies['judge'] = [
+        {'contains': 'ask ph-2', 'reply': {'shows': False, 'says_everywhere': False, 'why': 'no'}},
+        {'reply': {'shows': True, 'says_everywhere': False, 'why': 'yes'}},
+    ]
+    assert lessons.promote_judged(env.db, env.chat, lid, model=MODEL) == 'held: 2 episodes'
+    assert status_of(env, lid) == 'candidate'
+    assert verdict_of(env.db, lid) == ['shown', 'rejected', 'shown']
+    assert events(env.db, lid) == []
+
+
+def test_promote_judged_skips_a_lesson_hand_edited_after_the_judge(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    a, b, c = three_days(env, 'ps')
+    lid = candidate(env, [a, b, c], REPO_X)
+    real = judge.judge_lesson
+
+    def wrapper(conn: psycopg.Connection, chat: Any, lesson_id: int, **kw: Any) -> Any:
+        got = real(conn, chat, lesson_id, **kw)
+        conn.execute('update lessons set human_edited = true where id = %s', (lesson_id,))
+        return got
+
+    monkeypatch.setattr(judge, 'judge_lesson', wrapper)
+    assert lessons.promote_judged(env.db, env.chat, lid, model=MODEL) == 'skipped'
+    assert status_of(env, lid) == 'candidate'
+    assert events(env.db, lid) == []
+
+
+def test_promote_judged_does_not_catch_an_llm_error(env: Env) -> None:
+    a, b, c = three_days(env, 'pe')
+    lid = candidate(env, [a, b, c], REPO_X)
+    env.llm.fail_from = 1
+    with pytest.raises(llm.LLMError):
+        lessons.promote_judged(env.db, env.chat, lid, model=MODEL)
+    assert status_of(env, lid) == 'candidate'
+
+
+def test_requalify_with_a_chat_needs_a_model(env: Env) -> None:
+    with pytest.raises(ValueError, match='model'):
+        lessons.requalify(env.db, False, chat=env.chat)
+
+
+def live_with_rows(env: Env, rule: str, prefix: str) -> int:
+    lid = mk_lesson(env.db, rule, scope=REPO_X)
+    seed_evidence(env.db, lid, [(e, 'support') for e in three_days(env, prefix)])
+    return lid
+
+
+def reject_third(prefix: str) -> list[dict[str, Any]]:
+    return [
+        {'contains': f'ask {prefix}-3', 'reply': {'shows': False, 'says_everywhere': False, 'why': 'no'}},
+        {'reply': {'shows': True, 'says_everywhere': False, 'why': 'yes'}},
+    ]
+
+
+def test_requalify_with_a_chat_judges_live_lessons_and_lists_a_rejected_third_row(env: Env) -> None:
+    lid = live_with_rows(env, 'W rule', 'rq')
+    env.llm.replies['judge'] = reject_third('rq')
+    assert lessons.requalify(env.db, False) == []  # no chat: as before
+    assert env.llm.requests == []
+    rows = lessons.requalify(env.db, False, chat=env.chat, model=MODEL)
+    assert [(r.lesson_id, r.reason, r.outcome) for r in rows] == [(lid, '2 episodes', 'demote')]
+    assert verdict_of(env.db, lid) == ['shown', 'shown', 'rejected']
+    assert status_by_id(env.db, lid) == 'live'
+    rows = lessons.requalify(env.db, True, chat=env.chat, model=MODEL)
+    assert [(r.lesson_id, r.outcome) for r in rows] == [(lid, 'demote')]
+    assert status_by_id(env.db, lid) == 'candidate'
+    assert events(env.db, lid) == [('demote', None, '2 episodes')]
+    assert env.llm.names() == ['judge'] * 3  # the second run found nothing unjudged
+
+
+def test_the_requalify_dry_run_with_a_chat_writes_only_verdicts(env: Env) -> None:
+    lid = live_with_rows(env, 'W rule', 'rd')
+    env.llm.replies['judge'] = {'shows': False, 'says_everywhere': False, 'why': 'no'}
+    before = snapshot(env.db)
+    rows = lessons.requalify(env.db, False, chat=env.chat, model=MODEL)
+    assert [r.lesson_id for r in rows] == [lid]
+    after = snapshot(env.db)
+    assert (after[0], after[2]) == (before[0], before[2])
+    assert after[1] != before[1]
+    assert verdict_of(env.db, lid) == ['rejected'] * 3
+
+
+def test_requalify_with_a_chat_judges_only_live_lessons_not_hand_edited(env: Env) -> None:
+    ok = live_with_rows(env, 'O rule', 'ro')
+    eps = three_days(env, 'ro2')
+    edited = mk_lesson(env.db, 'E rule', scope=REPO_X, edited=True)
+    seed_evidence(env.db, edited, [(e, 'support') for e in eps])
+    cand = candidate(env, eps, REPO_X)
+    assert lessons.requalify(env.db, True, chat=env.chat, model=MODEL) == []
+    assert verdict_of(env.db, ok) == ['shown'] * 3
+    assert verdict_of(env.db, edited) == [None] * 3
+    assert verdict_of(env.db, cand) == [None] * 3
+
+
+def point_at(env: Env, cli_env: CliEnv, text: str = 'judge = true\n') -> None:
+    cli_env.config.write_text(text + f'llm_url = "{env.llm.url}"\nllm_model = "{MODEL}"\n')
+
+
+def test_requalify_cli_judges_first_when_the_judge_is_on(
+    env: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lid = live_with_rows(env, 'W rule', 'rc')
+    env.llm.replies['judge'] = reject_third('rc')
+    point_at(env, cli_env)
+    code, out, _ = run(capsys, 'lessons', 'requalify')
+    assert code == 0
+    assert out.splitlines() == [
+        f'#{lid} behavior [repo:x] W rule → candidate (2 episodes)',
+        'would demote 1',
+        'kept 0 live',
+    ]
+    assert verdict_of(env.db, lid) == ['shown', 'shown', 'rejected']
+    assert status_by_id(env.db, lid) == 'live'
+
+
+def test_requalify_cli_without_the_judge_sends_nothing(
+    env: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    live_with_rows(env, 'W rule', 'rn')
+    point_at(env, cli_env, 'judge = false\n')
+    code, out, _ = run(capsys, 'lessons', 'requalify')
+    assert code == 0
+    assert out.splitlines() == ['would demote 0', 'kept 1 live']
+    assert env.llm.requests == []
+
+
+def test_requalify_cli_with_the_judge_on_and_no_llm_writes_nothing(
+    env: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    live_with_rows(env, 'W rule', 'rl')
+    cli_env.config.write_text('judge = true\n')
+    before = snapshot(env.db)
+    code, out, err = run(capsys, 'lessons', 'requalify', '--apply')
+    assert (code, out) == (1, '')
+    assert err == 'bdongle lessons: judge is on but llm_url and llm_model are not configured\n'
+    assert snapshot(env.db) == before
+    assert env.llm.requests == []
+
+
+def test_requalify_cli_llm_error_keeps_the_verdicts_already_written(
+    env: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = live_with_rows(env, 'FIRST rule', 'rf')
+    second = mk_lesson(env.db, 'BOOM rule', scope=REPO_X)
+    seed_evidence(env.db, second, [(e, 'support') for e in three_days(env, 'rf2')])
+    env.llm.fail_when = 'BOOM rule'
+    point_at(env, cli_env)
+    code, out, err = run(capsys, 'lessons', 'requalify', '--apply')
+    assert (code, out) == (1, '')
+    assert err == 'bdongle lessons: HTTP 500\n'
+    assert verdict_of(env.db, first) == ['shown'] * 3
+    assert verdict_of(env.db, second) == [None] * 3
+    assert status_by_id(env.db, first) == 'live'

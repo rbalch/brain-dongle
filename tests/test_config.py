@@ -311,3 +311,19 @@ def test_serve_keys_parse(tmp_path: Path) -> None:
 def test_bad_serve_keys(tmp_path: Path, text: str) -> None:
     with pytest.raises(ValueError, match='serve_'):
         load(write(tmp_path, text + '\n'))
+
+
+def test_judge_defaults_off(tmp_path: Path) -> None:
+    assert load(write(tmp_path, '')).judge is False
+    assert Config().judge is False
+
+
+def test_judge_true_loads(tmp_path: Path) -> None:
+    assert load(write(tmp_path, 'judge = true\n')).judge is True
+    assert load(write(tmp_path, 'judge = false\n')).judge is False
+
+
+@pytest.mark.parametrize('text', ['judge = 1', 'judge = "yes"', 'judge = 0', 'judge = "true"'])
+def test_judge_must_be_a_real_bool(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValueError, match='judge'):
+        load(write(tmp_path, text + '\n'))

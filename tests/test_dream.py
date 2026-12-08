@@ -16,7 +16,18 @@ from brain_dongle.db import connect
 from tests.conftest import CliEnv, base_url, schema_url
 from tests.fakeembed import FakeEmbed
 from tests.fakellm import FakeLLM
-from tests.test_lessons import EMBED_MODEL, RULE, merge, mk_lesson, refl
+from tests.test_lessons import (
+    EMBED_MODEL,
+    REPO_X,
+    RULE,
+    X,
+    evidence,
+    merge,
+    mk_lesson,
+    refl,
+    seed_evidence,
+    sessions_on,
+)
 from tests.test_reflect import CORRECTION, MODEL, seed
 
 SCREEN = {'signal': 'pushback', 'why': 'rejected it'}
@@ -1069,3 +1080,222 @@ def test_a_skipped_row_counts_as_neither_filed_nor_failed(env: Env, monkeypatch:
     monkeypatch.setattr(remember, 'file', lambda *args, **kwargs: 'skipped')
     result = go(env)
     assert (result.remembered_filed, result.remembered_failed) == (0, 0)
+
+
+# --- LQ-04: the judged promotion pass ---
+
+JUDGE_OK = {'shows': True, 'says_everywhere': False, 'why': 'fine'}
+JUDGE_EVERYWHERE = {'shows': True, 'says_everywhere': True, 'why': 'he said always'}
+JUDGE_BAD = {'shows': 'maybe', 'says_everywhere': False, 'why': 'x'}
+
+
+def at_bar(db: psycopg.Connection, rule: str = 'A rule', *, scope: tuple[str, str | None] = REPO_X) -> int:
+    """A candidate with three supports from three sessions on three days in repo x. Returns its id."""
+    eps = sessions_on(db, [(f'jd-{i}', X, i) for i in range(3)])
+    lid = mk_lesson(db, rule, scope=scope, status='candidate')
+    seed_evidence(db, lid, [(e, 'support') for e in eps])
+    return lid
+
+
+def share(db: psycopg.Connection, lid: int, rule: str) -> int:
+    """Another candidate resting on the same three episodes as `lid`."""
+    other = mk_lesson(db, rule, scope=REPO_X, status='candidate')
+    rows = db.execute('select episode_id from lesson_evidence where lesson_id = %s', (lid,)).fetchall()
+    seed_evidence(db, other, [(r[0], 'support') for r in rows])
+    return other
+
+
+def status_of_lesson(db: psycopg.Connection, lid: int) -> str:
+    row = db.execute('select status from lessons where id = %s', (lid,)).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def promote_events(db: psycopg.Connection) -> list[tuple[Any, ...]]:
+    return db.execute(
+        "select lesson_id, episode_id, detail from lesson_events where action = 'promote' order by id"
+    ).fetchall()
+
+
+def test_a_candidate_at_the_bar_is_judged_and_promoted_before_any_episode(quiet: Env) -> None:
+    lid = at_bar(quiet.db)
+    result = go(quiet, judge=True)
+    assert (result.promoted, result.held, result.status) == (1, 0, 'ok')
+    assert status_of_lesson(quiet.db, lid) == 'live'
+    assert promote_events(quiet.db) == [(lid, None, 'judged')]
+    assert quiet.llm.names()[:3] == ['judge'] * 3
+    assert 'screen' in quiet.llm.names()[3:]
+
+
+def test_a_one_repo_global_is_promoted_when_the_judge_finds_everywhere(quiet: Env) -> None:
+    lid = at_bar(quiet.db, scope=('global', None))
+    quiet.llm.replies['judge'] = JUDGE_EVERYWHERE
+    result = go(quiet, judge=True)
+    assert (result.promoted, result.held) == (1, 0)
+    assert status_of_lesson(quiet.db, lid) == 'live'
+
+
+def test_a_one_repo_global_without_everywhere_is_held_and_not_asked_again(quiet: Env) -> None:
+    lid = at_bar(quiet.db, scope=('global', None))
+    quiet.llm.replies['judge'] = JUDGE_OK
+    result = go(quiet, judge=True)
+    assert (result.promoted, result.held) == (0, 1)
+    assert status_of_lesson(quiet.db, lid) == 'candidate'
+    asked = quiet.llm.names().count('judge')
+    again = go(quiet, judge=True)
+    assert (again.promoted, again.held) == (0, 0)
+    assert quiet.llm.names().count('judge') == asked
+
+
+def test_a_rejected_row_holds_the_lesson(quiet: Env) -> None:
+    lid = at_bar(quiet.db)
+    quiet.llm.replies['judge'] = [
+        {'contains': 'ask jd-0', 'reply': {'shows': False, 'says_everywhere': False, 'why': 'no'}},
+        {'reply': JUDGE_OK},
+    ]
+    result = go(quiet, judge=True)
+    assert (result.promoted, result.held) == (0, 1)
+    assert status_of_lesson(quiet.db, lid) == 'candidate'
+
+
+def test_limit_zero_still_runs_the_pass_and_the_command_prints_it(
+    quiet: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lid = at_bar(quiet.db)
+    cli_env.config.write_text(
+        f'judge = true\nllm_url = "{quiet.llm.url}"\nllm_model = "{MODEL}"\n'
+        f'embed_url = "{quiet.emb.url}"\nembed_model = "{EMBED_MODEL}"\n'
+    )
+    capsys.readouterr()
+    assert cli.main(['dream', '--limit', '0']) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[-1] == 'judged: 1 promoted, 0 held'
+    assert status_of_lesson(quiet.db, lid) == 'live'
+    assert cli.main(['dream', '--limit', '0']) == 0
+    assert 'judged' not in capsys.readouterr().out
+
+
+def test_the_command_prints_the_judged_line_when_the_run_fails(
+    quiet: Env, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = at_bar(quiet.db, 'FIRST rule')
+    share(quiet.db, first, 'BOOM rule')
+    quiet.llm.fail_when = 'BOOM rule'
+    cli_env.config.write_text(
+        f'judge = true\nllm_url = "{quiet.llm.url}"\nllm_model = "{MODEL}"\n'
+        f'embed_url = "{quiet.emb.url}"\nembed_model = "{EMBED_MODEL}"\n'
+    )
+    capsys.readouterr()
+    assert cli.main(['dream']) == 1
+    out = capsys.readouterr()
+    assert out.out.splitlines()[-1] == 'judged: 1 promoted, 0 held'
+    assert out.err == 'bdongle dream: HTTP 500\n'
+
+
+def test_a_reinforce_during_the_run_does_not_promote(env: Env) -> None:
+    a, b, c = sessions_on(env.db, [('jr-1', X, 0), ('jr-2', X, 1), ('jr-3', X, 2)])
+    lid = mk_lesson(env.db, RULE, scope=REPO_X, status='candidate')
+    seed_evidence(env.db, lid, [(a, 'support'), (b, 'support')])
+    env.llm.replies['merge'] = merge('reinforce', lid)
+    result = go(env, judge=True)
+    assert result.reinforced >= 1
+    assert (c, 'support') in evidence(env.db, lid)
+    assert status_of_lesson(env.db, lid) == 'candidate'
+    assert promote_events(env.db) == []
+    assert 'judge' not in env.llm.names()
+    again = go(env, judge=True)  # the next night's pass judges it
+    assert again.promoted == 1
+    assert status_of_lesson(env.db, lid) == 'live'
+
+
+def test_the_pass_stops_at_until(quiet: Env) -> None:
+    first = at_bar(quiet.db, 'FIRST rule')
+    second = share(quiet.db, first, 'SECOND rule')
+    reads: list[int] = []
+
+    def clock() -> datetime:
+        reads.append(1)
+        return UNTIL - timedelta(minutes=1) if len(reads) <= 1 else UNTIL
+
+    result = go(quiet, judge=True, until=UNTIL, clock=clock)
+    assert (result.promoted, result.reflected, result.hit_until, result.status) == (1, 0, True, 'stopped')
+    assert status_of_lesson(quiet.db, first) == 'live'
+    assert status_of_lesson(quiet.db, second) == 'candidate'
+    assert 'screen' not in quiet.llm.names()
+
+
+def test_the_pass_waits_while_others_use_the_spark(quiet: Env) -> None:
+    lid = at_bar(quiet.db)
+    seen = iter([3, 2])
+    slept: list[float] = []
+    result = go(quiet, judge=True, busy=lambda: next(seen, 0), sleep=slept.append)
+    assert slept == [dream.YIELD_SECONDS] * 2
+    assert result.promoted == 1
+    assert status_of_lesson(quiet.db, lid) == 'live'
+
+
+def test_the_pass_stops_when_the_yield_wait_closes_the_window(quiet: Env) -> None:
+    lid = at_bar(quiet.db)
+    now = {'t': UNTIL - timedelta(minutes=1)}
+
+    def sleep(seconds: float) -> None:
+        now['t'] = UNTIL
+
+    result = go(quiet, judge=True, until=UNTIL, busy=lambda: 5, sleep=sleep, clock=lambda: now['t'])
+    assert (result.promoted, result.hit_until) == (0, True)
+    assert status_of_lesson(quiet.db, lid) == 'candidate'
+    assert quiet.llm.requests == []
+
+
+def test_an_llm_error_that_is_not_a_bad_reply_fails_the_run(quiet: Env) -> None:
+    lid = at_bar(quiet.db, 'BOOM rule')
+    quiet.llm.fail_when = 'BOOM rule'
+    with pytest.raises(dream.DreamFailed) as caught:
+        go(quiet, judge=True)
+    assert str(caught.value) == 'HTTP 500'
+    assert status_of_lesson(quiet.db, lid) == 'candidate'
+    assert runs(quiet.db)[0][0] == 'failed'
+    assert 'screen' not in quiet.llm.names()
+
+
+def test_a_bad_reply_leaves_the_lesson_waiting_and_the_run_goes_on(quiet: Env) -> None:
+    bad = at_bar(quiet.db, 'BAD rule')
+    good = share(quiet.db, bad, 'GOOD rule')
+    quiet.llm.replies['judge'] = [{'contains': 'BAD rule', 'reply': JUDGE_BAD}, {'reply': JUDGE_OK}]
+    result = go(quiet, judge=True)
+    assert (result.status, result.promoted, result.held) == ('ok', 1, 0)
+    assert status_of_lesson(quiet.db, bad) == 'candidate'
+    assert status_of_lesson(quiet.db, good) == 'live'
+    assert result.reflected == 3  # the episodes were still reflected
+    assert result.episodes_failed == 0
+
+
+def test_five_bad_judge_replies_in_a_row_fail_the_run(quiet: Env) -> None:
+    first = at_bar(quiet.db, 'BAD rule 0')
+    for i in range(1, 5):
+        share(quiet.db, first, f'BAD rule {i}')
+    quiet.llm.replies['judge'] = JUDGE_BAD
+    with pytest.raises(dream.DreamFailed) as caught:
+        go(quiet, judge=True)
+    assert str(caught.value) == '5 bad replies in a row (last: bad response: invalid verdict)'
+
+
+def test_a_good_outcome_resets_the_judge_bad_streak(quiet: Env) -> None:
+    first = at_bar(quiet.db, 'BAD rule 0')
+    for i in range(1, 4):
+        share(quiet.db, first, f'BAD rule {i}')
+    good = share(quiet.db, first, 'GOOD rule')
+    for i in range(4, 8):
+        share(quiet.db, first, f'BAD rule {i}')
+    quiet.llm.replies['judge'] = [{'contains': 'BAD rule', 'reply': JUDGE_BAD}, {'reply': JUDGE_OK}]
+    result = go(quiet, judge=True)
+    assert result.status == 'ok'
+    assert status_of_lesson(quiet.db, good) == 'live'
+
+
+def test_with_the_judge_off_no_judge_request_is_ever_sent(quiet: Env) -> None:
+    lid = at_bar(quiet.db)
+    result = go(quiet)
+    assert (result.promoted, result.held) == (0, 0)
+    assert 'judge' not in quiet.llm.names()
+    assert status_of_lesson(quiet.db, lid) == 'candidate'

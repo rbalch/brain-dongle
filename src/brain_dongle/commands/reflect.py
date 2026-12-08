@@ -52,7 +52,11 @@ def _lesson_line(conn: psycopg.Connection, cfg: config.Config, chat: llm.Chat, r
         return None
     if cfg.embed_url is None or cfg.embed_model is None:
         return NOT_STORED
-    applied = lessons.apply(conn, chat, embed.Embedder(cfg.embed_url, cfg.embed_model), cfg.embed_model, r)
+    embedder = embed.Embedder(cfg.embed_url, cfg.embed_model)
+    if cfg.judge:  # the judge promotes, so a reinforce only adds evidence
+        applied = lessons.apply(conn, chat, embedder, cfg.embed_model, r, promote=False)
+    else:
+        applied = lessons.apply(conn, chat, embedder, cfg.embed_model, r)
     if applied is None:
         return 'lesson already applied'
     return f'lesson {applied.action} #{applied.lesson_id} ({applied.status})'
