@@ -1363,3 +1363,150 @@ def test_lessons_show_prints_evidence_dates_in_local_time(
     assert '2 days' in out
     evidence_lines = out.splitlines()[out.splitlines().index('evidence:') + 1 :]
     assert [line.split()[2:4] for line in evidence_lines] == [['2026-01-09', '22:00'], ['2026-01-10', '00:00']]
+
+
+def requalify_fixture(db: psycopg.Connection) -> dict[str, int]:
+    """One live lesson of each kind of case; `weak` has three supports from one session."""
+    weak_eps = one_session(db, 3)
+    ok_eps = sessions_on(db, [('rq-a', '/home/ryan/code/x', 0), ('rq-b', '/home/ryan/code/x', 1), ('rq-c', None, 2)])
+    ids = {
+        'weak': mk_lesson(db, 'W rule', scope=('repo', 'x')),
+        'ok': mk_lesson(db, 'O rule', scope=('repo', 'x')),
+        'edited': mk_lesson(db, 'E rule', scope=('repo', 'x'), edited=True),
+        'cand': mk_lesson(db, 'C rule', scope=('repo', 'x'), status='candidate'),
+        'killed': mk_lesson(db, 'K rule', scope=('repo', 'x'), status='killed'),
+        'replaced': mk_lesson(db, 'P rule', scope=('repo', 'x'), status='replaced'),
+    }
+    for key in ('weak', 'edited', 'cand', 'killed', 'replaced'):
+        seed_evidence(db, ids[key], [(e, 'support') for e in weak_eps])
+    seed_evidence(db, ids['ok'], [(e, 'support') for e in ok_eps])
+    return ids
+
+
+def status_by_id(db: psycopg.Connection, lesson_id: int) -> str:
+    row = db.execute('select status from lessons where id = %s', (lesson_id,)).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_requalify_lists_then_applies_then_finds_nothing(db: psycopg.Connection) -> None:
+    ids = requalify_fixture(db)
+    before = snapshot(db)
+    rows = lessons.requalify(db, False)
+    assert [(r.lesson_id, r.reason, r.outcome) for r in rows] == [(ids['weak'], '1 session, 1 day', 'demote')]
+    assert (rows[0].kind, rows[0].scope_type, rows[0].scope_value, rows[0].rule) == ('behavior', 'repo', 'x', 'W rule')
+    assert snapshot(db) == before
+
+    rows = lessons.requalify(db, True)
+    assert [(r.lesson_id, r.outcome) for r in rows] == [(ids['weak'], 'demote')]
+    assert status_by_id(db, ids['weak']) == 'candidate'
+    assert events(db, ids['weak']) == [('demote', None, '1 session, 1 day')]
+    for key, status in (
+        ('ok', 'live'),
+        ('edited', 'live'),
+        ('cand', 'candidate'),
+        ('killed', 'killed'),
+        ('replaced', 'replaced'),
+    ):
+        assert status_by_id(db, ids[key]) == status
+        assert events(db, ids[key]) == []
+
+    assert lessons.requalify(db, True) == []
+
+
+def _once_after_read(monkeypatch: pytest.MonkeyPatch, change: Any) -> None:
+    real = lessons.qualifies
+    calls: list[int] = []
+
+    def wrapper(conn: psycopg.Connection, lesson_id: int) -> str | None:
+        got = real(conn, lesson_id)
+        if not calls:
+            calls.append(lesson_id)
+            change()
+        return got
+
+    monkeypatch.setattr(lessons, 'qualifies', wrapper)
+
+
+def test_requalify_skips_a_lesson_hand_edited_between_read_and_write(
+    db: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = requalify_fixture(db)
+    _once_after_read(
+        monkeypatch, lambda: db.execute('update lessons set human_edited = true where id = %s', (ids['weak'],))
+    )
+    rows = lessons.requalify(db, True)
+    assert [(r.lesson_id, r.outcome) for r in rows] == [(ids['weak'], 'skipped')]
+    assert status_by_id(db, ids['weak']) == 'live'
+    assert events(db, ids['weak']) == []
+
+
+def test_requalify_skips_a_lesson_that_now_meets_the_bar(
+    db: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = requalify_fixture(db)
+    (extra,) = sessions_on(db, [('rq-late', '/home/ryan/code/x', 5)])
+    _once_after_read(monkeypatch, lambda: seed_evidence(db, ids['weak'], [(extra, 'support')]))
+    rows = lessons.requalify(db, True)
+    assert [(r.lesson_id, r.outcome) for r in rows] == [(ids['weak'], 'skipped')]
+    assert status_by_id(db, ids['weak']) == 'live'
+    assert events(db, ids['weak']) == []
+
+
+def test_requalify_cli_lines_and_totals(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ids = requalify_fixture(db)
+    before = snapshot(db)
+    line = f'#{ids["weak"]} behavior [repo:x] W rule → candidate (1 session, 1 day)'
+    code, out, _ = run(capsys, 'lessons', 'requalify')
+    assert code == 0
+    assert out.splitlines() == [line, 'would demote 1', 'kept 2 live']
+    assert snapshot(db) == before
+    code, out, _ = run(capsys, 'lessons', 'requalify', '--apply')
+    assert code == 0
+    assert out.splitlines() == [line, 'demoted 1', 'kept 2 live']
+    code, out, _ = run(capsys, 'lessons', 'requalify', '--apply')
+    assert code == 0
+    assert out.splitlines() == ['demoted 0', 'kept 2 live']
+
+
+def test_requalify_cli_cuts_the_rule_to_sixty_and_marks_skipped(
+    db: psycopg.Connection, cli_env: CliEnv, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eps = one_session(db, 3)
+    lid = mk_lesson(db, 'r' * 100, scope=('repo', 'x'))
+    seed_evidence(db, lid, [(e, 'support') for e in eps])
+    _, out, _ = run(capsys, 'lessons', 'requalify')
+    assert out.splitlines()[0] == f'#{lid} behavior [repo:x] {"r" * 60} → candidate (1 session, 1 day)'
+    _once_after_read(monkeypatch, lambda: db.execute('update lessons set human_edited = true where id = %s', (lid,)))
+    code, out, _ = run(capsys, 'lessons', 'requalify', '--apply')
+    assert code == 0
+    assert out.splitlines() == [f'#{lid} behavior [repo:x] {"r" * 60} → skipped (changed)', 'demoted 0', 'kept 1 live']
+
+
+def test_requalify_skips_a_lesson_killed_between_read_and_write(
+    db: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = requalify_fixture(db)
+    _once_after_read(monkeypatch, lambda: lessons.kill(db, ids['weak'], 'nope'))
+    rows = lessons.requalify(db, True)
+    assert [(r.lesson_id, r.outcome) for r in rows] == [(ids['weak'], 'skipped')]
+    assert status_by_id(db, ids['weak']) == 'killed'
+    assert [e[0] for e in events(db, ids['weak'])] == ['kill']
+
+
+def test_requalify_writes_the_fresh_reason_when_support_lands_between_read_and_write(
+    db: psycopg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = requalify_fixture(db)
+    (extra,) = sessions_on(db, [('rq-same-day', '/home/ryan/code/x', 0)])
+    _once_after_read(monkeypatch, lambda: seed_evidence(db, ids['weak'], [(extra, 'support')]))
+    rows = lessons.requalify(db, True)
+    assert [(r.lesson_id, r.reason, r.outcome) for r in rows] == [(ids['weak'], '1 day', 'demote')]
+    assert events(db, ids['weak']) == [('demote', None, '1 day')]
+
+
+def test_demote_event_is_allowed(db: psycopg.Connection) -> None:
+    lid = mk_lesson(db, 'R')
+    db.execute("insert into lesson_events (lesson_id, action) values (%s, 'demote')", (lid,))
