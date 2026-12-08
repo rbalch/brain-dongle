@@ -30,6 +30,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
         'scope_value': '',
         'why': 'fake',
     },
+    'judge': {'shows': True, 'says_everywhere': False, 'why': 'fake'},
     'remember': {
         'lesson': 'Run make check before every push.',
         'kind': 'workflow',

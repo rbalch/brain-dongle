@@ -347,3 +347,15 @@ def test_an_unknown_event_action_still_raises_in_the_recap(fresh_db: psycopg.Con
     event(fresh_db, mk_lesson(fresh_db, 'R'), 'bogus')
     with pytest.raises(KeyError):
         recap.lines(fresh_db, MODEL, datetime.now(UTC))
+
+
+def test_demote_events_are_ignored(db: psycopg.Connection, capsys: pytest.CaptureFixture[str]) -> None:
+    mk_run(db)
+    fresh = mk_lesson(db, 'F rule.', status='candidate')
+    event(db, fresh, 'new')
+    assert cli.main(['recap', '--dry-run']) == 0
+    plain = out(capsys)
+    other = mk_lesson(db, 'O rule.', scope=('repo', 'demo'), status='candidate')
+    event(db, other, 'demote', '1 session, 1 day')
+    assert cli.main(['recap', '--dry-run']) == 0
+    assert out(capsys) == plain

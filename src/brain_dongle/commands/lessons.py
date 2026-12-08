@@ -6,7 +6,7 @@ from typing import Any, LiteralString, cast
 
 from psycopg import sql
 
-from brain_dongle import config, db, lessons
+from brain_dongle import config, db, lessons, llm
 from brain_dongle.commands.episodes import format_line
 from brain_dongle.commands.show import _fmt, clean
 from brain_dongle.episodes import EpisodeRow
@@ -43,10 +43,13 @@ def _list(args: argparse.Namespace) -> int:
             ).format(sql.SQL(cast(LiteralString, ' and '.join(cond)))),
             params,
         ).fetchall()
+        seen = lessons.sightings_many(conn, [r[0] for r in rows])
     for lesson_id, status, kind, scope_type, scope_value, rule, support, contradict in rows:
+        n = seen[lesson_id]
         print(
             f'#{lesson_id} {clean(status)} {clean(kind)} [{_scope(scope_type, scope_value)}] {clean(rule)}'
-            f' (+{support}/-{contradict})'
+            f' (+{support}/-{contradict}, {lessons.count(n.sessions, "session")}, {lessons.count(n.days, "day")},'
+            f' {lessons.count(n.repos, "repo")})'
         )
     return 0
 
@@ -70,12 +73,22 @@ def _show(args: argparse.Namespace) -> int:
         ).fetchall()
         evidence = conn.execute(
             'select e.stance, x.id, x.started_at, s.source, s.host, x.project, x.turns, x.tool_calls, x.corrections,'
-            ' x.ask_text from lesson_evidence e join episodes x on x.id = e.episode_id'
+            ' x.ask_text, e.verdict, e.why from lesson_evidence e join episodes x on x.id = e.episode_id'
             ' join sessions s on s.id = x.session_id where e.lesson_id = %s order by x.id',
             (lesson_id,),
         ).fetchall()
+        seen = lessons.sightings(conn, lesson_id)
+        why_not = lessons.qualifies(conn, lesson_id) if status == 'candidate' else None
     print(f'#{lesson_id} {clean(status)} {clean(kind)} [{_scope(scope_type, scope_value)}]')
     print(clean(rule))
+    rejected = f', {seen.rejected} rejected' if seen.rejected else ''
+    print(
+        f'sightings: {lessons.count(seen.episodes, "episode")}, {lessons.count(seen.sessions, "session")},'
+        f' {lessons.count(seen.days, "day")}, {lessons.count(seen.repos, "repo")}, {seen.contradicts} contradicts'
+        + rejected
+    )
+    if why_not:
+        print(f'not live yet: {why_not}')
     if edited:
         print('edited by hand')
     if supersedes is not None:
@@ -88,8 +101,17 @@ def _show(args: argparse.Namespace) -> int:
         extra = f': {clean(detail)}' if detail else ''
         print(f'{_fmt(at)} {clean(action)}{episode}{extra}')
     print('evidence:')
-    for stance, *episode in evidence:
-        print(('+ ' if stance == 'support' else '- ') + format_line(EpisodeRow(*episode)))
+    for stance, *episode, verdict, why in evidence:
+        row = EpisodeRow(*episode)
+        line = format_line(row)
+        if row.started_at is not None:
+            local = row.started_at.astimezone().strftime('%Y-%m-%d %H:%M')
+            line = line.replace(_fmt(row.started_at), local, 1)
+        if verdict == 'shown':
+            line += ' ✓'
+        elif verdict == 'rejected':
+            line += f' ✗ {clean(why)}' if why else ' ✗'
+        print(('+ ' if stance == 'support' else '- ') + line)
     return 0
 
 
@@ -161,6 +183,34 @@ def _rescope(args: argparse.Namespace) -> int:
     return 0
 
 
+def _requalify(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    chat = None
+    if cfg.judge:
+        if cfg.llm_url is None or cfg.llm_model is None:
+            print('bdongle lessons: judge is on but llm_url and llm_model are not configured', file=sys.stderr)
+            return 1
+        chat = llm.Chat(cfg.llm_url, cfg.llm_model)
+    with db.connect(cfg.database_url) as conn:
+        try:
+            rows = lessons.requalify(conn, args.apply, chat=chat, model=cfg.llm_model)
+        except llm.LLMError as exc:
+            print(f'bdongle lessons: {exc}', file=sys.stderr)
+            return 1
+        live = conn.execute("select count(*) from lessons where status = 'live'").fetchone()
+    assert live is not None
+    for r in rows:
+        label = f'#{r.lesson_id} {clean(r.kind)} [{_scope(r.scope_type, r.scope_value)}] {clean(r.rule, limit=60)}'
+        if r.outcome == 'skipped':
+            print(f'{label} → skipped (changed)')
+        else:
+            print(f'{label} → candidate ({clean(r.reason)})')
+    demoted = sum(r.outcome == 'demote' for r in rows)
+    print(f'{"demoted" if args.apply else "would demote"} {demoted}')
+    print(f'kept {live[0] - (0 if args.apply else demoted)} live')
+    return 0
+
+
 def _help(parser: argparse.ArgumentParser) -> Any:
     def handler(args: argparse.Namespace) -> int:
         parser.print_help()
@@ -197,3 +247,8 @@ def register(subparsers: Any) -> None:
     rescoping = sub.add_parser('rescope', help='repair stored scopes that name no place (lists unless --apply)')
     rescoping.add_argument('--apply', action='store_true', help='write the changes')
     rescoping.set_defaults(handler=_rescope)
+    requalifying = sub.add_parser(
+        'requalify', help='move live lessons that fail the promotion bar back to candidate (lists unless --apply)'
+    )
+    requalifying.add_argument('--apply', action='store_true', help='write the changes')
+    requalifying.set_defaults(handler=_requalify)

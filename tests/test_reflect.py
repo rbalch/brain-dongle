@@ -8,6 +8,7 @@ import pytest
 from brain_dongle import cli, episodes, llm, reflect
 from tests.conftest import CliEnv
 from tests.episode_fixtures import mk_call, mk_session, mk_turn
+from tests.fakeembed import FakeEmbed
 from tests.fakellm import BODY_MARKER, FakeLLM
 
 MODEL = 'fake-llm'
@@ -668,3 +669,51 @@ def test_get_reads_the_current_prompt_version(
     assert got.signal == 'none'
     assert got.is_correction is False
     assert reflect.get(db, e, 'other-model') is None
+
+
+# --- LQ-04: with the judge on, a hand-run reflect never promotes ---
+
+
+def reinforce_to_the_bar(db: psycopg.Connection, cli_env: CliEnv, judge: bool) -> tuple[int, list[tuple[Any, ...]]]:
+    a = seed(db, ['ask a'], sid='lq4-a')[0]
+    b = seed(db, ['ask b'], sid='lq4-b')[0]
+    c = seed(db, ['ask c'], sid='lq4-c')[0]
+    for ep, days in ((b, 1), (c, 2)):
+        db.execute("update episodes set started_at = started_at + %s * interval '1 day' where id = %s", (days, ep))
+    row = db.execute(
+        "insert into lessons (kind, rule, scope_type, scope_value, status) values ('behavior', 'R', 'repo', 'x',"
+        " 'candidate') returning id"
+    ).fetchone()
+    assert row is not None
+    lid = row[0]
+    for ep in (a, b):
+        db.execute("insert into lesson_evidence (lesson_id, episode_id, stance) values (%s, %s, 'support')", (lid, ep))
+    merge = {'action': 'reinforce', 'lesson_id': lid, 'new_scope_type': None, 'new_scope_value': None, 'why': 'same'}
+    fake_llm = FakeLLM(
+        replies={'screen': {'signal': 'pushback', 'why': 'w'}, 'lesson': CORRECTION, 'merge': merge}
+    ).start()
+    emb = FakeEmbed().start()
+    try:
+        cli_env.config.write_text(
+            f'judge = {"true" if judge else "false"}\nllm_url = "{fake_llm.url}"\nllm_model = "{MODEL}"\n'
+            f'embed_url = "{emb.url}"\nembed_model = "fake-embed"\n'
+        )
+        assert cli.main(['reflect', str(c)]) == 0
+    finally:
+        fake_llm.stop()
+        emb.stop()
+    found = db.execute('select action from lesson_events where lesson_id = %s order by id', (lid,)).fetchall()
+    return lid, found
+
+
+def test_reflect_with_the_judge_on_does_not_promote(db: psycopg.Connection, cli_env: CliEnv) -> None:
+    lid, found = reinforce_to_the_bar(db, cli_env, judge=True)
+    assert db.execute('select status from lessons where id = %s', (lid,)).fetchone() == ('candidate',)
+    assert ('promote',) not in found
+    assert ('reinforce',) in found
+
+
+def test_reflect_with_the_judge_off_promotes_as_before(db: psycopg.Connection, cli_env: CliEnv) -> None:
+    lid, found = reinforce_to_the_bar(db, cli_env, judge=False)
+    assert db.execute('select status from lessons where id = %s', (lid,)).fetchone() == ('live',)
+    assert ('promote',) in found

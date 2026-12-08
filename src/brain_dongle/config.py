@@ -59,6 +59,7 @@ class Config:
     embed_model: str | None = None
     llm_url: str | None = None
     llm_model: str | None = None
+    judge: bool = False  # judge a lesson's evidence before it goes live (turn on after `bdongle judge score`)
     serve_host: str = '127.0.0.1'
     serve_port: int = 8765
     hosts: dict[str, HostConfig] = field(default_factory=dict)
@@ -144,6 +145,7 @@ def load(path: Path | None = None) -> Config:
             'embed_model',
             'llm_url',
             'llm_model',
+            'judge',
             'serve_host',
             'serve_port',
             'hosts',
@@ -182,6 +184,9 @@ def load(path: Path | None = None) -> Config:
         raise ValueError('config key llm_url must be an http:// or https:// URL with a host')
     if llm_url and not llm_url.endswith('/'):
         llm_url += '/'
+    judge = data.get('judge', defaults.judge)
+    if type(judge) is not bool:
+        raise ValueError(f'config key judge must be true or false, got {judge!r}')
     serve_host = _string(data, 'serve_host', defaults.serve_host)
     if not serve_host:
         raise ValueError('config key serve_host must not be empty')
@@ -201,6 +206,7 @@ def load(path: Path | None = None) -> Config:
         embed_model=embed_model or None,
         llm_url=llm_url or None,
         llm_model=llm_model or None,
+        judge=judge,
         serve_host=serve_host,
         serve_port=serve_port,
         hosts={name: _host(name, table) for name, table in hosts.items()},
