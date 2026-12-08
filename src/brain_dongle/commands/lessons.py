@@ -177,6 +177,24 @@ def _rescope(args: argparse.Namespace) -> int:
     return 0
 
 
+def _requalify(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with db.connect(cfg.database_url) as conn:
+        rows = lessons.requalify(conn, args.apply)
+        live = conn.execute("select count(*) from lessons where status = 'live'").fetchone()
+    assert live is not None
+    for r in rows:
+        label = f'#{r.lesson_id} {clean(r.kind)} [{_scope(r.scope_type, r.scope_value)}] {clean(r.rule, limit=60)}'
+        if r.outcome == 'skipped':
+            print(f'{label} → skipped (changed)')
+        else:
+            print(f'{label} → candidate ({clean(r.reason)})')
+    demoted = sum(r.outcome == 'demote' for r in rows)
+    print(f'{"demoted" if args.apply else "would demote"} {demoted}')
+    print(f'kept {live[0] - (0 if args.apply else demoted)} live')
+    return 0
+
+
 def _help(parser: argparse.ArgumentParser) -> Any:
     def handler(args: argparse.Namespace) -> int:
         parser.print_help()
@@ -213,3 +231,8 @@ def register(subparsers: Any) -> None:
     rescoping = sub.add_parser('rescope', help='repair stored scopes that name no place (lists unless --apply)')
     rescoping.add_argument('--apply', action='store_true', help='write the changes')
     rescoping.set_defaults(handler=_rescope)
+    requalifying = sub.add_parser(
+        'requalify', help='move live lessons that fail the promotion bar back to candidate (lists unless --apply)'
+    )
+    requalifying.add_argument('--apply', action='store_true', help='write the changes')
+    requalifying.set_defaults(handler=_requalify)

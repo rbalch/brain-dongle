@@ -592,3 +592,40 @@ def rescope(conn: psycopg.Connection, apply: bool) -> list[RescopeRow]:
                     outcome = 'skipped'
         out.append(RescopeRow(lesson_id, status, scope_type, old, new, outcome))
     return out
+
+
+@dataclass
+class RequalifyRow:
+    lesson_id: int
+    kind: str
+    scope_type: str
+    scope_value: str | None
+    rule: str
+    reason: str
+    outcome: str  # 'demote', or 'skipped' (the row changed since it was read)
+
+
+def requalify(conn: psycopg.Connection, apply: bool) -> list[RequalifyRow]:
+    """List live lessons that fail the promotion bar; with `apply`, move them back to candidate. Hand edits stay."""
+    rows = conn.execute(
+        "select id, kind, scope_type, scope_value, rule from lessons where status = 'live' and not human_edited"
+        ' order by id'
+    ).fetchall()
+    out: list[RequalifyRow] = []
+    for lesson_id, kind, scope_type, scope_value, rule in rows:
+        reason = qualifies(conn, lesson_id)
+        if reason is not None:
+            out.append(RequalifyRow(lesson_id, kind, scope_type, scope_value, rule, reason, 'demote'))
+    if not apply:
+        return out
+    for row in out:
+        with conn.transaction():
+            now = _lock(conn, row.lesson_id)
+            reason = None if now is None or now.status != 'live' or now.human_edited else qualifies(conn, row.lesson_id)
+            if reason is None:
+                row.outcome = 'skipped'
+                continue
+            row.reason = reason
+            conn.execute("update lessons set status = 'candidate', updated_at = now() where id = %s", (row.lesson_id,))
+            _event(conn, row.lesson_id, 'demote', None, reason[:200])
+    return out
