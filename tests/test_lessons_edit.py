@@ -341,4 +341,7 @@ def test_edit_show_kill_list_as_in_try_it(
     assert ' edit: rule, scope' in out
     run(capsys, 'lessons', 'kill', '1', '--reason', 'too narrow')
     assert run(capsys, 'lessons', 'list')[1] == ''
-    assert run(capsys, 'lessons', 'list', '--all')[1].strip() == f'#1 killed behavior [repo:demo] {NEW_RULE} (+0/-0)'
+    assert (
+        run(capsys, 'lessons', 'list', '--all')[1].strip()
+        == f'#1 killed behavior [repo:demo] {NEW_RULE} (+0/-0, 0 sessions, 0 days, 0 repos)'
+    )
