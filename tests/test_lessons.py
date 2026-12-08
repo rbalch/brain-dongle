@@ -166,9 +166,22 @@ def test_a_merge_new_with_near_lessons_is_a_candidate(env: Env) -> None:
     assert lesson_rows(env.db)[1][5] == 'candidate'
 
 
+CWDS: list[str | None] = ['/home/ryan/code/x', '/home/ryan/code/y']
+
+
+def spread(db: psycopg.Connection, n: int, cwds: list[str | None] = CWDS) -> list[int]:
+    """`n` episodes, each in its own session on its own day, cycling through `cwds` for the project."""
+    ids = []
+    for i in range(n):
+        (e,) = seed(db, [f'ask {i}'], sid=f'sess-{i}', cwd=cwds[i % len(cwds)])
+        db.execute("update episodes set started_at = started_at + %s * interval '1 day' where id = %s", (i, e))
+        ids.append(e)
+    return ids
+
+
 def reinforcing(env: Env, count: int) -> list[int]:
     """A fresh candidate lesson (#1) and `count` more episodes; episode ids, the first one starting the lesson."""
-    eps = seed(env.db, [f'ask {i}' for i in range(count + 1)])
+    eps = spread(env.db, count + 1)
     run_apply(env, refl(eps[0]))
     env.llm.replies['merge'] = merge('reinforce', 1, why='same rule again')
     return eps
@@ -202,7 +215,7 @@ def test_the_same_episode_applied_twice_counts_once(env: Env) -> None:
 
 
 def test_a_contradiction_does_not_count_against_the_third_support(env: Env) -> None:
-    a, b, c, d = seed(env.db, ['one', 'two', 'three', 'four'])
+    a, b, c, d = spread(env.db, 4)
     lid = mk_lesson(env.db, RULE, status='candidate')
     seed_evidence(env.db, lid, [(a, 'support'), (b, 'contradict'), (c, 'support')])
     env.llm.replies['merge'] = merge('reinforce', lid)
@@ -599,8 +612,8 @@ def test_lessons_list_filters_orders_and_hides(
     code, out, _ = run(capsys, 'lessons', 'list')
     assert code == 0
     assert out.splitlines() == [
-        '#2 live fact [repo:demo] Repo uses uv. (+2/-0)',
-        '#1 candidate behavior [global] Be brief. (+1/-1)',
+        '#2 live fact [repo:demo] Repo uses uv. (+2/-0, 1 session, 1 day, 1 repo)',
+        '#1 candidate behavior [global] Be brief. (+1/-1, 1 session, 1 day, 1 repo)',
     ]
     _, out, _ = run(capsys, 'lessons', 'list', '--all')
     assert [line.split()[0] for line in out.splitlines()] == ['#2', '#1', '#3', '#4']
@@ -617,7 +630,7 @@ def test_lessons_list_filters_orders_and_hides(
 def test_lessons_show_prints_events_and_evidence(
     db: psycopg.Connection, cli_env: CliEnv, env: Env, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    a, b, c = seed(db, ['one', 'two', 'three'])
+    a, b, c = spread(db, 3)
     run_apply(env, refl(a))
     env.llm.replies['merge'] = merge('reinforce', 1, why='same\x1b[31m rule')
     run_apply(env, refl(b))
@@ -628,7 +641,8 @@ def test_lessons_show_prints_events_and_evidence(
     lines = out.splitlines()
     assert lines[0] == '#1 live behavior [global]'
     assert lines[1] == RULE
-    assert 'edited by hand' in lines
+    assert lines[2] == 'sightings: 3 episodes, 3 sessions, 3 days, 2 repos, 0 contradicts'
+    assert lines[3] == 'edited by hand'
     first, last = lines.index('events:'), lines.index('evidence:')
     ev = lines[first + 1 : last]
     assert [line[17:] for line in ev] == [
@@ -776,7 +790,7 @@ def test_an_episode_applied_during_the_merge_call_writes_nothing(env: Env, monke
 
 
 def test_the_third_support_promotes_a_seeded_candidate(env: Env) -> None:
-    a, b, c = seed(env.db, ['one', 'two', 'three'])
+    a, b, c = spread(env.db, 3)
     lid = mk_lesson(env.db, RULE, status='candidate')
     seed_evidence(env.db, lid, [(a, 'support'), (b, 'support')])
     env.llm.replies['merge'] = merge('reinforce', lid)
@@ -787,7 +801,7 @@ def test_the_third_support_promotes_a_seeded_candidate(env: Env) -> None:
 
 @pytest.mark.parametrize('status,edited', [('killed', False), ('replaced', False), ('candidate', True)])
 def test_three_supports_never_override_a_veto_or_a_hand_edit(env: Env, status: str, edited: bool) -> None:
-    a, b, c = seed(env.db, ['one', 'two', 'three'])
+    a, b, c = spread(env.db, 3)
     lid = mk_lesson(env.db, RULE, status=status, edited=edited)
     seed_evidence(env.db, lid, [(a, 'support'), (b, 'support')])
     env.llm.replies['merge'] = merge('reinforce', lid)
@@ -860,20 +874,24 @@ def test_reflect_prints_the_action_taken_for_a_narrow(
 def test_lessons_list_shows_candidate_after_two_and_live_after_three_as_in_try_it(
     db: psycopg.Connection, cli_env: CliEnv, env: Env, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    a, b, c = seed(db, ['one', 'two', 'three'])
+    a, b, c = spread(db, 3)
     configure(cli_env, env.llm, env.emb)
     env.llm.replies['merge'] = merge('reinforce', 1)
     for ep in (a, b):
         reflect.save(db, refl(ep))
         assert run(capsys, 'reflect', str(ep))[0] == 0
-    assert run(capsys, 'lessons', 'list')[1].splitlines() == [f'#1 candidate behavior [global] {RULE} (+2/-0)']
+    assert run(capsys, 'lessons', 'list')[1].splitlines() == [
+        f'#1 candidate behavior [global] {RULE} (+2/-0, 2 sessions, 2 days, 2 repos)'
+    ]
     reflect.save(db, refl(c))
     assert run(capsys, 'reflect', str(c))[0] == 0
-    assert run(capsys, 'lessons', 'list')[1].splitlines() == [f'#1 live behavior [global] {RULE} (+3/-0)']
+    assert run(capsys, 'lessons', 'list')[1].splitlines() == [
+        f'#1 live behavior [global] {RULE} (+3/-0, 3 sessions, 3 days, 2 repos)'
+    ]
 
 
 def test_supports_are_counted_after_the_lesson_lock(env: Env, test_schema: str) -> None:
-    a, b, c = seed(env.db, ['one', 'two', 'three'])
+    a, b, c = spread(env.db, 3)
     lid = mk_lesson(env.db, RULE, status='candidate')
     seed_evidence(env.db, lid, [(a, 'support')])
     lessons.ensure_embedded(env.db, env.embedder, EMBED_MODEL)
@@ -1180,3 +1198,168 @@ def test_rescope_does_not_write_a_row_that_became_hand_edited_meanwhile(
     assert out.splitlines() == [f'#{lid} live repo:~/code/demo → skipped (changed)', 'rescoped 0, left 0']
     assert scopes(db)[lid] == ('repo', '~/code/demo')
     assert events(db, lid) == []
+
+
+def sessions_on(db: psycopg.Connection, plan: list[tuple[str, str | None, int]]) -> list[int]:
+    """One episode per (sid, cwd, day offset)."""
+    ids = []
+    for sid, cwd, offset in plan:
+        (e,) = seed(db, [f'ask {sid}'], sid=sid, cwd=cwd)
+        db.execute("update episodes set started_at = started_at + %s * interval '1 day' where id = %s", (offset, e))
+        ids.append(e)
+    return ids
+
+
+def one_session(db: psycopg.Connection, n: int, cwd: str | None = '/home/ryan/code/x') -> list[int]:
+    return seed(db, [f'ask {i}' for i in range(n)], sid='sess-one', cwd=cwd)
+
+
+def candidate(env: Env, eps: list[int], scope: tuple[str, str | None] = ('global', None)) -> int:
+    lid = mk_lesson(env.db, RULE, status='candidate', scope=scope)
+    seed_evidence(env.db, lid, [(e, 'support') for e in eps])
+    return lid
+
+
+def third(env: Env, scope: tuple[str, str | None], plan: list[tuple[str, str | None, int]]) -> tuple[int, str | None]:
+    """A candidate with the first two of `plan` as support; applies the third. Returns (id, reason after)."""
+    a, b, c = sessions_on(env.db, plan)
+    lid = candidate(env, [a, b], scope)
+    env.llm.replies['merge'] = merge('reinforce', lid)
+    run_apply(env, refl(c))
+    return lid, lessons.qualifies(env.db, lid)
+
+
+def status_of(env: Env, lid: int) -> str:
+    row = env.db.execute('select status from lessons where id = %s', (lid,)).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def promotes(env: Env, lid: int) -> int:
+    return [e[0] for e in events(env.db, lid)].count('promote')
+
+
+REPO_X = ('repo', 'x')
+X, Y = '/home/ryan/code/x', '/home/ryan/code/y'
+
+
+def test_three_supports_in_one_session_on_one_day_stay_a_candidate(env: Env) -> None:
+    a, b, c = one_session(env.db, 3)
+    lid = candidate(env, [a, b], REPO_X)
+    env.llm.replies['merge'] = merge('reinforce', lid)
+    assert run_apply(env, refl(c)) == lessons.Applied('reinforce', lid, 'candidate')
+    assert promotes(env, lid) == 0
+    assert lessons.qualifies(env.db, lid) == '1 session, 1 day'
+    g = candidate(env, [a, b, c])
+    assert lessons.qualifies(env.db, g) == '1 session, 1 day, 1 repo'
+
+
+def test_two_episodes_are_reported_with_the_other_gaps(env: Env) -> None:
+    a, b = one_session(env.db, 2)
+    lid = candidate(env, [a, b])
+    assert lessons.qualifies(env.db, lid) == '2 episodes, 1 session, 1 day, 1 repo'
+
+
+def test_three_supports_from_two_sessions_on_one_day_stay_a_candidate(env: Env) -> None:
+    lid, reason = third(env, REPO_X, [('s1', X, 0), ('s2', X, 0), ('s3', X, 0)])
+    assert reason == '1 day'
+    assert status_of(env, lid) == 'candidate'
+    assert promotes(env, lid) == 0
+
+
+def test_two_sessions_on_two_days_go_live_with_one_promote(env: Env) -> None:
+    lid, reason = third(env, REPO_X, [('s1', X, 0), ('s2', X, 1), ('s3', X, 1)])
+    assert reason is None
+    assert status_of(env, lid) == 'live'
+    assert promotes(env, lid) == 1
+
+
+def test_a_global_lesson_in_one_repo_stays_a_candidate(env: Env) -> None:
+    lid, reason = third(env, ('global', None), [('s1', X, 0), ('s2', X, 1), ('s3', X, 1)])
+    assert reason == '1 repo'
+    assert status_of(env, lid) == 'candidate'
+
+
+def test_a_global_lesson_across_two_repos_goes_live(env: Env) -> None:
+    lid, reason = third(env, ('global', None), [('s1', X, 0), ('s2', Y, 1), ('s3', X, 1)])
+    assert reason is None
+    assert status_of(env, lid) == 'live'
+    assert promotes(env, lid) == 1
+
+
+def test_repos_count_by_last_path_part_and_skip_a_null_project(env: Env) -> None:
+    a, b, c = sessions_on(env.db, [('s1', '~/code/a', 0), ('s2', '/srv/a', 1), ('s3', None, 2)])
+    lid = candidate(env, [a, b, c])
+    assert lessons.sightings(env.db, lid) == lessons.Sightings(3, 3, 3, 1, 0)
+
+
+@pytest.fixture
+def new_york(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv('TZ', 'America/New_York')
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize(('first', 'second', 'days'), [('03:00', '05:00', 2), ('05:00', '20:00', 1)])
+def test_days_are_local_days(env: Env, new_york: None, first: str, second: str, days: int) -> None:
+    a, b = sessions_on(env.db, [('s1', X, 0), ('s2', X, 0)])
+    for ep, hhmm in ((a, first), (b, second)):
+        env.db.execute('update episodes set started_at = %s where id = %s', (f'2026-01-10 {hhmm}+00', ep))
+    lid = candidate(env, [a, b])
+    assert lessons.sightings(env.db, lid).days == days
+
+
+def test_sightings_count_contradicts_separately(env: Env) -> None:
+    a, b, c = sessions_on(env.db, [('s1', X, 0), ('s2', Y, 1), ('s3', '/home/ryan/code/z', 2)])
+    lid = mk_lesson(env.db, RULE, status='candidate')
+    seed_evidence(env.db, lid, [(a, 'support'), (b, 'contradict'), (c, 'contradict')])
+    assert lessons.sightings(env.db, lid) == lessons.Sightings(1, 1, 1, 1, 2)
+
+
+def test_lessons_list_line_shape_and_singular(
+    db: psycopg.Connection, cli_env: CliEnv, env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b, c = spread(db, 3)
+    live = mk_lesson(db, RULE)
+    seed_evidence(db, live, [(a, 'support'), (b, 'support'), (c, 'support')])
+    (d, e) = one_session(db, 2, cwd=X)[:2]
+    cand = mk_lesson(db, 'Be brief.', status='candidate', scope=REPO_X)
+    seed_evidence(db, cand, [(d, 'support'), (e, 'support')])
+    _, out, _ = run(capsys, 'lessons', 'list')
+    assert out.splitlines() == [
+        f'#{live} live behavior [global] {RULE} (+3/-0, 3 sessions, 3 days, 2 repos)',
+        f'#{cand} candidate behavior [repo:x] Be brief. (+2/-0, 1 session, 1 day, 1 repo)',
+    ]
+
+
+def test_lessons_show_says_why_a_candidate_is_not_live(
+    db: psycopg.Connection, cli_env: CliEnv, env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = one_session(db, 2)
+    lid = candidate(env, [a, b], REPO_X)
+    _, out, _ = run(capsys, 'lessons', 'show', str(lid))
+    lines = out.splitlines()
+    assert lines[2] == 'sightings: 2 episodes, 1 session, 1 day, 1 repo, 0 contradicts'
+    assert lines[3] == 'not live yet: 2 episodes, 1 session, 1 day'
+    live = mk_lesson(db, 'Be brief.', scope=REPO_X)
+    _, out, _ = run(capsys, 'lessons', 'show', str(live))
+    assert 'not live yet' not in out
+
+
+def test_qualifies_fails_closed_for_a_missing_lesson(env: Env) -> None:
+    assert lessons.qualifies(env.db, 9999) == 'no lesson'
+
+
+def test_lessons_show_prints_evidence_dates_in_local_time(
+    db: psycopg.Connection, cli_env: CliEnv, env: Env, new_york: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = sessions_on(db, [('s1', X, 0), ('s2', X, 0)])
+    for ep, hhmm in ((a, '03:00'), (b, '05:00')):
+        db.execute('update episodes set started_at = %s where id = %s', (f'2026-01-10 {hhmm}+00', ep))
+    lid = candidate(env, [a, b], REPO_X)
+    _, out, _ = run(capsys, 'lessons', 'show', str(lid))
+    assert '2 days' in out
+    evidence_lines = out.splitlines()[out.splitlines().index('evidence:') + 1 :]
+    assert [line.split()[2:4] for line in evidence_lines] == [['2026-01-09', '22:00'], ['2026-01-10', '00:00']]

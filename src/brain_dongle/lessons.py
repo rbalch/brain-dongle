@@ -16,6 +16,9 @@ ACTIONS = ('new', 'reinforce', 'narrow', 'replace')
 OFFERED_STATUSES = ('candidate', 'live')
 REPLACEABLE_KINDS = ('fact', 'decision')
 PROMOTE_AT = 3
+MIN_SESSIONS = 2
+MIN_DAYS = 2
+GLOBAL_MIN_REPOS = 2
 
 MERGE_SCHEMA: dict[str, Any] = {
     'type': 'object',
@@ -271,12 +274,58 @@ def _insert(conn: psycopg.Connection, r: reflect.Reflection, detail: str | None,
     return lesson_id
 
 
-def _supports(conn: psycopg.Connection, lesson_id: int) -> int:
-    row = conn.execute(
-        "select count(*) from lesson_evidence where lesson_id = %s and stance = 'support'", (lesson_id,)
-    ).fetchone()
-    assert row is not None
-    return int(row[0])
+@dataclass(frozen=True)
+class Sightings:
+    episodes: int
+    sessions: int
+    days: int
+    repos: int
+    contradicts: int
+
+
+def sightings_many(conn: psycopg.Connection, lesson_ids: list[int]) -> dict[int, Sightings]:
+    """What each lesson's evidence adds up to; days are local days, repos the last part of each project path."""
+    rows = conn.execute(
+        'select v.lesson_id, v.stance, e.session_id, e.started_at, e.project'
+        ' from lesson_evidence v join episodes e on e.id = v.episode_id where v.lesson_id = any(%s)',
+        (lesson_ids,),
+    ).fetchall()
+    found: dict[int, Sightings] = {}
+    for lesson_id in lesson_ids:
+        mine = [r for r in rows if r[0] == lesson_id]
+        support = [r for r in mine if r[1] == 'support']
+        repos = {reflect.repo_name(r[4]) for r in support} - {None}
+        days = {r[3].astimezone().date() for r in support if r[3] is not None}
+        found[lesson_id] = Sightings(
+            len(support), len({r[2] for r in support}), len(days), len(repos), len(mine) - len(support)
+        )
+    return found
+
+
+def sightings(conn: psycopg.Connection, lesson_id: int) -> Sightings:
+    return sightings_many(conn, [lesson_id])[lesson_id]
+
+
+def count(n: int, noun: str) -> str:
+    return f'{n} {noun}' if n == 1 else f'{n} {noun}s'
+
+
+def qualifies(conn: psycopg.Connection, lesson_id: int) -> str | None:
+    """None when the lesson's evidence meets the promotion bar, else the unmet parts."""
+    row = conn.execute('select scope_type from lessons where id = %s', (lesson_id,)).fetchone()
+    if row is None:
+        return 'no lesson'
+    s = sightings(conn, lesson_id)
+    short = []
+    if s.episodes < PROMOTE_AT:
+        short.append(count(s.episodes, 'episode'))
+    if s.sessions < MIN_SESSIONS:
+        short.append(count(s.sessions, 'session'))
+    if s.days < MIN_DAYS:
+        short.append(count(s.days, 'day'))
+    if row[0] == 'global' and s.repos < GLOBAL_MIN_REPOS:
+        short.append(count(s.repos, 'repo'))
+    return ', '.join(short) or None
 
 
 def _supported(conn: psycopg.Connection, episode_id: int) -> bool:
@@ -333,7 +382,7 @@ def apply(
             _evidence(conn, old.id, ep, 'support')
             _event(conn, old.id, 'reinforce', ep, detail)
             status = old.status
-            if old.status == 'candidate' and not old.human_edited and _supports(conn, old.id) >= PROMOTE_AT:
+            if old.status == 'candidate' and not old.human_edited and qualifies(conn, old.id) is None:
                 status = 'live'
                 _event(conn, old.id, 'promote', ep, None)
             conn.execute('update lessons set status = %s, updated_at = now() where id = %s', (status, old.id))

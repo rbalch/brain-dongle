@@ -43,10 +43,13 @@ def _list(args: argparse.Namespace) -> int:
             ).format(sql.SQL(cast(LiteralString, ' and '.join(cond)))),
             params,
         ).fetchall()
+        seen = lessons.sightings_many(conn, [r[0] for r in rows])
     for lesson_id, status, kind, scope_type, scope_value, rule, support, contradict in rows:
+        n = seen[lesson_id]
         print(
             f'#{lesson_id} {clean(status)} {clean(kind)} [{_scope(scope_type, scope_value)}] {clean(rule)}'
-            f' (+{support}/-{contradict})'
+            f' (+{support}/-{contradict}, {lessons.count(n.sessions, "session")}, {lessons.count(n.days, "day")},'
+            f' {lessons.count(n.repos, "repo")})'
         )
     return 0
 
@@ -74,8 +77,16 @@ def _show(args: argparse.Namespace) -> int:
             ' join sessions s on s.id = x.session_id where e.lesson_id = %s order by x.id',
             (lesson_id,),
         ).fetchall()
+        seen = lessons.sightings(conn, lesson_id)
+        why_not = lessons.qualifies(conn, lesson_id) if status == 'candidate' else None
     print(f'#{lesson_id} {clean(status)} {clean(kind)} [{_scope(scope_type, scope_value)}]')
     print(clean(rule))
+    print(
+        f'sightings: {lessons.count(seen.episodes, "episode")}, {lessons.count(seen.sessions, "session")},'
+        f' {lessons.count(seen.days, "day")}, {lessons.count(seen.repos, "repo")}, {seen.contradicts} contradicts'
+    )
+    if why_not:
+        print(f'not live yet: {why_not}')
     if edited:
         print('edited by hand')
     if supersedes is not None:
@@ -89,7 +100,12 @@ def _show(args: argparse.Namespace) -> int:
         print(f'{_fmt(at)} {clean(action)}{episode}{extra}')
     print('evidence:')
     for stance, *episode in evidence:
-        print(('+ ' if stance == 'support' else '- ') + format_line(EpisodeRow(*episode)))
+        row = EpisodeRow(*episode)
+        line = format_line(row)
+        if row.started_at is not None:
+            local = row.started_at.astimezone().strftime('%Y-%m-%d %H:%M')
+            line = line.replace(_fmt(row.started_at), local, 1)
+        print(('+ ' if stance == 'support' else '- ') + line)
     return 0
 
 
