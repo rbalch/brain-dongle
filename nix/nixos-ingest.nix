@@ -63,6 +63,9 @@ let
   + lib.optionalString (cfg.llmModel != null) ''
     llm_model = ${q cfg.llmModel}
   ''
+  + lib.optionalString cfg.judge ''
+    judge = true
+  ''
   + hostTables;
 in
 {
@@ -105,6 +108,7 @@ in
       default = null;
       description = "Model name sent to the LLM server. Set together with llmUrl.";
     };
+    judge = lib.mkEnableOption "the evidence judge: the dream and `bdongle lessons requalify` judge a lesson's evidence before it goes live. Turn it on only after reading `bdongle judge score`; needs llmUrl and llmModel";
     dreamTime = lib.mkOption {
       type = hhmm;
       default = "04:30";
@@ -225,6 +229,10 @@ in
       {
         assertion = cfg.llmUrl == null || cfg.embedUrl != null;
         message = "services.bdongle-ingest.llmUrl needs embedUrl set: dreaming embeds lessons.";
+      }
+      {
+        assertion = !cfg.judge || (cfg.llmUrl != null && cfg.llmModel != null);
+        message = "services.bdongle-ingest.judge needs llmUrl and llmModel set: the judge calls the LLM.";
       }
     ];
     environment.systemPackages = [ bdongle ];
