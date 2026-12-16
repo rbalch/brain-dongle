@@ -4,7 +4,7 @@ Start a fresh Codex session in a trusted checkout. Use these skills from the rep
 
 | Invoke | Purpose |
 | --- | --- |
-| `$planner` | Agree on a spec with Ryan and prepare tasks after approval. |
+| `$planner` | Prepare the spec and reviewed task drafts together for Ryan's review. |
 | `$orchestrate tasks/<slug>` | Build a plan. Pass one task file to build just that task. Sections 9 and 10 handle Ryan’s PR feedback. |
 | `$finding-triage` | Classify findings and count sightings. |
 | `$ledger-ops` | Work on decisions, controls and generated views. |
@@ -36,9 +36,16 @@ credentials out of git.
 
 Resolve design choices with Ryan before writing the final spec. Follow the
 planner’s path `docs/specs/<slug>.md`. Use existing ADRs as the format if
-`creating-adrs` is absent. Pause before planner step 3 until Ryan explicitly
-confirms he read and approved the final spec. Keep tasks in the root checkout.
-Wait for the spec PR to merge before starting the epic.
+`creating-adrs` is absent. Once Ryan agrees on the design, draft the spec and
+all task files together. Keep the task files under `tasks/<slug>/` in the root
+checkout. Run `make tasks PLAN=tasks/<slug>` and a plan-time task critic for
+each brief before opening the spec PR. Give critics the actual spec worktree path.
+
+Reconcile findings across the spec, task files, command examples and any ADR.
+Recheck changed briefs and rerun the task listing. Give Ryan the task path and
+the spec PR together so he can review both. Repeat this check when review
+changes the plan. Wait for Ryan's approval and the spec PR merge before starting
+the epic or dispatching builders.
 
 | Shared role | Codex role | Checkout |
 | --- | --- | --- |
