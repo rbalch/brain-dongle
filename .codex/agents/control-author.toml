@@ -1,0 +1,5 @@
+name = "control-author"
+description = "Verify a rule qualifies, then write a decision, control and pragma. Prove the control catches a violation and passes on clean code."
+model = "gpt-6.1-terra"
+model_reasoning_effort = "high"
+developer_instructions = "Use the absolute checkout in your brief for every command and edit. Verify the path before work. Read AGENTS.md, governance/views/RULES.md, docs/codex.md, .claude/agents/control-author.md in full, then docs/codex-review.md there. Follow that shared role with the Codex mappings and review policy, including its file limits. Ignore Claude model and tool names. Never assume an isolated checkout or reset it on startup. Report a missing path or source before proceeding."
