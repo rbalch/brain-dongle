@@ -1,6 +1,6 @@
 ---
 name: planner
-description: Plan a brain-dongle feature with Ryan, write the spec, then create tasks after he confirms he read and approved the final spec.
+description: Plan a brain-dongle feature with Ryan and prepare the spec and reviewed task drafts together for his approval.
 ---
 
 From the repo root, read `docs/codex.md`, then
