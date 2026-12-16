@@ -240,11 +240,13 @@ abandoned 2023-2025 project; its history was wiped and nothing carries over.
 
 - **Decide unless torn.** Check the preferences first (`make preferences`, then read `build/preferences.md`); if one settles a choice,
   take it and cite it. Ask the human only when two options are close and no preference
-  decides, or when the choice spends money, reaches people outside the team, or cannot be undone. Ask
-  as multiple choice: one question per fork, two to four options, each with a one-line
-  tradeoff, the recommended one first and labelled "(Recommended)", and say what makes it
-  close. In Claude Code that is the `AskUserQuestion` tool; batch every open fork in one
-  call.
+  decides, or when the choice spends money, reaches people outside the team, or cannot be undone.
+- **Use the interactive picker for every question to Ryan.** Ryan uses the arrow keys to
+  select an answer and Enter to submit it. Use `request_user_input` in Codex and
+  `AskUserQuestion` in Claude Code. Never ask in plain chat or repeat a pending question
+  in a recap. Ask one question per choice and batch related questions within the tool's
+  limits. Give two to four options with one line on each tradeoff. Explain what makes the
+  choice close and put the recommended option first with “(Recommended)”.
 - **Report every choice made alone.** The recap and the PR body each carry a *Choices
   made* list, one line per choice, citing the preference it followed if any. A preference
   that keeps producing choices the human reverses is wrong; rewrite it.

@@ -22,9 +22,10 @@ sandbox and restricted network. Session settings and managed policy take priorit
 Report a denied command and what remains unchecked. Keep local overrides and
 credentials out of git.
 
-- For `AskUserQuestion`, use the native picker when available, otherwise the
-  session’s question tool. Follow the choices format in `AGENTS.md`. Wait for
-  Ryan’s answer before work that depends on it.
+- For every question to Ryan, including any step that calls for `AskUserQuestion`,
+  use Codex’s native `request_user_input` picker. Give two or three options per
+  question and up to three questions per call. Follow `AGENTS.md` for wording.
+  Wait for Ryan’s selection before starting work that depends on it.
 - Use shell reads, `rg` and patches for file tools. Read ignored task files by
   explicit path. Keep each worker’s logs and scripts in its own `mktemp -d`
   directory. Poll long commands through exit and collect their status.
