@@ -30,7 +30,8 @@ a private training set. A working LoRA is a later milestone.
 3. **Count real clicks.** Count three distinct single-use human approvals for a matching action since the
    last refusal. One session suffices. Deduplicate retries. Never count a hook, reviewer, remembered grant,
    timeout, inferred choice, or model prediction as a click. A human refusal suspends the rule and clears
-   its count. An explicit revoke stays in force until Ryan lifts it. Show the evidence and affected scope.
+   its count. Three fresh approvals can restore eligibility after a refusal. An explicit revoke persists
+   until Ryan grants the action again. Show the evidence and affected scope.
 4. **Match narrowly.** Ryan enrolls each host and trusts each project explicitly. Verify linked worktrees
    against the enrolled Git common directory and canonical remote. Keep the same relative working directory
    for builds and tests. Compare parsed literal commands, including flags, across edits and branches.
@@ -53,8 +54,8 @@ a private training set. A working LoRA is a later milestone.
 
 Host enrollment binds credentials to a host over loopback or an authenticated encrypted link. Protect
 the approval service's DGX connection with an authenticated tunnel. Never trust an unsigned LAN reply
-for a live grant. Keep grant,
-trust, policy and deployment changes on the operator CLI outside agent tools and writable checkouts.
+for a live grant. Keep grant, trust, policy and deployment changes on the operator CLI outside agent
+tools and writable checkouts.
 Never give a hook permission to change policy. Verify the exact Codex version's request fields, human
 events and fallback with synthetic probes. Where they cannot prove the action or scope, keep observation
 and manual labeling available. See the [hook contract](https://developers.openai.com/codex/hooks/),
@@ -71,8 +72,12 @@ idempotence. A replay adds predictions under its own run ID and never executes a
 |---|---|
 | `decision_events`, `decision_cases` | Source, time, scope, kind, state as known then, question, options, raw evidence references and stable event IDs |
 | `decision_predictions`, `decision_policies` | Model revision, prompt and policy versions, retrieved evidence, probabilities, latency, errors and actual route |
-| `decision_labels`, `approval_rules` | Who chose what, when, why, direct or inferred, revisions, matching votes and suspension history |
+| `decision_labels`, `approval_rules` | Reviewed answers and corrections, matching votes, scope and suspension history |
 | `training_examples`, `training_sets` | Rebuildable examples, source and label versions, exclusions, split membership, cutoff and content hashes |
+
+Record an observation even if the human answer never arrives. Store verified clicks as events. A reviewed
+answer describes what Ryan would delegate. It can correct a prediction but cannot itself grant access.
+Freeze the order of cases for each review so new cases cannot shift the saved position.
 
 Reuse old evidence by reference. Keep new events private and backed up with Postgres. Exclude credentials
 before model calls, logs and export. Skip sensitive requests that cannot be safely represented. Restrict
@@ -92,7 +97,8 @@ runs. Preserve old manifests and flag affected scores. Keep real data, adapters 
   remembers, edits, promotion rules and the evidence judge intact.
 - Ask System One about support, contradiction, scope and relationships to nearby lessons. Compare with
   the existing judge and merge decisions in review. Keep these votes advisory. Join served lessons to
-  later opportunities, use, correction and override by session and time. Show unknowns separately.
+  later opportunities, use, correction and override by host, tool, session and time. Record the lesson
+  revision at delivery. Show unknowns separately when evidence or an earlier revision is missing.
 - Nightly, extract proposed choices from planning, reviews, accepted recommendations and earlier episodes
   across tools. Link evidence, hide the outcome from the input, distinguish inference from human choices,
   and queue uncertain cases. Keep a random audit sample of confident approvals. Group repeat misses and
@@ -101,7 +107,8 @@ runs. Preserve old manifests and flag affected scores. Keep real data, adapters 
 - Compare stock, stock with policy, and stock with policy plus prior in-scope experience. Later add
   Code-Ryan alone and with policy plus memory. Freeze the same cases, questions and cutoff. Keep sessions
   and duplicate cases together, use earlier data for training, separate validation for tuning and newer
-  unseen decisions for testing. Withhold related examples and later lessons. Show counts by task,
+  unseen decisions for testing. Exclude groups spanning periods. Cases used to tune prompts cannot become
+  final tests. Withhold related examples and later lessons. Show counts by task,
   false approvals, prompts saved, abstentions, missing outcomes and calibration. Report simulated results
   separately from observed ones. Lack of a complaint never proves an automatic approval correct.
 
@@ -120,7 +127,11 @@ runs. Preserve old manifests and flag affected scores. Keep real data, adapters 
 
 ## Tasks in demo order
 
-Each row names what Ryan can try after merge. All features start off. Ship config, NixOS options, help
+Review the draft briefs in the spec PR description or run `make tasks PLAN=tasks/m5-code-ryan` in
+the root checkout and open the corresponding files in `tasks/m5-code-ryan/`. The listing reports
+dependencies only. Implementation waits for approval and merge.
+
+Each row names what Ryan can try after the task lands. All features start off. Ship config, NixOS options, help
 and synthetic failure tests with the feature they control.
 
 | ID | Needs | Demo |
@@ -142,8 +153,9 @@ and synthetic failure tests with the feature they control.
 | CR-15 | 13 | Build, inspect and verify disjoint Decision and Inkling datasets after redaction. |
 | CR-16 | 15 | Compare frozen scores and inspect a local training readiness report. |
 
-CR-09 does not depend on the dream experiments. CR-10 and CR-13 can proceed beside the approval
-work after CR-08. Use small landing PRs as each group becomes usable.
+After CR-08, CR-10 and CR-13 both edit the decisions CLI, so serialize those changes.
+CR-07 and CR-08 can run together once their dependencies land. CR-12 and CR-09 can also
+run together. Check the briefs for shared files before dispatch. Use small landing PRs.
 
 ## Later work and open questions
 

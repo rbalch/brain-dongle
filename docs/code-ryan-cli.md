@@ -29,12 +29,17 @@ bdongle decisions list --kind approval --limit 10
 bdongle decisions show 42
 ```
 
-Health shows the model, limits, endpoint status and latency. Probe prints a synthetic request and full
+Health checks `/health`, sends the same synthetic request as probe and verifies the model. It displays
+the fixed deployment limits, endpoint status and elapsed time. Probe prints the request and full
 answer. Enrollment issues a host identity through a private channel. Setup prints the exact user-level
 hook and telemetry setup for that host, including removal and the manual reviewer setting. It never
 edits a checkout. In Codex, review the hook with `/hooks`. Doctor checks trust, transport, source fields,
 version, permission scope and actual fallback. A configuration override that sends abstentions elsewhere
 blocks live mode. Keep setup per host. Never send the server's master credential to a client.
+
+The first observation demo (CR-02) accepts authenticated Bash requests up to 64 KiB using a demo
+identity. CR-03 switches to per-host credentials. Seeing a prediction in `decisions show` never
+proves that Ryan clicked yes. CR-04 adds the click evidence.
 
 Test uses an isolated fixture scope. Include three distinct yes clicks, retransmission, a session cache
 hit, a policy rejection, two simultaneous identical calls, offline DGX and a human no. Show which votes
@@ -54,7 +59,8 @@ bdongle approvals rules --host demo --project /home/demo/code/sample
 bdongle approvals explain 17
 ```
 
-The interactive menu groups related cases and supports next, back, skip, quit and resume. Show the
+The interactive menu groups related cases and supports next, back, skip, quit and resume. Resume
+continues with the saved case ID in the original queue. New cases wait for a new review. Show the
 decision-time facts first, then reveal the prediction, actual outcome, uncertainty and evidence. Ask
 whether Ryan would delegate the action. A label records his answer. A separate grant changes authority.
 Review false approvals first, then disputes, uncertain cases, proposed edits and a random audit sample.
@@ -87,7 +93,8 @@ settings. Validate it and save a new immutable version. The diff includes change
 and sample sizes. Activation requires Ryan's choice of thresholds and a scored version. Keep the last
 working version available. A rule grants eligibility within those limits. Explain shows normalized
 arguments, host, project, worktrees, target, supporting case IDs and suspension reason. Grant previews
-the same scope. A revoke wins over future automatic learning until an explicit new grant.
+the same scope. A refusal resets the count. Three fresh clicks can restore eligibility. A revoke wins
+over future automatic learning until an explicit new grant.
 
 The fourth-request fixture varies PR numbers and worktrees. Show three prompts and a fourth eligible
 request. Repeat with a different repo, a different operation, a protected target, a refusal and a
@@ -110,6 +117,7 @@ bdongle dream --limit 10 --until 07:00
 bdongle decisions review --queue evidence
 bdongle decisions review --queue merges
 bdongle decisions review --queue policy
+bdongle decisions outcomes --days 30 --refresh
 bdongle decisions outcomes --days 30
 bdongle decisions status
 bdongle decisions recap --preview
@@ -117,8 +125,9 @@ bdongle decisions screen disable
 ```
 
 Set the cutoff to a local date. Extract reads settled episodes only. A second pass over unchanged input
-adds no cases. Inspect every prediction with `decisions show`. Outcomes report opportunities, followed,
-corrected, overridden and unknown per served lesson. Compare counts on the same labeled cases. Status
+adds no cases. Inspect every prediction with `decisions show`. Use `--refresh` to evaluate deliveries.
+The plain report reads existing results. Outcomes show opportunities, followed, missed, corrected,
+overridden, no opportunity and unknown per served lesson. Compare counts on the same labeled cases. Status
 shows queue sizes, service failures, skipped items and reasons, and the last completed nightly run.
 The preview never posts. Production uses the existing Slack recap on change.
 
