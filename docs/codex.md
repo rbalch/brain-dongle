@@ -1,0 +1,93 @@
+# Codex in brain-dongle
+
+Start a fresh Codex session in a trusted checkout. Use these skills from the repo root.
+
+| Invoke | Purpose |
+| --- | --- |
+| `$planner` | Agree on a spec with Ryan and prepare tasks after approval. |
+| `$orchestrate tasks/<slug>` | Build a plan. Pass one task file to build just that task. Sections 9 and 10 handle Ryan’s PR feedback. |
+| `$finding-triage` | Classify findings and count sightings. |
+| `$ledger-ops` | Work on decisions, controls and generated views. |
+
+Each entry in `.agents/skills/` reads the matching skill under `.claude/skills/`.
+If a session lacks a shortcut, read `.agents/skills/<name>/SKILL.md` directly.
+Use this guide and [Codex review](codex-review.md) for Codex only. Keep the
+remaining shared steps, including live rules, triage, CI and human approvals.
+Reading a skill to check its instructions does not start a run.
+
+## Access and tools
+
+The project requests Auto-review for eligible access requests, with the workspace
+sandbox and restricted network. Session settings and managed policy take priority.
+Report a denied command and what remains unchecked. Keep local overrides and
+credentials out of git.
+
+- For `AskUserQuestion`, use the native picker when available, otherwise the
+  session’s question tool. Follow the choices format in `AGENTS.md`. Wait for
+  Ryan’s answer before work that depends on it.
+- Use shell reads, `rg` and patches for file tools. Read ignored task files by
+  explicit path. Keep each worker’s logs and scripts in its own `mktemp -d`
+  directory. Poll long commands through exit and collect their status.
+- For `Agent`, spawn the matching project role below. For `SendMessage`, message
+  the active worker or resume the idle worker for fixes. Queue work to fit the
+  session limit. Keep both task reviews.
+
+## Planning and dispatch
+
+Resolve design choices with Ryan before writing the final spec. Follow the
+planner’s path `docs/specs/<slug>.md`. Use existing ADRs as the format if
+`creating-adrs` is absent. Pause before planner step 3 until Ryan explicitly
+confirms he read and approved the final spec. Keep tasks in the root checkout.
+Wait for the spec PR to merge before starting the epic.
+
+| Shared role | Codex role | Checkout |
+| --- | --- | --- |
+| task-critic | `task-critic` | Root, read-only. Check the named epic ref at dispatch. |
+| builder | `builder` | Fresh task branch, then the same worktree for fixes. |
+| boundary-reviewer | `boundary-reviewer` | Separate detached worktree at the reviewed commit. |
+| reviewer | `bd-reviewer` | Builder’s worktree while idle, or the assigned check-in worktree. |
+| control-author | `control-author` | Assigned control branch and worktree. |
+
+Use `bd-reviewer` to avoid a personal role named `reviewer`. Start workers with
+clean context. Each brief starts with the absolute checkout path. Include the role
+and file limits, both Codex guides, branch, base and commit, absolute spec and task
+paths when applicable, evidence paths, review stage, prior decisions and holds.
+Require the builder to read both the approved spec and task before coding.
+
+Use the model and effort in `.codex/agents/<role>.toml` in place of Claude pins.
+Bounded implementation starts on Luna. Keep the shared triggers for repeated
+failures or unreliable checks. Escalate Luna to Terra, then Terra to Sol only
+if the same threshold recurs or the risk calls for it. Record why and return
+to the default for the next routine task.
+
+If the host lacks a project role or a model must change, spawn a fresh generic
+agent with the TOML’s `developer_instructions` and brief. Use `fork_turns="none"`
+for explicit model and effort fields. Check the available models first. If the
+host fixes the model, keep it and report the limit. Never substitute a personal
+role for a missing project role.
+
+## Worktrees
+
+Stay on `develop` in the root. Map new `.claude/worktrees/` paths to `.worktrees/`.
+Find existing checkouts with `git worktree list --porcelain`. Respect their owners.
+For a new builder, resolve the skill’s fetched base and create the worktree
+before dispatch. Run from the root with the task’s branch and path.
+
+```sh
+base_sha=$(git rev-parse --verify "$base^{commit}") &&
+git worktree add -b "$branch" "$worktree" "$base_sha"
+```
+
+This replaces automatic isolation and the builder’s initial `git reset --hard`.
+Verify the checkout root, branch and starting SHA before setup. Stop on mismatch.
+Set the working directory for every command and use absolute edit paths.
+In the assigned checkout, use the Nix shell, run `codegraph init` if installed,
+then `uv sync`. Use `direnv exec . make check` or `nix develop -c make check`
+where the checkout lacks direnv setup.
+
+For reviews follow orchestrate section 2. Move the detached checkout to each
+new review SHA and return the builder’s checkout to its branch after red proof.
+For a release Ryan requests, apply
+`P-1204-release-from-a-frozen-dated-branch` to section 10. Cut the dated release
+branch from develop, fix it there and bring fixes back by PR. Ryan merges
+landing and release PRs.

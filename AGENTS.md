@@ -54,6 +54,15 @@ disagreement.
   taste; only the articulable, recurring middle earns a control. A refusal to write a
   brittle rule is worth more than coverage.
 
+## Running the harness in Codex
+
+In Codex, start with [the Codex guide](docs/codex.md). Use `$planner`,
+`$orchestrate tasks/<slug>`, `$finding-triage` and `$ledger-ops`.
+The skills in `.agents/skills/` and roles in `.codex/agents/` read the workflows
+in `.claude/`. For Codex only, apply the guide's planning and dispatch steps
+and [review policy](docs/codex-review.md) in place of shared instructions on
+scores, repeat checks and fix rounds. Keep the PR feedback rules below.
+
 ## How work gets done here
 
 Two skills, in order. **`planner`** turns a conversation into a spec and task files.
