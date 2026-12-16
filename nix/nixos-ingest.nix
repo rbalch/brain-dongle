@@ -34,6 +34,11 @@ let
     (v: v == "local" || lib.hasPrefix "ssh://" v) // {
       description = ''"local" or a string starting with "ssh://"'';
     };
+  decisionOrigin = lib.types.addCheck lib.types.str (url:
+    let matches = builtins.match "https?://([A-Za-z0-9._-]+|[[][0-9A-Fa-f:.]+[]])(:([0-9]+))?/?" url;
+        port = if matches == null then null else builtins.elemAt matches 2;
+    in matches != null && (port == null || (builtins.stringLength port <= 5
+      && lib.toInt port > 0 && lib.toInt port <= 65535)));
   configText = ''
     inbox = ${q cfg.inbox}
     archive = ${q cfg.archive}
@@ -62,6 +67,10 @@ let
   ''
   + lib.optionalString (cfg.llmModel != null) ''
     llm_model = ${q cfg.llmModel}
+  ''
+  + lib.optionalString (cfg.decisionUrl != null && cfg.decisionModel != null) ''
+    decision_url = ${q cfg.decisionUrl}
+    decision_model = ${q cfg.decisionModel}
   ''
   + lib.optionalString cfg.judge ''
     judge = true
@@ -107,6 +116,17 @@ in
       type = lib.types.nullOr (lib.types.strMatching ".+");
       default = null;
       description = "Model name sent to the LLM server. Set together with llmUrl.";
+    };
+    decisionUrl = lib.mkOption {
+      type = lib.types.nullOr decisionOrigin;
+      default = null;
+      example = "http://spark.invalid:8083";
+      description = "Base HTTP(S) URL of the System One server. Set together with decisionModel.";
+    };
+    decisionModel = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching ".*[^[:space:]].*");
+      default = null;
+      description = "Model name sent to System One. Set together with decisionUrl.";
     };
     judge = lib.mkEnableOption "the evidence judge: the dream and `bdongle lessons requalify` judge a lesson's evidence before it goes live. Turn it on only after reading `bdongle judge score`; needs llmUrl and llmModel";
     dreamTime = lib.mkOption {
@@ -218,6 +238,10 @@ in
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
     assertions = [
+      {
+        assertion = (cfg.decisionUrl == null) == (cfg.decisionModel == null);
+        message = "services.bdongle-ingest.decisionUrl and decisionModel must be set together.";
+      }
       {
         assertion = (cfg.embedUrl == null) == (cfg.embedModel == null);
         message = "services.bdongle-ingest.embedUrl and embedModel must be set together (config load rejects one without the other).";
