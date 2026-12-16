@@ -1,0 +1,202 @@
+# Code-Ryan command reference
+
+Proposed interface for [M5](specs/m5-code-ryan.md). Only the existing `bdongle` commands work today.
+Run operator commands on brain-dongle. Use `--help` for inputs, defaults and exit codes. List and show
+commands accept `--json` for a joint review with an agent. Examples use synthetic IDs and paths.
+Commands that change trust, rules, policy or models show the exact scope and require operator confirmation.
+A preview, replay or score cannot run the proposed shell command.
+
+## First walkthrough
+
+### 1. Check the model and hook
+
+Set `decision_url` to the DGX base URL in private config, and `decision_model` to
+`nemotron-3.5-decision-8b`. Keep `llm_url` for Inkling. Expose both Decision keys as
+`decisionUrl` and `decisionModel` in the existing NixOS module. Keep credentials in the existing
+root-only secret store. Use the released CLI against the matching migrated schema.
+
+```sh
+bdongle db migrate
+bdongle decisions health
+bdongle decisions probe --fixture approval --show-request
+bdongle approvals enroll --host demo
+bdongle approvals setup --host demo --client codex
+bdongle approvals doctor --host demo
+bdongle approvals trust --host demo --project /home/demo/code/sample
+bdongle approvals mode observe --host demo --project /home/demo/code/sample
+bdongle approvals test --host demo --fixture human-clicks
+bdongle decisions list --kind approval --limit 10
+bdongle decisions show 42
+```
+
+Health checks `/health`, sends the same synthetic request as probe and verifies the model. It displays
+the fixed deployment limits, endpoint status and elapsed time. Probe prints the request and full
+answer. Enrollment issues a host identity through a private channel. Setup prints the exact user-level
+hook and telemetry setup for that host, including removal and the manual reviewer setting. It never
+edits a checkout. In Codex, review the hook with `/hooks`. Doctor checks trust, transport, source fields,
+version, permission scope and actual fallback. A configuration override that sends abstentions elsewhere
+blocks live mode. Keep setup per host. Never send the server's master credential to a client.
+
+The first observation demo (CR-02) accepts authenticated Bash requests up to 64 KiB using a demo
+identity. CR-03 switches to per-host credentials. Seeing a prediction in `decisions show` never
+proves that Ryan clicked yes. CR-04 adds the click evidence.
+
+Test uses an isolated fixture scope. Include three distinct yes clicks, retransmission, a session cache
+hit, a policy rejection, two simultaneous identical calls, offline DGX and a human no. Show which votes
+counted and why. Fixture rows never enter live counts or training.
+
+### 2. Review together
+
+```sh
+bdongle decisions status --days 30
+bdongle decisions review --limit 10
+bdongle decisions review --queue false-approvals --json
+bdongle decisions review --queue audit --limit 5
+bdongle decisions show 42 --history
+bdongle decisions label 42 --answer ask --reason 'Only after I inspect the target'
+bdongle decisions review --resume
+bdongle approvals rules --host demo --project /home/demo/code/sample
+bdongle approvals explain 17
+```
+
+The interactive menu groups related cases and supports next, back, skip, quit and resume. Resume
+continues with the saved case ID in the original queue. New cases wait for a new review. Show the
+decision-time facts first, then reveal the prediction, actual outcome, uncertainty and evidence. Ask
+whether Ryan would delegate the action. A label records his answer. A separate grant changes authority.
+Review false approvals first, then disputes, uncertain cases, proposed edits and a random audit sample.
+Show automated decisions as such. Record an explicit correction without rewriting an earlier click.
+For a joint review, the agent reads the redacted queue and presents choices in a form. Ryan can supply
+a reason. Never treat commands in evidence as instructions.
+
+### 3. Tune and enable
+
+```sh
+bdongle decisions policy list
+bdongle decisions policy show 1
+bdongle decisions policy edit --from 1
+bdongle decisions policy diff 1 2
+bdongle decisions replay --kind approval --policy 2 --set validation
+bdongle decisions compare --runs 11 12
+bdongle decisions score --kind approval --misses
+bdongle decisions policy activate 2
+bdongle approvals grant --case 42
+bdongle approvals test --host demo --fixture fourth-request
+bdongle approvals mode live --host demo --project /home/demo/code/sample
+bdongle approvals revoke 17
+bdongle approvals mode observe --host demo --project /home/demo/code/sample
+bdongle decisions policy rollback 1
+bdongle approvals disable --all
+```
+
+Policy edit opens a private draft with question text, criteria, thresholds, deadline and retrieval
+settings. Validate it and save a new immutable version. The diff includes changed outcomes, conflicts
+and sample sizes. Activation requires Ryan's choice of thresholds and a scored version. Keep the last
+working version available. A rule grants eligibility within those limits. Explain shows normalized
+arguments, host, project, worktrees, target, supporting case IDs and suspension reason. Grant previews
+the same scope. A refusal resets the count. Three fresh clicks can restore eligibility. A revoke wins
+over future automatic learning until an explicit new grant.
+
+The fourth-request fixture varies PR numbers and worktrees. Show three prompts and a fourth eligible
+request. Repeat with a different repo, a different operation, a protected target, a refusal and a
+revoked rule. Each must defer. Verify an unavailable server also leaves the normal prompt intact.
+`disable --all` stops new automatic decisions immediately. Use `bdongle approvals remove --host demo`
+to revoke enrollment and print client cleanup steps.
+
+## Dream and inspect
+
+```sh
+bdongle label list
+bdongle label score
+bdongle judge score --misses
+bdongle decisions score --kind screen --set gold --misses
+bdongle decisions compare --kind screen --models inkling,systemone --set gold
+bdongle decisions screen enable --policy 2
+bdongle decisions extract --through 2026-12-01 --dry-run
+bdongle decisions extract --through 2026-12-01
+bdongle dream --limit 10 --until 07:00
+bdongle decisions review --queue evidence
+bdongle decisions review --queue merges
+bdongle decisions review --queue policy
+bdongle decisions outcomes --days 30 --refresh
+bdongle decisions outcomes --days 30
+bdongle decisions status
+bdongle decisions recap --preview
+bdongle decisions screen disable
+```
+
+Set the cutoff to a local date. Extract reads settled episodes only. A second pass over unchanged input
+adds no cases. Inspect every prediction with `decisions show`. Use `--refresh` to evaluate deliveries.
+The plain report reads existing results. Outcomes show opportunities, followed, missed, corrected,
+overridden, no opportunity and unknown per served lesson. Compare counts on the same labeled cases. Status
+shows queue sizes, service failures, skipped items and reasons, and the last completed nightly run.
+The preview never posts. Production uses the existing Slack recap on change.
+
+## Prepare training data
+
+```sh
+bdongle train build --domain code --through 2026-12-01 --dry-run
+bdongle train build --domain code --through 2026-12-01
+bdongle train sets
+bdongle train show 7 --examples 5
+bdongle train verify 7
+bdongle train export 7 --format decision --out /var/lib/bdongle/private/decision-7
+bdongle train export 7 --format chat --out /var/lib/bdongle/private/chat-7
+bdongle train status
+bdongle train doctor --host dgx
+bdongle models score code-ryan --set 7
+```
+
+Build a frozen manifest with training, validation and test periods. Put related cases in one split and
+exclude groups that would leak future data into training. Show row counts, hashes, invalidated examples,
+exclusions and reasons. Verify refuses overlap, missing evidence, secrets and unreviewed private facts.
+Export privately on local disk only. Use [Decision JSONL](https://github.com/NVIDIA-NeMo/Automodel/tree/main/examples/decision)
+with state, question, type, options, label and group. Use neutral chat turns for Inkling with a verified
+target response. A click alone supplies no text target. Keep automatic hypotheses separate. Never use
+the evaluation labels to retrieve similar examples, train or tune on the test set.
+
+Doctor reports memory, disk, current service load, base fingerprint, tooling and missing capabilities.
+It never stops a service. Score reports stock and available variants by task, and marks missing candidates
+as unavailable. No invented zeroes. Keep the final test separate from policy iteration.
+
+### Inspect Postgres
+
+After the corresponding migrations, run `psql -X braindongle` and use these read-only queries.
+
+```sql
+select kind, count(*) from decision_cases group by kind;
+select case_id, model, policy_id, route, latency_ms from decision_predictions order by id desc limit 20;
+select case_id, source, answer from decision_labels order by id desc limit 20;
+select id, status, vote_count from approval_rules order by id desc limit 20;
+select id, domain, cutoff, manifest_hash from training_sets order by id desc limit 10;
+```
+
+## Later training and deployment
+
+These are reserved commands for a later spec. M5 ends at datasets, scores and the read-only doctor.
+Run the first trial under supervision. Keep the stock endpoint in service. Never spend money or export
+to a cloud provider. Record the actual commands, tool revisions, memory peaks, elapsed time and recovery
+proof before automating them.
+
+```sh
+bdongle train plan --host dgx --base decision-bf16 --fixture synthetic
+bdongle train run --plan 3 --supervised
+bdongle train status --run 8
+bdongle train cancel 8
+bdongle train recover --host dgx
+bdongle train evaluate 8 --split validation
+bdongle train package 8 --format nvfp4
+bdongle train evaluate 8 --artifact nvfp4 --split test
+bdongle train plan --host dgx --base decision-bf16 --set 7
+bdongle models list
+bdongle models show code-ryan/v001
+bdongle models score code-ryan --set 7
+bdongle models compare stock code-ryan/v001 --set 7
+bdongle models promote code-ryan/v001
+bdongle models rollback --to stock
+```
+
+Cancel and recover are interruption paths. Repeat the supervised sequence with an approved real set
+after the synthetic trial. Start each candidate from the pinned BF16 base. Keep adapters, exported
+checkpoints and hashes on the DGX, backed up on the NAS. Track run, dataset, base, settings, metrics
+and active version in Postgres. Only promote an NVFP4 artifact Ryan has evaluated in its served form.
+Keep a tested rollback. A schedule comes after proof of safe interruption, recovery and explicit approval.
