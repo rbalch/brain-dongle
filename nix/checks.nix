@@ -70,6 +70,14 @@ let
       services.bdongle-ingest.embedModel = "synthetic-embed";
     }];
   };
+  decisionConfig = attrs: (nixos.extendModules {
+    modules = [{ services.bdongle-ingest = attrs; }];
+  }).config;
+  decision = decisionConfig {
+    decisionUrl = "http://decision.invalid:8082/";
+    decisionModel = "synthetic-model";
+  };
+  decisionTop = lib.head (lib.splitString "[hosts." decision.environment.etc."bdongle/config.toml".text);
   nixosEmbedTime = nixosEmbed.extendModules {
     modules = [{ services.bdongle-ingest.embedTime = "05:30"; }];
   };
@@ -304,6 +312,19 @@ in
       !lib.elem "bdongle-pull.service" ingestOrdering))
     (t "ingest wants and is after pull" (
       lib.elem "bdongle-pull.service" svc.after && lib.elem "bdongle-pull.service" svc.wants))
+    (t "decision keys rendered before host tables" (
+      has "decision_url = \"http://decision.invalid:8082/\"" decisionTop
+      && has "decision_model = \"synthetic-model\"" decisionTop && failing decision == [ ]))
+    (t "decision keys omitted when unset" (!has "decision_url" configText && !has "decision_model" configText))
+    (t "decision config rejects partial or malformed values" (
+      let invalid = attrs:
+        let cfg = decisionConfig attrs;
+        in !(builtins.tryEval (builtins.deepSeq (failing cfg) (failing cfg))).success
+          || lib.any (a: has "decision" a.message) (failing cfg);
+      in invalid { decisionUrl = "http://decision.invalid"; }
+        && invalid { decisionModel = "synthetic-model"; }
+        && invalid { decisionUrl = "ftp://decision.invalid"; decisionModel = "synthetic-model"; }
+        && invalid { decisionUrl = "http://decision.invalid"; decisionModel = " "; }))
     (t "embed keys rendered when set" (
       has "embed_url = \"http://embed.invalid:8082/v1/\"" embedText && has "embed_model = \"synthetic-embed\"" embedText))
     (t "embed keys absent when null" (!has "embed_url" configText && !has "embed_model" configText))

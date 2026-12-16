@@ -63,6 +63,8 @@ class Config:
     serve_host: str = '127.0.0.1'
     serve_port: int = 8765
     hosts: dict[str, HostConfig] = field(default_factory=dict)
+    decision_url: str | None = None
+    decision_model: str | None = None
 
 
 def _reject_unknown(table: dict[str, Any], allowed: set[str], where: str) -> None:
@@ -90,6 +92,29 @@ def _http_with_host(url: str) -> bool:
         return parts.scheme in ('http', 'https') and bool(parts.hostname)
     except ValueError:
         return False
+
+
+def _decision_config(data: dict[str, Any]) -> tuple[str | None, str | None]:
+    if 'decision_url' not in data and 'decision_model' not in data:
+        return None, None
+    url, model = data.get('decision_url'), data.get('decision_model')
+    if not isinstance(url, str) or not isinstance(model, str) or not model.strip():
+        raise ValueError('decision_url and decision_model must be set together with a nonempty model')
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise ValueError('decision_url must be a base HTTP(S) URL') from None
+    if (
+        parts.scheme not in ('http', 'https')
+        or not parts.hostname
+        or parts.path not in ('', '/')
+        or (port is not None and port == 0)
+        or parts.netloc.endswith(':')
+        or any(char.isspace() or ord(char) < 32 or char in '\\?#@' for char in url)
+    ):
+        raise ValueError('decision_url must be a base HTTP(S) URL with a host and optional port')
+    return url, model.strip()
 
 
 def _pull(name: str, value: Any) -> str | None:
@@ -145,6 +170,8 @@ def load(path: Path | None = None) -> Config:
             'embed_model',
             'llm_url',
             'llm_model',
+            'decision_url',
+            'decision_model',
             'judge',
             'serve_host',
             'serve_port',
@@ -184,6 +211,7 @@ def load(path: Path | None = None) -> Config:
         raise ValueError('config key llm_url must be an http:// or https:// URL with a host')
     if llm_url and not llm_url.endswith('/'):
         llm_url += '/'
+    decision_url, decision_model = _decision_config(data)
     judge = data.get('judge', defaults.judge)
     if type(judge) is not bool:
         raise ValueError(f'config key judge must be true or false, got {judge!r}')
@@ -206,6 +234,8 @@ def load(path: Path | None = None) -> Config:
         embed_model=embed_model or None,
         llm_url=llm_url or None,
         llm_model=llm_model or None,
+        decision_url=decision_url,
+        decision_model=decision_model,
         judge=judge,
         serve_host=serve_host,
         serve_port=serve_port,

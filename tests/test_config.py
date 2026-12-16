@@ -1,4 +1,5 @@
 import time
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -327,3 +328,34 @@ def test_judge_true_loads(tmp_path: Path) -> None:
 def test_judge_must_be_a_real_bool(tmp_path: Path, text: str) -> None:
     with pytest.raises(ValueError, match='judge'):
         load(write(tmp_path, text + '\n'))
+
+
+def test_decision_keys_default_none(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, ''))
+    assert asdict(cfg)['decision_url'] is None
+    assert asdict(cfg)['decision_model'] is None
+
+
+def test_decision_keys_parse(tmp_path: Path) -> None:
+    cfg = load(write(tmp_path, 'decision_url = "http://127.0.0.1:8082"\ndecision_model = "model"\n'))
+    assert asdict(cfg)['decision_url'].rstrip('/') == 'http://127.0.0.1:8082'
+    assert asdict(cfg)['decision_model'] == 'model'
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        'decision_url = "http://h"\n',
+        'decision_model = "m"\n',
+        'decision_url = "http://h"\ndecision_model = ""\n',
+        'decision_url = "ftp://h"\ndecision_model = "m"\n',
+        'decision_url = "http:///path"\ndecision_model = "m"\n',
+        'decision_url = "http://h:bad"\ndecision_model = "m"\n',
+        'decision_url = "http://u:p@h"\ndecision_model = "m"\n',
+        'decision_url = "http://h/?q=v"\ndecision_model = "m"\n',
+        'decision_url = "http://h"\ndecision_model = " "\n',
+    ],
+)
+def test_decision_config_rejects_invalid_values(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValueError, match=r'decision_(url|model)'):
+        load(write(tmp_path, text))
