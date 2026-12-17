@@ -1,8 +1,16 @@
-{ lib, python313Packages, rsync, openssh, makeWrapper }:
+{ lib, python313Packages, rsync, openssh, makeWrapper, sourceDate ? null, shortRev ? null }:
+
+let
+  stamped = sourceDate != null && shortRev != null;
+  datePart = start: len: builtins.substring start len sourceDate;
+  unpad = value: lib.removePrefix "0" value;
+  distVersion = if stamped then "${datePart 0 4}.${unpad (datePart 4 2)}.${unpad (datePart 6 2)}" else "0.0.0.dev0";
+  displayVersion = if stamped then "${distVersion} (${shortRev})" else distVersion;
+in
 
 python313Packages.buildPythonApplication {
   pname = "bdongle";
-  version = (lib.importTOML ../pyproject.toml).project.version;
+  version = distVersion;
   pyproject = true;
 
   src = lib.fileset.toSource {
@@ -13,6 +21,11 @@ python313Packages.buildPythonApplication {
       ../src
     ];
   };
+
+  postPatch = ''
+    substituteInPlace pyproject.toml --replace-fail 'version = "0.0.0.dev0"' 'version = "${distVersion}"'
+    substituteInPlace src/brain_dongle/__init__.py --replace-fail "0.0.0.dev0" "${displayVersion}"
+  '';
 
   build-system = [ python313Packages.hatchling ];
 

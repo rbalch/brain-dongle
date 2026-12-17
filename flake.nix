@@ -19,7 +19,10 @@
     in
     {
       packages = forAllSystems (pkgs: rec {
-        bdongle = pkgs.callPackage ./nix/package.nix { };
+        bdongle = pkgs.callPackage ./nix/package.nix {
+          sourceDate = self.lastModifiedDate or null;
+          shortRev = self.shortRev or null;
+        };
         default = bdongle;
       });
 

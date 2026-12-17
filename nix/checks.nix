@@ -259,6 +259,24 @@ let
   t = name: ok: { inherit name ok; };
 in
 {
+  version-stamps = let
+    mk = sourceDate: shortRev: pkgs.callPackage ./package.nix { inherit sourceDate shortRev; };
+    dated = mk "20260908010203" "abc1234";
+    dirty = mk "20260908010203" null;
+    noDate = mk null "abc1234";
+    check = package: dist: display: ''
+      test "$(${package}/bin/bdongle --version)" = "bdongle ${display}"
+      PYTHONPATH=${package}/${pkgs.python313.sitePackages} ${pkgs.python313}/bin/python -c \
+        'from importlib.metadata import version; from brain_dongle import __version__; assert version("brain-dongle") == "${dist}"; assert __version__ == "${display}"'
+    '';
+  in pkgs.runCommand "version-stamps" { } ''
+    cd $TMPDIR
+    ${check dated "2026.9.8" "2026.9.8 (abc1234)"}
+    ${check dirty "0.0.0.dev0" "0.0.0.dev0"}
+    ${check noDate "0.0.0.dev0" "0.0.0.dev0"}
+    touch $out
+  '';
+
   # A broken package build fails flake check.
   package = self.packages.${system}.bdongle;
 
