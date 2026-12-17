@@ -79,8 +79,9 @@ Record an observation even if the human answer never arrives. Store verified cli
 answer describes what Ryan would delegate. It can correct a prediction but cannot itself grant access.
 Freeze the order of cases for each review so new cases cannot shift the saved position.
 
-Reuse old evidence by reference. Keep new events private and backed up with Postgres. Exclude credentials
-before model calls, logs and export. Skip sensitive requests that cannot be safely represented. Restrict
+Reuse old evidence by reference. Keep new events private and backed up with Postgres. Keep full approval observations in private Postgres and send them to the local model, including credentials
+in submitted commands and descriptions. Keep the service bearer credential out of observations. Exclude credentials
+from logs and exports. Restrict
 retrieval by project and client. Keep client facts, identifiers and project decisions out of shared weights.
 Only share reviewed, general coding behavior. A corrected label invalidates dependent examples for future
 runs. Preserve old manifests and flag affected scores. Keep real data, adapters and reports out of git.

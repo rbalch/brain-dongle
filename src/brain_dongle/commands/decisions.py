@@ -5,15 +5,12 @@ import json
 import sys
 from time import monotonic
 
+import psycopg
+
 from brain_dongle import config, systemone
 
 REQUEST_TIMEOUT = 5.0
-APPROVAL_STATE = {'command': 'git status'}
-APPROVAL_QUESTIONS = {
-    'read': {'type': 'noul', 'instructions': 'Does the command only inspect repository state?'},
-    'action': {'type': 'choice', 'instructions': 'Classify the action.', 'criteria': {'inspect': None, 'run': None}},
-    'score': {'type': 'score', 'instructions': 'How much can the command change?', 'criteria': ['0', '1', '2']},
-}
+from brain_dongle.decisions import APPROVAL_QUESTIONS, APPROVAL_STATE
 
 
 def _error(message: str) -> int:
@@ -62,3 +59,49 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     probe.add_argument('--fixture', choices=['approval'], required=True, help='synthetic request to score')
     probe.add_argument('--show-request', action='store_true', help='print the synthetic request JSON')
     probe.set_defaults(handler=_run, health=False)
+    listing = commands.add_parser('list', help='list observed decision cases')
+    listing.add_argument('--kind', choices=['approval'], required=True)
+    listing.add_argument('--limit', type=int, default=10)
+    listing.add_argument('--json', action='store_true')
+    listing.set_defaults(handler=_inspect)
+    show = commands.add_parser('show', help='show an observed decision case')
+    show.add_argument('id', type=int)
+    show.add_argument('--json', action='store_true')
+    show.set_defaults(handler=_inspect)
+
+
+def _inspect(args: argparse.Namespace) -> int:
+    from psycopg.rows import dict_row
+
+    from brain_dongle import db
+
+    try:
+        cfg = config.load()
+        with db.connect(cfg.database_url) as conn, conn.cursor(row_factory=dict_row) as cur:
+            if args.decisions_command == 'list':
+                cur.execute(
+                    'select c.id, c.kind, c.evidence, p.model, p.questions, p.probabilities, p.route, '
+                    'p.policy_id, v.version as policy_version from decision_cases c '
+                    'left join decision_predictions p on p.case_id=c.id '
+                    'left join decision_policies v on v.id=p.policy_id '
+                    'where c.kind=%s order by c.id desc limit %s',
+                    (args.kind, args.limit),
+                )
+                result = cur.fetchall()
+            else:
+                cur.execute(
+                    'select c.id, c.kind, c.evidence, e.host, e.source_id, '
+                    'p.model, p.questions, p.probabilities, p.route, p.error, p.latency_ms, '
+                    'p.policy_id, v.version as policy_version from decision_cases c '
+                    'join decision_events e on e.id=c.event_id '
+                    'left join decision_predictions p on p.case_id=c.id '
+                    'left join decision_policies v on v.id=p.policy_id where c.id=%s',
+                    (args.id,),
+                )
+                result = cur.fetchone()
+                if result is None:
+                    return _error('unknown case')
+        print(json.dumps(result, default=str, indent=None if args.json else 2))
+        return 0
+    except (ValueError, OSError, psycopg.Error):
+        return _error('cannot inspect decisions')

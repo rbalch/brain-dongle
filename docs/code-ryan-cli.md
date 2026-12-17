@@ -38,7 +38,9 @@ version, permission scope and actual fallback. A configuration override that sen
 blocks live mode. Keep setup per host. Never send the server's master credential to a client.
 
 The first observation demo (CR-02) accepts authenticated Bash requests up to 64 KiB using a demo
-identity. CR-03 switches to per-host credentials. Seeing a prediction in `decisions show` never
+identity. It stores full commands and descriptions in private Postgres and sends them to the local model,
+including credential-shaped content. It does not store the service bearer header in the observation. Exclude
+credentials from logs and exports. CR-03 switches to per-host credentials. Seeing a prediction in `decisions show` never
 proves that Ryan clicked yes. CR-04 adds the click evidence.
 
 Test uses an isolated fixture scope. Include three distinct yes clicks, retransmission, a session cache

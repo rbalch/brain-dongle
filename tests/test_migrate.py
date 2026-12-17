@@ -279,6 +279,10 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
     'tool_calls': {('source', 'source_call_id')},
     'shell_commands': {('host', 'source_command_id')},
     'episodes': {('ask_turn_id',)},
+    'decision_events': {('host', 'kind', 'source_id')},
+    'decision_cases': {('event_id',)},
+    'decision_policies': {('version',)},
+    'decision_predictions': {('case_id',)},
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
