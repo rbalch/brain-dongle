@@ -85,6 +85,12 @@ let
   + lib.optionalString cfg.approvalsLive ''
     approvals_live_enabled = true
   ''
+  + lib.optionalString (cfg.approvalTailscalePeer != null) ''
+    approval_tailscale_peer = ${q cfg.approvalTailscalePeer}
+  ''
+  + lib.optionalString cfg.allowInsecureApprovalTransport ''
+    allow_insecure_approval_transport = true
+  ''
   + lib.optionalString cfg.approvalDgxTunnel ''
     approval_dgx_tunnel = true
   ''
@@ -158,6 +164,12 @@ in
     approvals = lib.mkEnableOption "approval observations from separately enrolled personal hosts";
     approvalClickEvidence = lib.mkEnableOption "accept filtered Codex click evidence on the existing observation service";
     approvalsLive = lib.mkEnableOption "live approval gate on individually enabled projects with verified Codex paths";
+    approvalTailscalePeer = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9_-]+");
+      default = null;
+      description = "Stable Tailscale peer ID for approval model requests.";
+    };
+    allowInsecureApprovalTransport = lib.mkEnableOption "insecure HTTP for approval model requests";
     approvalDgxTunnel = lib.mkEnableOption "operator attestation that decisionUrl is an authenticated DGX forward on numeric loopback";
     codeRyanUrl = lib.mkOption {
       type = lib.types.nullOr decisionOrigin;
@@ -327,9 +339,16 @@ in
         message = "services.bdongle-ingest.approvalClickEvidence requires approvals.";
       }
       {
-        assertion = !cfg.approvalsLive || (cfg.serve && cfg.approvals && cfg.approvalClickEvidence && cfg.approvalDgxTunnel
+        assertion = !cfg.approvalsLive || (cfg.serve && cfg.approvals && cfg.approvalClickEvidence
+          && cfg.decisionUrl != null
+          && (if cfg.approvalTailscalePeer != null then lib.hasPrefix "http://" cfg.decisionUrl else
+            ((cfg.approvalDgxTunnel
+              && builtins.match "http://(127[.]([0-9]{1,3}[.]){2}[0-9]{1,3}|[[]::1[]])(:[0-9]+)?/?" cfg.decisionUrl != null)
+            || (cfg.allowInsecureApprovalTransport && lib.hasPrefix "http://" cfg.decisionUrl
+              && builtins.match "http://(127[.]([0-9]{1,3}[.]){2}[0-9]{1,3}|[[]::1[]])(:[0-9]+)?/?" cfg.decisionUrl == null)
+            || lib.hasPrefix "https://" cfg.decisionUrl))
           && cfg.decisionUrl != null && cfg.decisionModel != null);
-        message = "services.bdongle-ingest.approvalsLive requires serve, approvals, approvalClickEvidence, approvalDgxTunnel and System One configuration.";
+        message = "services.bdongle-ingest.approvalsLive requires serve, approvals, approvalClickEvidence, eligible transport and System One configuration.";
       }
       {
         assertion = (cfg.codeRyanUrl == null) == (cfg.codeRyanModel == null);
@@ -475,6 +494,8 @@ in
     (lib.mkIf (cfg.serve && cfg.secretsFile != null) {
       systemd.services.bdongle-serve = {
         description = "braindongle serve daemon (/prime and MCP)";
+        restartTriggers = [ config.environment.etc."bdongle/config.toml".source ];
+        path = lib.optionals (cfg.approvalTailscalePeer != null) [ pkgs.tailscale pkgs.iproute2 ];
         wantedBy = [ "multi-user.target" ];
         after = [ "postgresql.service" "network-online.target" ];
         wants = [ "postgresql.service" "network-online.target" ];

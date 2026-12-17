@@ -107,6 +107,29 @@ let
     decisionUrl = "http://127.0.0.1:8082";
     decisionModel = "synthetic-model";
   };
+  tailnetApproval = decisionConfig {
+    serve = true;
+    approvals = true;
+    approvalTailscalePeer = "synthetic-peer-a";
+    decisionUrl = "http://model.test:8082";
+    decisionModel = "synthetic-model";
+  };
+  liveBase = {
+    serve = true;
+    approvals = true;
+    approvalClickEvidence = true;
+    approvalsLive = true;
+    decisionModel = "synthetic-model";
+  };
+  liveLan = decisionConfig (liveBase // {
+    decisionUrl = "http://192.168.1.2:8080";
+    allowInsecureApprovalTransport = true;
+  });
+  liveTls = decisionConfig (liveBase // { decisionUrl = "https://model.test:8080"; });
+  livePeer = decisionConfig (liveBase // {
+    decisionUrl = "http://model.test:8080";
+    approvalTailscalePeer = "synthetic-peer-a";
+  });
   clickEvidence = decisionConfig {
     approvals = true;
     approvalClickEvidence = true;
@@ -193,6 +216,12 @@ let
   dreamText = cDream.environment.etc."bdongle/config.toml".text;
   cServe = nixosServe.config;
   serveSvc = cServe.systemd.services.bdongle-serve;
+  changedServe = (nixosServe.extendModules {
+    modules = [{ services.bdongle-ingest = {
+      decisionUrl = "https://synthetic.example.test";
+      decisionModel = "synthetic-model";
+    }; }];
+  }).config;
   serveText = cServe.environment.etc."bdongle/config.toml".text;
   serveTop = lib.head (lib.splitString "[hosts." serveText);
   failingServeToken = cfg: lib.filter (a: lib.hasInfix "serve_token" a.message) (failing cfg);
@@ -380,12 +409,25 @@ in
     (t "decision keys rendered before host tables" (
       has "decision_url = \"http://decision.invalid:8082/\"" decisionTop
       && has "decision_model = \"synthetic-model\"" decisionTop && failing decision == [ ]))
+    (t "tailnet peer config and service tools" (
+      has "approval_tailscale_peer = \"synthetic-peer-a\"" tailnetApproval.environment.etc."bdongle/config.toml".text
+      && lib.elem pkgs.tailscale tailnetApproval.systemd.services.bdongle-serve.path
+      && lib.elem pkgs.iproute2 tailnetApproval.systemd.services.bdongle-serve.path))
+    (t "tailnet peer optional" (!has "approval_tailscale_peer" configText))
     (t "approvals off by default" (!has "approvals_enabled" configText))
     (t "live approvals and tunnel off by default" (
       !has "approvals_live_enabled" configText && !has "approvals_live_enabled" clickEvidenceText
       && !has "approval_dgx_tunnel" configText && !has "approval_dgx_tunnel" clickEvidenceText))
     (t "live approvals require an authenticated DGX forward" (
       lib.any (a: has "approvalsLive" a.message) (failing (decisionConfig { approvalsLive = true; }))))
+    (t "insecure approval transport defaults off" (
+      !((builtins.fromTOML configText).allow_insecure_approval_transport or false)))
+    (t "insecure approval opt-in renders" (
+      (builtins.fromTOML liveLan.environment.etc."bdongle/config.toml".text).allow_insecure_approval_transport))
+    (t "live accepts explicit HTTP, verified TLS and selected peer" (
+      !(lib.any (a: has "approvalsLive" a.message) (failing liveLan))
+      && !(lib.any (a: has "approvalsLive" a.message) (failing liveTls))
+      && !(lib.any (a: has "approvalsLive" a.message) (failing livePeer))))
     (t "approvals enabled without credential material in public config" (
       has "approvals_enabled = true" approvalsText
       && !has "approval_token" approvalsText && !has "serve_token" approvalsText))
@@ -530,6 +572,11 @@ in
     (t "serve unit Restart" (serveSvc.serviceConfig.Restart == "always" && serveSvc.serviceConfig.RestartSec == 10))
     (t "serve unit LoadCredential" (
       lib.toList serveSvc.serviceConfig.LoadCredential == [ "secrets:/etc/bdongle/synthetic-secrets.toml" ]))
+    (t "decision settings restart the receiver without embedding secrets" (
+      serveSvc.restartTriggers != changedServe.systemd.services.bdongle-serve.restartTriggers
+      && !(has "synthetic-secrets.toml" changedServe.environment.etc."bdongle/config.toml".text)
+      && lib.toList changedServe.systemd.services.bdongle-serve.serviceConfig.LoadCredential
+        == [ "secrets:/etc/bdongle/synthetic-secrets.toml" ]))
     (t "serve unit wantedBy multi-user" (lib.elem "multi-user.target" serveSvc.wantedBy))
     (t "serve unit after and wants postgres and network" (
       lib.all (u: lib.elem u serveSvc.after && lib.elem u serveSvc.wants) [ "postgresql.service" "network-online.target" ]))

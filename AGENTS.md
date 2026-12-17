@@ -54,6 +54,8 @@ disagreement.
   taste; only the articulable, recurring middle earns a control. A refusal to write a
   brittle rule is worth more than coverage.
 
+For local approval setup, see [the onboarding guide](docs/onboarding.md).
+
 ## Running the harness in Codex
 
 In Codex, start with [the Codex guide](docs/codex.md). Use `$planner`,

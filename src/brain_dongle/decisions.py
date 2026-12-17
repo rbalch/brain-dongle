@@ -2,11 +2,20 @@
 
 import hashlib
 import json
+import logging
 from time import monotonic
 
 from psycopg.types.json import Jsonb
 
-from brain_dongle import approval_gate, approval_hosts, approval_rules, db, decision_scores, systemone
+from brain_dongle import (
+    approval_gate,
+    approval_hosts,
+    approval_rules,
+    approval_transport,
+    db,
+    decision_scores,
+    systemone,
+)
 from brain_dongle.config import Config
 
 APPROVAL_STATE = {'command': 'git status'}
@@ -88,7 +97,8 @@ def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transpo
                     'from decision_policies where version = %s',
                     (case[0], cfg.decision_model, VERSION),
                 )
-            check = approval_gate.candidate(conn, cfg, host, snapshot, ends_at)
+            model_transport = approval_gate.model_transport(cfg, max(0, ends_at - monotonic()))
+            check = approval_gate.candidate(conn, cfg, host, snapshot, ends_at, transport=model_transport)
             questions = APPROVAL_QUESTIONS
             state = snapshot
             memory = []
@@ -108,13 +118,20 @@ def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transpo
             error = None
             try:
                 assert cfg.decision_url and cfg.decision_model
-                if not approval_hosts.trusted_origin(cfg.decision_url):
-                    raise ValueError('approval model connection needs a verified transport')
-                timeout = ends_at - monotonic() if check else approval_gate.REQUEST_SECONDS
-                answers = systemone.SystemOneClient(cfg.decision_url, cfg.decision_model, timeout=timeout).ask(
-                    state, questions
-                )
-            except (systemone.SystemOneError, ValueError):
+                if model_transport.kind == 'blocked':
+                    raise approval_transport.TransportBlocked(model_transport.report())
+                if model_transport.kind in ('lan', 'insecure'):
+                    logging.getLogger(__name__).warning(model_transport.report())
+                timeout = ends_at - monotonic()
+                answers = systemone.SystemOneClient(
+                    cfg.decision_url, cfg.decision_model, timeout=timeout, transport=model_transport
+                ).ask(state, questions)
+            except approval_transport.TransportBlocked as exc:
+                error = str(exc)
+            except systemone.SystemOneError as exc:
+                detail = str(exc)
+                error = detail if detail.startswith('Tailscale ') else 'model request failed'
+            except ValueError:
                 error = 'model request failed'
             latency = (monotonic() - start) * 1000
             if check:

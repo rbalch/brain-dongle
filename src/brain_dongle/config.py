@@ -83,6 +83,8 @@ class Config:
     approval_click_evidence: bool = False
     approvals_live_enabled: bool = False
     approval_dgx_tunnel: bool = False
+    allow_insecure_approval_transport: bool = False
+    approval_tailscale_peer: str | None = None
     code_ryan_url: str | None = None
     code_ryan_model: str | None = None
     train_doctor: TrainDoctorConfig | None = None
@@ -260,6 +262,8 @@ def load(path: Path | None = None) -> Config:
             'approval_click_evidence',
             'approvals_live_enabled',
             'approval_dgx_tunnel',
+            'allow_insecure_approval_transport',
+            'approval_tailscale_peer',
             'code_ryan_url',
             'code_ryan_model',
             'train_doctor',
@@ -328,6 +332,14 @@ def load(path: Path | None = None) -> Config:
     approval_dgx_tunnel = data.get('approval_dgx_tunnel', False)
     if type(approvals_live_enabled) is not bool or type(approval_dgx_tunnel) is not bool:
         raise ValueError('approval live and tunnel settings must be true or false')
+    allow_insecure = data.get('allow_insecure_approval_transport', False)
+    if type(allow_insecure) is not bool:
+        raise ValueError('config key allow_insecure_approval_transport must be true or false')
+    approval_tailscale_peer = data.get('approval_tailscale_peer')
+    if approval_tailscale_peer is not None and (
+        type(approval_tailscale_peer) is not str or not re.fullmatch(r'[A-Za-z0-9_-]+', approval_tailscale_peer)
+    ):
+        raise ValueError('approval_tailscale_peer must be a stable peer ID')
     judge = data.get('judge', defaults.judge)
     if type(judge) is not bool:
         raise ValueError(f'config key judge must be true or false, got {judge!r}')
@@ -354,6 +366,8 @@ def load(path: Path | None = None) -> Config:
         approval_click_evidence=approval_click_evidence,
         approvals_live_enabled=approvals_live_enabled,
         approval_dgx_tunnel=approval_dgx_tunnel,
+        allow_insecure_approval_transport=allow_insecure,
+        approval_tailscale_peer=approval_tailscale_peer,
         code_ryan_url=code_ryan_url,
         code_ryan_model=code_ryan_model,
         train_doctor=_doctor_config(data),
