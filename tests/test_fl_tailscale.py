@@ -192,6 +192,9 @@ def test_doctor_reports_peer(
 ) -> None:
     cfg = settings(tmp_path, cli_env.url, fake)
     monkeypatch.setattr(config, 'load', lambda: cfg)
+    monkeypatch.setattr('brain_dongle.commands.approvals._installed_version', lambda: None)
+    monkeypatch.setattr('brain_dongle.approval_hosts.discover_project', lambda _: None)
+    monkeypatch.setattr('brain_dongle.approval_setup._receiver', lambda *_: False)
     cli.main(['approvals', 'doctor', '--host', 'demo', '--url', 'http://127.0.0.1:8000', '--reviewer', 'user'])
     assert 'tailscale' in capsys.readouterr().out.lower()
 

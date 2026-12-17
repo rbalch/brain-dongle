@@ -309,6 +309,7 @@ def test_walkthrough(
     relay: Relay,
     db: psycopg.Connection,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     trust(repo, hook_env)
     event = notice(worktree)
@@ -328,7 +329,34 @@ def test_walkthrough(
     assert evidence['project_trusted'] is True and evidence['cwd'] == str(worktree)
     assert evidence['session_id'] == event['session_id'] and evidence['turn_id'] == event['turn_id']
     assert evidence['command'] == COMMAND and evidence['description'] == DESCRIPTION
-    assert op('doctor', '--url', relay.url, '--reviewer', 'user') == 0
+    monkeypatch.chdir(worktree)
+    assert op('doctor', '--url', relay.url, '--reviewer', 'user') != 0
     report = capsys.readouterr().out
     assert VERSION in report and 'live mode unavailable' in report.lower()
     print(f'Enrolled {shown["host"]}; matching linked worktree; observed request {row[0]}; live mode unavailable')
+
+
+def test_doctor_does_not_use_another_project_evidence(
+    repo: Path,
+    tmp_path: Path,
+    hook_env: dict[str, str],
+    relay: Relay,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trust(repo, hook_env)
+    other = tmp_path / 'other'
+    other.mkdir()
+    git(other, 'init', '-q')
+    git(other, 'remote', 'add', 'origin', 'https://example.test/other/project.git')
+    monkeypatch.chdir(other)
+    capsys.readouterr()
+    assert op('doctor', '--url', relay.url, '--reviewer', 'user') != 0
+    output = capsys.readouterr().out
+    assert 'Observation readiness: unavailable' in output
+    assert op('doctor', '--url', relay.url) != 0
+    capsys.readouterr()
+    assert op('doctor', '--url', relay.url, '--reviewer', 'user', '--project', str(repo)) == 0
+    output = capsys.readouterr().out
+    assert 'Remote observation evidence: available' in output
+    assert 'Observation readiness: unavailable' in output

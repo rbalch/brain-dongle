@@ -216,6 +216,12 @@ let
   dreamText = cDream.environment.etc."bdongle/config.toml".text;
   cServe = nixosServe.config;
   serveSvc = cServe.systemd.services.bdongle-serve;
+  changedServe = (nixosServe.extendModules {
+    modules = [{ services.bdongle-ingest = {
+      decisionUrl = "https://synthetic.example.test";
+      decisionModel = "synthetic-model";
+    }; }];
+  }).config;
   serveText = cServe.environment.etc."bdongle/config.toml".text;
   serveTop = lib.head (lib.splitString "[hosts." serveText);
   failingServeToken = cfg: lib.filter (a: lib.hasInfix "serve_token" a.message) (failing cfg);
@@ -566,6 +572,11 @@ in
     (t "serve unit Restart" (serveSvc.serviceConfig.Restart == "always" && serveSvc.serviceConfig.RestartSec == 10))
     (t "serve unit LoadCredential" (
       lib.toList serveSvc.serviceConfig.LoadCredential == [ "secrets:/etc/bdongle/synthetic-secrets.toml" ]))
+    (t "decision settings restart the receiver without embedding secrets" (
+      serveSvc.restartTriggers != changedServe.systemd.services.bdongle-serve.restartTriggers
+      && !(has "synthetic-secrets.toml" changedServe.environment.etc."bdongle/config.toml".text)
+      && lib.toList changedServe.systemd.services.bdongle-serve.serviceConfig.LoadCredential
+        == [ "secrets:/etc/bdongle/synthetic-secrets.toml" ]))
     (t "serve unit wantedBy multi-user" (lib.elem "multi-user.target" serveSvc.wantedBy))
     (t "serve unit after and wants postgres and network" (
       lib.all (u: lib.elem u serveSvc.after && lib.elem u serveSvc.wants) [ "postgresql.service" "network-online.target" ]))
