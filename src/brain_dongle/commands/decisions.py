@@ -7,7 +7,16 @@ from time import monotonic
 
 import psycopg
 
-from brain_dongle import config, db, decision_outcomes, decision_policy, decision_review, decision_scores, systemone
+from brain_dongle import (
+    config,
+    db,
+    decision_outcomes,
+    decision_policy,
+    decision_review,
+    decision_scores,
+    decision_screen,
+    systemone,
+)
 from brain_dongle.commands.show import clean
 from brain_dongle.decisions import APPROVAL_QUESTIONS, APPROVAL_STATE
 
@@ -61,7 +70,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     probe.add_argument('--show-request', action='store_true', help='print the synthetic request JSON')
     probe.set_defaults(handler=_run, health=False)
     listing = commands.add_parser('list', help='list observed decision cases')
-    listing.add_argument('--kind', choices=['approval'], required=True)
+    listing.add_argument('--kind', choices=['approval', 'screen'], required=True)
     listing.add_argument('--limit', type=int, default=10)
     listing.add_argument('--json', action='store_true')
     listing.set_defaults(handler=_inspect)
@@ -368,16 +377,32 @@ def _register_policy_commands(commands: argparse._SubParsersAction) -> None:
     replay.add_argument('--refresh', action='store_true', help='freeze a new cohort with current reviewed revisions')
     replay.set_defaults(handler=_policy_cli)
 
-    compare = commands.add_parser('compare', help='compare simulated runs on the same frozen cohort')
-    compare.add_argument('--runs', nargs=2, type=_positive, required=True, metavar=('A', 'B'))
+    compare = commands.add_parser(
+        'compare', help='compare approval replays or both models on the same gold screen inputs'
+    )
+    mode = compare.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--runs', nargs=2, type=_positive, metavar=('A', 'B'))
+    mode.add_argument('--kind', choices=['screen'])
+    compare.add_argument('--models', choices=['inkling,systemone'], help='models to compare on the gold screen')
+    compare.add_argument('--set', choices=['gold'], help='labeled episodes to use for the screen')
+    compare.add_argument('--policy', type=_positive, help='screen policy ID (default stock)')
     compare.add_argument('--json', action='store_true')
     compare.set_defaults(handler=_policy_cli)
 
-    score = commands.add_parser('score', help='score the latest completed replay against frozen reviewed answers')
-    score.add_argument('--kind', choices=['approval'], required=True)
+    score = commands.add_parser('score', help='score an approval replay or System One against gold screen labels')
+    score.add_argument('--kind', choices=['approval', 'screen'], required=True)
+    score.add_argument('--set', choices=['gold'], help='labeled episodes to use for the screen')
+    score.add_argument('--policy', type=_positive, help='screen policy ID (default stock)')
     score.add_argument('--misses', action='store_true', help='include case IDs and reasons for misses and errors')
     score.add_argument('--json', action='store_true')
     score.set_defaults(handler=_policy_cli)
+
+    screen = commands.add_parser('screen', help='change the policy used by nightly System One screening')
+    screen_actions = screen.add_subparsers(dest='screen_action', required=True)
+    enable = screen_actions.add_parser('enable', help='confirm a scored policy for dream with decision_screen enabled')
+    enable.add_argument('--policy', type=_positive, required=True, help='scored policy with a screen threshold')
+    screen_actions.add_parser('disable', help='confirm a return to the full Inkling screen')
+    screen.set_defaults(handler=_policy_cli)
 
 
 def _policy_render(row: dict) -> None:
@@ -473,6 +498,66 @@ def _policy_action(conn: psycopg.Connection, args: argparse.Namespace) -> None:
             print(f'Effective policy {args.id}')
 
 
+def _print_screen(report: dict, *, misses: bool, compare: bool) -> None:
+    print(f'Gold screen cohort {report["cohort_id"]}, missing {len(report["missing"])}')
+    if report['missing']:
+        print(f'  Missing episodes {", ".join(map(str, report["missing"]))}')
+    for model in report['models']:
+        counts = model['counts']
+        durable, durable_total = model['durable_recall']
+        pushback, pushback_total = model['pushback_recall']
+        durable_recall = f'{durable}/{durable_total}' if durable_total else 'unavailable'
+        pushback_recall = f'{pushback}/{pushback_total}' if pushback_total else 'unavailable'
+        print(
+            f'{model["provider"]} ({clean(model["model"])}), score {model["id"]}, policy {model["policy_id"]}, '
+            f'count {model["count"]}, none {counts["none"]}, remember {counts["remember"]}, '
+            f'pushback {counts["pushback"]}, unknown {model["unknown"]}, {model["elapsed_ms"]:.1f} ms'
+        )
+        print(f'  durable recall {durable_recall}, pushback recall {pushback_recall}')
+        if misses:
+            for case in model['misses']:
+                print(f'  {case["episode_id"]}: expected {case["expected"]}, predicted {case["choice"] or "unknown"}')
+    if compare:
+        print(f'disagreements {len(report["disagreements"])}')
+        for case in report['disagreements']:
+            print(f'  {case["episode_id"]}: Inkling {case["inkling"]}, System One {case["systemone"]}')
+
+
+def _screen_action(conn: psycopg.Connection, cfg: config.Config, args: argparse.Namespace) -> None:
+    previous = decision_policy.screen_activation_id(conn)
+    score_id = None
+    if args.screen_action == 'enable':
+        if cfg.decision_model is None:
+            raise decision_policy.PolicyError('decision_url and decision_model are required to enable screening')
+        score_id, threshold = decision_policy.screen_activation_run(conn, args.policy, cfg.decision_model)
+        print(
+            f'Enable nightly System One screening using policy {args.policy}, gold score {score_id}, '
+            f'model {clean(cfg.decision_model)} and P(none) threshold {threshold}.'
+        )
+    else:
+        print('Disable nightly System One screening and restore the full Inkling path for new episodes.')
+    if _ask('Type yes to confirm: ') != 'yes':
+        print('Change canceled.')
+        return
+    decision_policy.set_screen_activation(conn, score_id, previous)
+    if score_id is not None:
+        print('Nightly screen enabled. Dream also requires decision_screen = true in config.')
+    else:
+        print('Nightly screen disabled.')
+
+
+def _run_screen(conn: psycopg.Connection, cfg: config.Config, args: argparse.Namespace, *, compare: bool) -> None:
+    if args.set != 'gold':
+        raise decision_policy.PolicyError('screen evaluation requires --set gold')
+    if compare and args.models != 'inkling,systemone':
+        raise decision_policy.PolicyError('screen comparison requires --models inkling,systemone')
+    report = decision_screen.evaluate(conn, cfg, args.policy, compare=compare)
+    if args.json:
+        _json(report)
+    else:
+        _print_screen(report, misses=compare or args.misses, compare=compare)
+
+
 def _policy_cli(args: argparse.Namespace) -> int:
     try:
         cfg = config.load()
@@ -491,13 +576,23 @@ def _policy_cli(args: argparse.Namespace) -> int:
                         refresh=args.refresh,
                     )
                     print(f'Simulated run {run_id}')
+                case 'screen':
+                    _screen_action(conn, cfg, args)
+                case 'compare' if args.kind == 'screen':
+                    _run_screen(conn, cfg, args, compare=True)
+                case 'score' if args.kind == 'screen':
+                    _run_screen(conn, cfg, args, compare=False)
                 case 'compare':
+                    if args.models is not None or args.set is not None or args.policy is not None:
+                        raise decision_policy.PolicyError('--models, --set and --policy require --kind screen')
                     report = decision_scores.compare(conn, *args.runs)
                     if args.json:
                         print(json.dumps(report, ensure_ascii=True, default=str))
                     else:
                         _print_comparison(report)
                 case 'score':
+                    if args.set is not None or args.policy is not None:
+                        raise decision_policy.PolicyError('--set and --policy require --kind screen')
                     report = decision_scores.score(conn, args.kind, args.misses)
                     if args.json:
                         print(json.dumps(report, ensure_ascii=True, default=str))

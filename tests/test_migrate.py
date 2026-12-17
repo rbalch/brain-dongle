@@ -271,6 +271,23 @@ TYPES: dict[str, dict[str, str]] = {
         'file_version_id': 'bigint',
         'line': 'integer',
     },
+    'decision_screen_scores': {
+        'id': 'bigint',
+        'cohort_id': 'bigint',
+        'policy_id': 'bigint',
+        'provider': 'text',
+        'model': 'text',
+        'questions': 'jsonb',
+        'valid_count': 'integer',
+        'created_at': TS,
+    },
+    'decision_screen_activations': {'id': 'bigint', 'score_id': 'bigint', 'created_at': TS},
+    'decision_screen_skips': {
+        'episode_id': 'bigint',
+        'dream_model': 'text',
+        'dream_prompt_version': 'text',
+        'prediction_id': 'bigint',
+    },
     'pull_attempts': {
         'id': 'bigint',
         'host': 'text',
@@ -309,6 +326,7 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
     'decision_predictions': {('case_id',)},
     'decision_labels': {('case_id', 'source', 'id'), ('prior_id',)},
     'lesson_outcomes': {('serve_id', 'lesson_id', 'episode_id')},
+    'decision_screen_skips': {('prediction_id',)},
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
@@ -325,6 +343,9 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     'tool_calls': ('id',),
     'shell_commands': ('id',),
     'decision_labels': ('id',),
+    'decision_screen_scores': ('id',),
+    'decision_screen_activations': ('id',),
+    'decision_screen_skips': ('episode_id', 'dream_model', 'dream_prompt_version'),
 }
 
 

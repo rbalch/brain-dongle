@@ -243,3 +243,34 @@ def publish(
             'insert into decision_policy_activations (policy_id, run_id, action) values (%s, %s, %s)',
             (policy_id, run_id, action),
         )
+
+
+def screen_activation_run(conn: psycopg.Connection, policy_id: int, model: str) -> tuple[int, float]:
+    draft = validate(get(conn, policy_id)['draft'])
+    if 'screen' not in draft['thresholds']:
+        raise PolicyError('screen enable requires an explicit screen threshold')
+    row = conn.execute(
+        "select id from decision_screen_scores where policy_id = %s and provider = 'systemone' "
+        'and model = %s and valid_count > 0 order by id desc limit 1',
+        (policy_id, model),
+    ).fetchone()
+    if row is None:
+        raise PolicyError('screen enable requires a scored screen policy for the configured System One model')
+    return row[0], draft['thresholds']['screen']
+
+
+def screen_activation_id(conn: psycopg.Connection) -> int | None:
+    row = conn.execute('select id from decision_screen_activations order by id desc limit 1').fetchone()
+    return row[0] if row is not None else None
+
+
+def lock_screen_activation(conn: psycopg.Connection) -> None:
+    conn.execute("select pg_advisory_xact_lock(hashtextextended('decision_screen_activations' || current_schema(), 0))")
+
+
+def set_screen_activation(conn: psycopg.Connection, score_id: int | None, previous_activation: int | None) -> None:
+    with conn.transaction():
+        lock_screen_activation(conn)
+        if screen_activation_id(conn) != previous_activation:
+            raise PolicyError('screen activation changed during confirmation, try again')
+        conn.execute('insert into decision_screen_activations (score_id) values (%s)', (score_id,))
