@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 LAN = tuple(ipaddress.ip_network(value) for value in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'))
 TAILSCALE = ipaddress.ip_network('fd7a:115c:a1e0::/48')
 WARNING = (
-    'Warning: approval model transport uses plain LAN HTTP. Commands may include secrets; '
+    'Warning: approval model transport uses plain HTTP. Commands may include secrets; '
     'a forged answer could influence an automatic approval.'
 )
 
@@ -35,8 +35,10 @@ class Transport:
 
     def report(self) -> str:
         return (
-            WARNING
+            WARNING.replace('plain HTTP', 'plain LAN HTTP')
             if self.kind == 'lan'
+            else WARNING
+            if self.kind == 'insecure'
             else f'Approval model transport: {self.kind}' + (f' ({self.reason})' if self.reason else '')
         )
 
@@ -57,7 +59,9 @@ def _resolve(host: str, port: int, timeout: float) -> set[str]:
         return set()
 
 
-def classify(url: str | None, *, timeout: float = 2.0, peer: str | None = None) -> Transport:
+def classify(
+    url: str | None, *, timeout: float = 2.0, peer: str | None = None, allow_insecure: bool = False
+) -> Transport:
     blocked = Transport('blocked')
     ends_at = monotonic() + timeout
     if not url or any(c.isspace() or ord(c) < 32 or c in '\\?#@%' for c in url):
@@ -94,14 +98,17 @@ def classify(url: str | None, *, timeout: float = 2.0, peer: str | None = None) 
             parts.scheme == 'http'
             and isinstance(address, ipaddress.IPv6Address)
             and (address.ipv4_mapped or address in TAILSCALE)
+            and not allow_insecure
         ):
             return blocked
         if parts.scheme == 'https':
             kind = 'https'
         elif address.is_loopback and host == str(address):
             kind = 'loopback'
-        elif any(address in net for net in LAN):
+        elif any(address in net for net in LAN) and address not in TAILSCALE:
             kind = 'lan'
+        elif allow_insecure:
+            kind = 'insecure'
         else:
             return blocked
         pinned = f'[{address}]' if address.version == 6 else str(address)

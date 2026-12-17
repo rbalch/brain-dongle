@@ -18,7 +18,7 @@ from uuid import uuid4
 import httpx2
 import psycopg
 
-from brain_dongle import approval_gate, approval_rules, approval_transport, clicks, config, db, systemone
+from brain_dongle import approval_gate, approval_rules, clicks, config, db, systemone
 from brain_dongle import approval_hosts as hosts
 
 
@@ -98,7 +98,11 @@ def _doctor(conn: psycopg.Connection, host: str, url: str, reviewer: str | None,
     print(f'Last authenticated transport: {transport or "missing"}')
     trusted_transport = hosts.trusted_origin(url) and transport in ('https', 'loopback')
     print(f'Hook transport readiness: {"verified" if trusted_transport else "unavailable"}')
-    print(approval_transport.classify(cfg.decision_url, peer=cfg.approval_tailscale_peer).report())
+    model_transport = approval_gate.model_transport(cfg)
+    print(model_transport.report())
+    print(
+        f'Live model transport: {"eligible" if approval_gate.transport_ready(cfg, model_transport) else "unavailable"}'
+    )
     print(f'Project trust: {mode or "unverified"}')
     print(f'Reviewer evidence: {reviewer or "missing"} (operator report of actual fallback)')
     ready = enrolled and bool(version) and trusted_transport and mode in ('observe', 'live') and reviewer == 'user'
@@ -112,7 +116,7 @@ def _live_policy(cfg: config.Config, conn: psycopg.Connection, snapshot: dict[st
     if not approval_gate.proven(snapshot):
         raise ValueError('no proven Codex permission and human reviewer path; live mode unavailable')
     if not approval_gate.configured(cfg):
-        raise ValueError('live mode needs approval options and a verified loopback DGX tunnel')
+        raise ValueError('live mode needs approval options and an eligible model transport')
     active = approval_gate.policy_for(conn, cfg)
     if active is None:
         raise ValueError('live mode needs an active scored policy for the configured System One model')
@@ -137,11 +141,16 @@ def _trust_or_mode(cfg: config.Config, conn: psycopg.Connection, args: argparse.
         if hosts.project_mode(conn, host, project) is None:
             raise ValueError('trust this exact project before setting live mode')
         policy = _live_policy(cfg, conn, snapshot)
+        model_transport = approval_gate.model_transport(cfg)
+        if model_transport.kind in ('lan', 'insecure'):
+            print(model_transport.report())
         assert cfg.decision_url and cfg.decision_model
         try:
-            systemone.SystemOneClient(cfg.decision_url, cfg.decision_model, timeout=2).health()
+            systemone.SystemOneClient(
+                cfg.decision_url, cfg.decision_model, timeout=2, transport=model_transport
+            ).health()
         except systemone.SystemOneError:
-            raise ValueError('the configured DGX tunnel is unavailable') from None
+            raise ValueError('the configured model transport is unavailable') from None
     if not _confirmed():
         return 1
     with conn.transaction():

@@ -114,6 +114,22 @@ let
     decisionUrl = "http://model.test:8082";
     decisionModel = "synthetic-model";
   };
+  liveBase = {
+    serve = true;
+    approvals = true;
+    approvalClickEvidence = true;
+    approvalsLive = true;
+    decisionModel = "synthetic-model";
+  };
+  liveLan = decisionConfig (liveBase // {
+    decisionUrl = "http://192.168.1.2:8080";
+    allowInsecureApprovalTransport = true;
+  });
+  liveTls = decisionConfig (liveBase // { decisionUrl = "https://model.test:8080"; });
+  livePeer = decisionConfig (liveBase // {
+    decisionUrl = "http://model.test:8080";
+    approvalTailscalePeer = "synthetic-peer-a";
+  });
   clickEvidence = decisionConfig {
     approvals = true;
     approvalClickEvidence = true;
@@ -398,6 +414,14 @@ in
       && !has "approval_dgx_tunnel" configText && !has "approval_dgx_tunnel" clickEvidenceText))
     (t "live approvals require an authenticated DGX forward" (
       lib.any (a: has "approvalsLive" a.message) (failing (decisionConfig { approvalsLive = true; }))))
+    (t "insecure approval transport defaults off" (
+      !((builtins.fromTOML configText).allow_insecure_approval_transport or false)))
+    (t "insecure approval opt-in renders" (
+      (builtins.fromTOML liveLan.environment.etc."bdongle/config.toml".text).allow_insecure_approval_transport))
+    (t "live accepts explicit HTTP, verified TLS and selected peer" (
+      !(lib.any (a: has "approvalsLive" a.message) (failing liveLan))
+      && !(lib.any (a: has "approvalsLive" a.message) (failing liveTls))
+      && !(lib.any (a: has "approvalsLive" a.message) (failing livePeer))))
     (t "approvals enabled without credential material in public config" (
       has "approvals_enabled = true" approvalsText
       && !has "approval_token" approvalsText && !has "serve_token" approvalsText))

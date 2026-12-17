@@ -97,7 +97,8 @@ def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transpo
                     'from decision_policies where version = %s',
                     (case[0], cfg.decision_model, VERSION),
                 )
-            check = approval_gate.candidate(conn, cfg, host, snapshot, ends_at)
+            model_transport = approval_gate.model_transport(cfg, max(0, ends_at - monotonic()))
+            check = approval_gate.candidate(conn, cfg, host, snapshot, ends_at, transport=model_transport)
             questions = APPROVAL_QUESTIONS
             state = snapshot
             memory = []
@@ -117,12 +118,9 @@ def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transpo
             error = None
             try:
                 assert cfg.decision_url and cfg.decision_model
-                model_transport = approval_transport.classify(
-                    cfg.decision_url, timeout=max(0, ends_at - monotonic()), peer=cfg.approval_tailscale_peer
-                )
                 if model_transport.kind == 'blocked':
                     raise approval_transport.TransportBlocked(model_transport.report())
-                if model_transport.kind == 'lan':
+                if model_transport.kind in ('lan', 'insecure'):
                     logging.getLogger(__name__).warning(model_transport.report())
                 timeout = ends_at - monotonic()
                 answers = systemone.SystemOneClient(

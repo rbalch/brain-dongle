@@ -12,9 +12,12 @@ A preview, replay or score cannot run the proposed shell command.
 
 `decisions health` checks the model with a synthetic request and reports approval model
 transport separately. A healthy model can still have a blocked approval route. Approval
-scoring accepts verified HTTPS and numeric loopback HTTP. Private LAN HTTP is allowed
-for observation with a warning: commands may contain secrets and someone on the network
-could forge a prediction. LAN transport does not enable live approvals. The hook has its
+scoring accepts verified HTTPS, a verified Tailscale peer and numeric loopback HTTP.
+Private LAN HTTP is allowed for observation with a warning: commands may contain secrets
+and a forged answer could influence an automatic approval. Live use of loopback HTTP
+requires the tunnel attestation. Live use of plain HTTP requires an explicit opt-in:
+set `allowInsecureApprovalTransport` in NixOS or `allow_insecure_approval_transport`
+in TOML. Both default to false. The opt-in applies only to the configured HTTP origin. The hook has its
 own credential and transport checks. `approvals doctor` and `decisions status` also show
 the model route.
 
@@ -296,5 +299,5 @@ in the NixOS module, or `approval_tailscale_peer` in TOML, and set the model URL
 to the node's verified DNS name. A short name works when it matches that peer.
 The receiver checks the peer ID, address and route and binds the connection to
 `tailscale0`. Doctor reports a blocked route when verification fails. Other
-transports continue to work without this setting. Live approval still needs its
-separate proof and remains unavailable in this step.
+transports continue to work without this setting. Live approval still needs project trust, click evidence, a supported client and an active policy.
+The current Codex adapter does not provide the required proof, so requests stay manual.
