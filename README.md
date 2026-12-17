@@ -1,57 +1,236 @@
 # brain-dongle
 
-The code for **braindongle**, a personal continual-learning system: collect what Ryan and
-his agents do across every machine, distill it into lessons, and feed those lessons back to
-any agent (and, later, into local model training).
+<img src="docs/assets/braindongle-nix-zoom.png" alt="brain-dongle logo with a human face, a glowing green brain and a USB plug" align="right" width="240">
 
-Status: scaffold only. No application code yet. The first milestone is a nightly
-collector plus raw store; see "Where things are" below.
+**Switch coding agents without teaching them the same lessons all over again.**
 
-## How it fits together
+brain-dongle gives Claude Code, Codex, and pi a shared memory that runs on your own machines.
+A correction you make in Claude Code on your laptop can change how Codex starts work on
+your desktop a week later. No need to copy chat history or keep three sets of rules in sync.
 
-```
-every host ──nightly rsync──▶ brain-dongle (Postgres + pgvector, all non-LLM work)
-                                   │
-                                   ├─▶ MCP server, SessionStart hook, `bdongle` CLI
-                                   └─▶ DGX Spark over HTTP (reflection, training)
-```
+You can search past work by meaning, see exactly why an agent got a piece of advice,
+and test how well a local model predicts your decisions before letting it act for you.
 
-- **Sources (first):** Claude Code, pi and Codex transcripts; atuin shell history.
-- **Storage:** PostgreSQL 18 + pgvector on brain-dongle (`psql braindongle`), declared in
-  `~/code/nixos/hosts/brain-dongle/postgres.nix`. Raw files are kept forever; everything
-  derived can be rebuilt.
-- **Deployment:** brain-dongle pulls from each host over ssh as ryan, with ryan's own ssh
-  setup (ADR-0002); hosts install nothing. This repo's flake exports the NixOS module
-  `~/code/nixos` imports for pull and ingest on brain-dongle.
+The measure of success is simple. **Fewer repeat corrections.**
 
-## Getting started
+<br clear="right">
 
-Needs Nix with flakes, and direnv.
+[How it works](#how-it-works) · [Code-Ryan](#code-ryan) · [Try it](#try-it) · [Setup and upgrades](#setup-and-upgrades)
+
+## One lesson, three tools
+
+Imagine you're working on a billing service. Claude Code edits a generated client. You stop it.
+
+> Change the schema and regenerate the client. Hand edits disappear on the next build.
+
+A few days later, you catch pi doing the same thing. Over several sessions, the same
+correction keeps coming up. Each night, brain-dongle looks for patterns like this one.
+Once it has enough evidence, it can save a lesson for the billing repo.
+
+Next time you open Codex in that repo, it can start with a note like this one.
+
+> **Billing service** · Edit the schema, then regenerate the client. Never edit the generated files directly.
+
+Open an unrelated repo and that project rule stays out of the way.
+
+You can see which sessions taught the lesson, which agents received it, and whether you
+still had to step in. If the build changes, edit the lesson or retire it.
+
+## How it works
+
+### 1. Keep a searchable history
+
+One machine pulls Claude Code, Codex, and pi transcripts plus Atuin shell history over SSH.
+It reads the files in place, so collection needs no extra software running on your other
+machines. It keeps the originals in a private archive and indexes the work in PostgreSQL.
+
+Each request to an agent becomes an **episode**. It includes what you asked, the tools the
+agent used, what it answered, and any work it handed to other agents.
+Search for an error message or describe the problem in your own words. Filter by project
+or start date, or look for episodes where you denied a tool call or interrupted the agent.
+
+### 2. Turn repeated feedback into lessons
+
+The nightly job, called a **dream**, asks a local model to read new episodes and compare
+what it finds with existing lessons. It can add evidence to a lesson, flag a contradiction,
+or propose a new one.
+
+For automatic promotion, a lesson needs at least **three supporting episodes across two
+sessions and two days**. Repeating yourself three times in one chat doesn't count. A
+preference that applies everywhere needs evidence from two repos or an explicit statement
+that you want it everywhere. An optional second model pass checks the evidence itself.
+
+You can inspect the evidence, veto a bad lesson, or write your own wording. The model
+leaves hand edits alone.
+
+### 3. Give each session a useful start
+
+[Session hooks](hooks/README.md) give a new session up to ten lessons that fit its working
+directory. When an agent needs more, the [MCP server](hooks/MCP.md) lets it look up
+lessons, search earlier work, or queue a “remember this” note for the next dream.
+The hooks live in your user settings. Your projects need no extra files.
+
+### 4. Check what helped
+
+brain-dongle records which lessons each session received. It can then look for corrections
+that followed a lesson and cases where a useful lesson may have been missing. You can
+review the original exchange and decide whether the model got it right.
+
+An optional Slack bot reports failed jobs, silent hosts, and changes to lessons. You can
+also ask it for status without opening a terminal.
+
+## Code-Ryan
+
+**Can a local model learn which decisions you'd make?** Code-Ryan lets you test that
+question on your own past work before you give it any authority.
+
+- **Observe.** A Codex hook records a shell permission request and the model's prediction.
+  You still make the call. A prediction or a successful command never counts as your vote.
+- **Review.** Look at mistaken approvals first. See what the model knew at the time,
+  correct its answer, and replay a revised policy on the same cases without running the commands.
+- **Delegate selectively.** On a verified client in a trusted project, three matching
+  approvals can make the fourth request eligible for automatic approval. You can inspect
+  the exact rule, revoke it, or turn off all live approvals. Codex 0.178.0 lacks the
+  evidence needed to verify those clicks, so approvals stay manual there.
+- **Compare models.** Score models on the same reviewed examples. Test whether a faster
+  model can screen episodes for the nightly job or help judge evidence and merge lessons.
+- **Prepare training data.** Freeze reviewed examples, verify their sources and sharing
+  permissions, and export them to private local storage. The Spark readiness check
+  inspects the machine without starting a training run.
+
+See the [Code-Ryan walkthrough](docs/code-ryan-cli.md) for the commands and the
+[design](docs/specs/m5-code-ryan.md) for how approval rules and training sets work.
+
+## Where the data goes
+
+In Ryan's setup, a NixOS server runs the jobs, PostgreSQL 18 with pgvector, and the
+agent API. A DGX Spark runs the models over HTTP. The server needs no GPU. You can
+collect and search by keyword with the Spark offline.
+
+The archive keeps original files indefinitely so you can rebuild the index or try a
+different model later. **Treat the archive, database, and exports as private.**
+Approval observations keep the full command and description and send them to the
+configured model. The nightly decision recap sends only counts to Slack.
+
+## Try it
+
+On a configured server, run these from a project directory. The last command previews
+what the next session would see without logging the preview.
 
 ```bash
-direnv allow        # or: nix develop
-uv sync
-make check          # the single gate; must be green
+bdongle status
+bdongle search "generated client" --corrected --text-only
+bdongle episodes list --corrected --limit 5
+bdongle lessons list
+bdongle prime --cwd "$PWD" --dry-run
 ```
 
-`make help` lists every target.
-
-## How work happens
-
-Plan with `/planner` (on `develop`), which writes a spec to `docs/specs/` and task files to
-`tasks/`. Build with `/orchestrate tasks/<slug>`: worktree per task, acceptance tests first,
-two reviewers, one squashed PR per task. `make tasks` shows status from PR state.
-`AGENTS.md` is the contract for agents; `docs/governance-harness.md` explains the rules
-system.
-
-## Where things are
-
-| Path | What |
+| To inspect | Run |
 |---|---|
-| `../AGENTS.md`, `../docs/` | Project context, outside this repo: vision, decisions, architecture sketch, open questions, the brainstorm log |
-| `AGENTS.md` | Agent contract and working context for this repo |
-| `docs/specs/`, `docs/adr/` | Specs and decision records, written by the planner |
-| `governance/` | Decisions, generated rules view (`governance/views/RULES.md`) |
-| `controls/` | Executable checks that enforce the rules |
-| `src/brain_dongle/` | The package (CLI entry point will be `bdongle`) |
-| `flake.nix` | Dev shell, package, NixOS module |
+| Lessons agents received | `bdongle served` |
+| Notes agents asked to save | `bdongle remembered` |
+| How well the evidence judge did on your labels | `bdongle judge score --misses` |
+| Recent decisions and review queues | `bdongle decisions status --days 30` |
+| What happened after agents received lessons | `bdongle decisions outcomes` |
+| The next decision recap | `bdongle decisions recap --preview` |
+| Saved training sets | `bdongle train sets` |
+
+## Setup and upgrades
+
+### Explore the CLI
+
+With Nix flakes enabled, run the CLI without installing a service or connecting to a database.
+
+```bash
+nix run github:rbalch/brain-dongle/v0.8.0 -- --help
+```
+
+<details>
+<summary><strong>Set up a collector on NixOS</strong></summary>
+
+
+Add `braindongle.url = "github:rbalch/brain-dongle/v0.8.0";` to your flake inputs.
+Pass the input to your NixOS configuration and import its module. This example collects
+from the server itself and a laptop reachable via the service user's SSH config.
+
+```nix
+{ inputs, ... }: {
+  imports = [ inputs.braindongle.nixosModules.default ];
+
+  services.bdongle-ingest = {
+    enable = true;
+    user = "ryan";
+    hosts.desktop.pull = "local";
+    hosts.laptop.pull = "ssh://laptop";
+  };
+}
+```
+
+Use your own user and host names. Give the service user access to a local PostgreSQL
+database named `braindongle` with the `vector` extension enabled. The module installs
+`bdongle` and writes `/etc/bdongle/config.toml`. After rebuilding, run the migration
+below as the service user. Preview collection with `bdongle pull --all --dry-run`.
+
+By default, the server tries to pull hourly from 01:00 through 06:00 and ingests at
+03:00. With models configured, it embeds episodes at 04:00 and starts the dream at
+04:30. The dream yields to other users of the Spark and stops by 07:00.
+
+</details>
+
+### Upgrade an existing server
+
+Update the flake input and lock file, rebuild, then run these before using the new CLI.
+
+```bash
+bdongle --version
+bdongle db migrate
+bdongle status
+```
+
+The pull and ingest jobs also apply pending migrations. It's safe to repeat the command.
+If `status` reports a missing table such as `decision_screen_skips` after an upgrade,
+run `bdongle db migrate` before retrying.
+
+<details>
+<summary><strong>Connect models and agents</strong></summary>
+
+
+Add these settings under [`services.bdongle-ingest`](nix/nixos-ingest.nix) as needed.
+
+| Feature | Settings |
+|---|---|
+| Search by meaning | `embedUrl` and `embedModel` |
+| Nightly lessons | Add `llmUrl` and `llmModel` to the embedding setup |
+| Session hooks and MCP | `serve = true;` and a root-only `secretsFile` containing `serve_token` |
+| Decision model | `decisionUrl` and `decisionModel`. Use the server origin without `/v1` |
+| Nightly decision review | Enable `decisionNightly` with the dream and Decision model configured |
+| Approval observations | Enable `approvals` with the server and Decision model, then [enroll each host](hooks/README.md#codex-approval-observations) |
+
+Check the Decision model with a synthetic request before connecting a hook.
+
+```bash
+bdongle decisions health
+bdongle decisions probe --fixture approval --show-request
+```
+
+</details>
+
+<details>
+<summary><strong>Work on the code</strong></summary>
+
+
+From a checkout, use the Nix development shell. Tests expect a separate PostgreSQL
+database named `braindongle_test` with `vector` enabled. To use a different test database,
+set `BDONGLE_TEST_DATABASE_URL` to a database whose name ends in `_test`.
+
+```bash
+nix develop
+uv sync
+make check
+```
+
+</details>
+
+Browse the [specs](docs/specs/), [design decisions](docs/adr/), and
+[project checks](docs/governance-harness.md). [AGENTS.md](AGENTS.md) describes how
+coding agents work in this repo.
