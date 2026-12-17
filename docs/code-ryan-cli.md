@@ -27,6 +27,7 @@ Set `decision_url` to the DGX base URL in private config, and `decision_model` t
 root-only secret store. Use the released CLI against the matching migrated schema.
 
 ```sh
+bdongle approvals setup --preview
 bdongle db migrate
 bdongle decisions health
 bdongle decisions probe --fixture approval --show-request
@@ -39,6 +40,14 @@ bdongle approvals test --host demo --fixture human-clicks
 bdongle decisions list --kind approval --limit 10
 bdongle decisions show 42
 ```
+
+Run preview from the project checkout before making changes. It detects the local host and
+Git scope, checks the selected Codex config, credential, database, receiver and model, and
+lists proposed hooks and blockers. The unauthenticated receiver probe sends an empty request.
+A 404 with approvals enabled may mean the running service has stale settings; check the
+deployed service before drawing a conclusion. The model route report predicts eligibility;
+it does not prove the reviewer or permission path. Preview makes no edits. Use explicit
+`--host`, `--client`, `--credential-file` and `--url` when inspecting another setup.
 
 Health checks `/health`, sends the same synthetic request as probe and verifies the model. It displays
 the fixed deployment limits, endpoint status and elapsed time. Probe prints the request and full

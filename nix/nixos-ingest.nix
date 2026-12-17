@@ -494,6 +494,7 @@ in
     (lib.mkIf (cfg.serve && cfg.secretsFile != null) {
       systemd.services.bdongle-serve = {
         description = "braindongle serve daemon (/prime and MCP)";
+        restartTriggers = [ config.environment.etc."bdongle/config.toml".source ];
         path = lib.optionals (cfg.approvalTailscalePeer != null) [ pkgs.tailscale pkgs.iproute2 ];
         wantedBy = [ "multi-user.target" ];
         after = [ "postgresql.service" "network-online.target" ];
