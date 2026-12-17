@@ -8,7 +8,7 @@ from time import monotonic
 import psycopg
 
 from brain_dongle import (
-    approval_transport,
+    approval_gate,
     config,
     db,
     decision_extract,
@@ -48,7 +48,7 @@ def _run(args: argparse.Namespace) -> int:
         return _error(str(exc))
     if args.health:
         elapsed = (monotonic() - start) * 1000
-        transport = approval_transport.classify(cfg.decision_url, peer=cfg.approval_tailscale_peer)
+        transport = approval_gate.model_transport(cfg)
         origin = cfg.decision_url if transport.kind != 'blocked' else 'model'
         print(
             f'{origin} model={clean(cfg.decision_model)} status=ok elapsed={elapsed:.1f} ms\n'
@@ -311,7 +311,7 @@ def _history(conn: psycopg.Connection, case_id: int, as_json: bool) -> None:
 def _status(conn: psycopg.Connection, days: int, as_json: bool, *, nightly: bool, cfg: config.Config) -> None:
     report = decision_review.status(decision_review.cases(conn, days=days), days)
     report['nightly'] = decision_night.status(conn, enabled=nightly)
-    report['model_transport'] = approval_transport.classify(cfg.decision_url, peer=cfg.approval_tailscale_peer).report()
+    report['model_transport'] = approval_gate.model_transport(cfg).report()
     report['hook_transport'] = 'checked separately for each observation'
     if as_json:
         _json(report)
