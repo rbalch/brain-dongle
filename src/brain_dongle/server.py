@@ -1,5 +1,6 @@
 """The braindongle HTTP app: `/prime` for session hooks, and the MCP endpoint, behind one bearer token."""
 
+import hashlib
 import hmac
 import json
 from dataclasses import dataclass, field
@@ -16,7 +17,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from brain_dongle import approval_hosts, db, decisions, embed, mcptools, prime
+from brain_dongle import approval_hosts, clicks, db, decisions, embed, mcptools, prime
 from brain_dongle.config import Config
 
 TOOLS = ('claude', 'codex', 'pi')
@@ -115,7 +116,7 @@ class BearerAuth:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
             scope['type'] == 'lifespan'
-            or (scope['type'] == 'http' and scope['path'] == '/approve' and scope['method'] == 'POST')
+            or (scope['type'] == 'http' and scope['path'] in ('/approve', clicks.ROUTE) and scope['method'] == 'POST')
             or self._allowed(scope)
         ):
             await self.app(scope, receive, send)
@@ -200,9 +201,16 @@ def _approval_host(cfg: Config, token: str) -> str | None:
         return approval_hosts.authenticate(conn, token)
 
 
-def _approve_route(cfg: Config, master_token: Secret) -> Any:
+def _record_click(cfg: Config, host: str, token: str, event: dict[str, Any]) -> bool:
+    with db.connect(cfg.database_url, connect_timeout=DB_TIMEOUT_S) as conn:
+        conn.execute(f'set statement_timeout = {DB_TIMEOUT_S * 1000}')
+        return clicks.authenticated_record(conn, host, token, event)
+
+
+def _approve_route(cfg: Config, master_token: Secret, *, evidence: bool = False) -> Any:
     async def handler(request: Request) -> Response:
-        if not cfg.approvals_enabled or not cfg.decision_url or not cfg.decision_model:
+        available = cfg.approval_click_evidence if evidence else bool(cfg.decision_url and cfg.decision_model)
+        if not cfg.approvals_enabled or not available:
             return PlainTextResponse('not found', status_code=404)
         peer = request.client
         if request.scope['scheme'] == 'https':
@@ -236,8 +244,26 @@ def _approve_route(cfg: Config, master_token: Secret) -> Any:
             return PlainTextResponse('invalid request', status_code=400)
         if not isinstance(payload, dict):
             return PlainTextResponse('invalid request', status_code=400)
-        if 'host' in payload and payload['host'] != host:
+        if (evidence or 'host' in payload) and payload.get('host') != host:
             return PlainTextResponse('forbidden', status_code=403)
+        if evidence:
+            payload.pop('host')
+            event = clicks.parse(payload)
+            if (
+                event is None
+                or event['kind'] == 'permission_request'
+                or any(
+                    isinstance(value, str)
+                    and (not _storable(value) or token in value or (master_token.value and master_token.value in value))
+                    for value in event.values()
+                )
+            ):
+                return PlainTextResponse('invalid evidence', status_code=400)
+            try:
+                recorded = await run_in_threadpool(_record_click, cfg, host, token, event)
+            except psycopg.Error:
+                return PlainTextResponse('database unavailable', status_code=503)
+            return JSONResponse({}) if recorded else PlainTextResponse('unauthorized', status_code=401)
         required = ('request_id', 'session_id', 'turn_id', 'cwd', 'command', 'time', 'tool')
         project_fields = {'project', 'git_common_dir', 'git_remote'}
         allowed = {*required, 'description', 'host', 'codex_version', *project_fields}
@@ -262,6 +288,19 @@ def _approve_route(cfg: Config, master_token: Secret) -> Any:
                 raise ValueError
         except (ValueError, OverflowError):
             return PlainTextResponse('invalid request', status_code=400)
+        if cfg.approval_click_evidence and 'codex_version' in payload:
+            evidence_fields = {key: payload[key] for key in (*clicks.SCOPE, 'time') if key in payload}
+            event = {
+                **evidence_fields,
+                'kind': 'permission_request',
+                'event_id': hashlib.sha256(payload['request_id'].encode()).hexdigest(),
+                'version': payload['codex_version'],
+            }
+            try:
+                await run_in_threadpool(_record_click, cfg, host, token, event)
+            except psycopg.Error:
+                # An evidence write failure must not prevent the private observation.
+                pass
         try:
             accepted = await run_in_threadpool(decisions.observe, cfg, payload, host, token, transport)
         except psycopg.Error:
@@ -280,6 +319,7 @@ def build_app(cfg: Config, token: str) -> Starlette:
     mcp.custom_route('/prime', methods=['POST'])(_prime_route(cfg))
     secret = Secret(token)
     mcp.custom_route('/approve', methods=['POST'])(_approve_route(cfg, secret))
+    mcp.custom_route(clicks.ROUTE, methods=['POST'])(_approve_route(cfg, secret, evidence=True))
     # The token is the guard, so the DNS-rebinding Host check is off: clients use brain-dongle:8765 over the tailnet.
     app = mcp.streamable_http_app(transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
     app.add_middleware(BearerAuth, token=secret)

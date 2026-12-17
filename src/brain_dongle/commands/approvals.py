@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,7 +19,7 @@ import httpx2
 import psycopg
 
 from brain_dongle import approval_hosts as hosts
-from brain_dongle import config, db
+from brain_dongle import clicks, config, db
 
 
 def _enroll(conn: psycopg.Connection, host: str, path: Path) -> None:
@@ -38,14 +40,20 @@ def _enroll(conn: psycopg.Connection, host: str, path: Path) -> None:
     print('Keep mode 0600 on the enrolled host. Run approvals setup there.')
 
 
-def _setup(host: str, path: Path, url: str) -> None:
+def _setup(host: str, path: Path, url: str, click_evidence: bool) -> None:
     if not hosts.trusted_origin(url):
         raise ValueError('transport must use HTTPS or a numeric loopback address')
     if not path.is_absolute():
         raise ValueError('credential file must use an absolute path')
     exe = shutil.which('bdongle')
     command = [str(Path(exe).absolute())] if exe else [sys.executable, '-m', 'brain_dongle.cli']
-    flags = [f'BDONGLE_APPROVAL_HOST={host}', f'BDONGLE_APPROVAL_TOKEN_FILE={path}', f'BDONGLE_APPROVAL_URL={url}']
+    flags = [
+        f'BDONGLE_APPROVAL_HOST={host}',
+        f'BDONGLE_APPROVAL_TOKEN_FILE={path}',
+        f'BDONGLE_APPROVAL_URL={url}',
+    ]
+    if click_evidence:
+        flags.append('BDONGLE_APPROVAL_EVIDENCE=1')
     hook = {
         'matcher': 'Bash',
         'hooks': [
@@ -56,11 +64,25 @@ def _setup(host: str, path: Path, url: str) -> None:
     print(json.dumps({'hooks': {'PreToolUse': [hook], 'PermissionRequest': [hook]}}, indent=2))
     print('Set approvals_reviewer = "user" in ~/.codex/config.toml where policy permits.')
     print('Use /hooks in Codex to review and trust these entries. Check the actual fallback in a synthetic prompt.')
+    print(f'Optional local decision evidence probe for {clicks.VERSION}. Click voting is unavailable.')
+    if not click_evidence:
+        print('Run setup with --click-evidence to add PreToolUse evidence delivery to the hook settings.')
+    print('Start the filter on this host before Codex:')
+    print(
+        shlex.join([*command, 'approvals', 'telemetry', '--host', host, '--credential-file', str(path), '--url', url])
+    )
+    print('For the synthetic probe, merge these settings into your user-level Codex config:')
+    print('[otel]')
+    print('log_user_prompt = false')
+    print('trace_exporter = "none"')
+    print('metrics_exporter = "none"')
+    print('exporter = { otlp-http = { endpoint = "http://127.0.0.1:4318/v1/logs", protocol = "json", headers = {} } }')
     _cleanup(host, path)
 
 
 def _cleanup(host: str, path: Path) -> None:
     print(f'To clean up {host}, remove the two bdongle approval hook entries from ~/.codex/hooks.json.')
+    print('Stop the local approvals telemetry filter and remove its exporter from ~/.codex/config.toml.')
     print(f'Remove the host credential at {str(path)!r} on the enrolled host and any transfer copies.')
 
 
@@ -80,7 +102,8 @@ def _doctor(conn: psycopg.Connection, host: str, url: str, reviewer: str | None)
     print(f'Reviewer evidence: {reviewer or "missing"} (operator report of actual fallback)')
     ready = enrolled and bool(version) and trusted_transport and mode == 'observe' and reviewer == 'user'
     print(f'Observation readiness: {"ready" if ready else "unavailable"}')
-    print('Click matching and live mode unavailable.')
+    print(f'Click evidence: unavailable ({clicks.evidence_status(conn, host)}). Keep decisions manual.')
+    print('Live mode unavailable.')
     return 0 if ready else 1
 
 
@@ -134,10 +157,13 @@ def _operator(args: argparse.Namespace) -> int:
     path = args.credential_file or hosts.credential_path(args.host)
     try:
         if args.action == 'setup':
-            _setup(args.host, path, args.url)
+            _setup(args.host, path, args.url, args.click_evidence)
             return 0
         cfg = config.load()
         with db.connect(cfg.database_url, connect_timeout=2) as conn:
+            if args.action == 'test':
+                clicks.demo(conn, args.host)
+                return 0
             if args.action == 'doctor':
                 return _doctor(conn, args.host, args.url, args.reviewer)
             if args.action in ('trust', 'mode'):
@@ -182,16 +208,17 @@ def _installed_version() -> str | None:
     return version if hosts.CODEX_VERSION.fullmatch(version) else None
 
 
-async def _deliver(url: str, token: str, payload: dict[str, str]) -> None:
+async def _deliver(url: str, token: str, payload: dict[str, str]) -> bool:
     headers = {'Authorization': f'Bearer {token}'}
     async with httpx2.AsyncClient(trust_env=False, follow_redirects=False) as client:
         for _ in range(2):
             try:
                 async with asyncio.timeout(0.8), client.stream('POST', url, headers=headers, json=payload) as response:
                     if response.status_code not in (502, 503, 504):
-                        return
+                        return response.is_success
             except (TimeoutError, httpx2.TransportError):
                 continue
+    return False
 
 
 def _hook(_: argparse.Namespace) -> int:
@@ -202,8 +229,13 @@ def _hook(_: argparse.Namespace) -> int:
         event = json.loads(raw)
         if not isinstance(event, dict) or event.get('tool_name') != 'Bash':
             return 0
-        # PreToolUse does not prove an approval happened. CR-04 adds call matching.
-        if event.get('hook_event_name') != 'PermissionRequest':
+        name = event.get('hook_event_name')
+        if name == 'PreToolUse':
+            if os.environ.get('BDONGLE_APPROVAL_EVIDENCE') != '1' or event.get('review_only'):
+                return 0
+            if event.get('tool_target_is_remote') or event.get('parent_tool_use_id'):
+                return 0
+        elif name != 'PermissionRequest':
             return 0
         host = os.environ['BDONGLE_APPROVAL_HOST']
         url = os.environ.get('BDONGLE_APPROVAL_URL', hosts.DEFAULT_URL)
@@ -240,11 +272,85 @@ def _hook(_: argparse.Namespace) -> int:
         project = hosts.discover_project(payload['cwd'])
         if project:
             payload.update(project.fields())
-        if version:
-            payload['codex_version'] = version
-        asyncio.run(_deliver(url.rstrip('/') + '/approve', token, payload))
+        if name == 'PermissionRequest':
+            if version:
+                payload['codex_version'] = version
+            asyncio.run(_deliver(url.rstrip('/') + '/approve', token, payload))
+        elif version:
+            pre = {key: payload[key] for key in ('host', *clicks.SCOPE, 'time') if key in payload}
+            pre.update(kind='pre_tool_use', version=version, event_id=payload['request_id'])
+            call = event.get('tool_use_id')
+            if isinstance(call, str) and call:
+                pre['call_id'] = call
+                identity = json.dumps([pre['session_id'], pre['turn_id'], call]).encode()
+                pre['event_id'] = hashlib.sha256(identity).hexdigest()
+            asyncio.run(_deliver(url.rstrip('/') + clicks.ROUTE, token, pre))
     except (KeyError, OSError, ValueError, RecursionError, httpx2.HTTPError, httpx2.InvalidURL):
         pass
+    return 0
+
+
+def _telemetry(args: argparse.Namespace) -> int:
+    host, url = args.host, args.url
+    credential = args.credential_file or hosts.credential_path(host)
+    if not hosts.HOST.fullmatch(host) or not hosts.trusted_origin(url) or not credential.is_absolute():
+        print('bdongle approvals: use an enrolled host, trusted URL and absolute credential path', file=sys.stderr)
+        return 1
+
+    async def forward(items: list[dict[str, str]]) -> bool:
+        # Bound the whole batch. Successful rows tolerate retries after a partial delivery.
+        try:
+            async with asyncio.timeout(4):
+                for item in items:
+                    if not await _deliver(url.rstrip('/') + clicks.ROUTE, token, {**item, 'host': host}):
+                        return False
+        except TimeoutError:
+            return False
+        return True
+
+    class Logs(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            if self.path != '/v1/logs':
+                self.send_error(404)
+                return
+            if self.headers.get_content_type() != 'application/json' or self.headers.get('Content-Encoding'):
+                self.send_error(415)
+                return
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 1024 * 1024:
+                    self.send_error(413)
+                    return
+                self.connection.settimeout(3)
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise TypeError
+                items = list(hosts.filter_codex_decisions(data))
+            except (OSError, OverflowError, ValueError, TypeError, RecursionError):
+                self.send_error(400)
+                return
+            if not asyncio.run(forward(items)):
+                self.send_error(503)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{}')
+
+        def log_message(self, format: str, *args: object) -> None:
+            # Request lines and exporter data stay off stdout and stderr.
+            pass
+
+    try:
+        token = hosts.read_credential(credential)
+        with HTTPServer(('127.0.0.1', args.port), Logs) as receiver:
+            print(f'http://127.0.0.1:{receiver.server_port}/v1/logs', flush=True)
+            receiver.serve_forever()
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, ValueError, OverflowError):
+        print('bdongle approvals: could not read the private credential or start the local filter', file=sys.stderr)
+        return 1
     return 0
 
 
@@ -258,6 +364,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         'trust': 'trust the Git identity reported by an enrolled host',
         'mode': 'enable observation mode for a trusted project',
         'remove': 'revoke a host credential and print cleanup steps',
+        'test': 'run the isolated synthetic human-click evidence fixture',
     }
     for action, description in descriptions.items():
         cmd = actions.add_parser(action, help=description, description=description)
@@ -273,6 +380,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             )
         if action == 'setup':
             cmd.add_argument('--client', required=True, choices=['codex'])
+            cmd.add_argument(
+                '--click-evidence', action='store_true', help='enable PreToolUse delivery in the printed settings'
+            )
         if action == 'doctor':
             cmd.add_argument(
                 '--reviewer', choices=['user', 'auto_review'], help='actual fallback seen in a manual probe'
@@ -281,5 +391,14 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             cmd.add_argument('--project', required=True, help='canonical Git worktree path reported by that host')
         if action == 'mode':
             cmd.add_argument('observation_mode', choices=['observe'])
+        if action == 'test':
+            cmd.add_argument('--fixture', required=True, choices=['human-clicks'], help='synthetic fixture to run')
     hook = actions.add_parser('hook', help='send a private observation from a trusted user-level Codex hook')
     hook.set_defaults(handler=_hook)
+
+    telemetry = actions.add_parser('telemetry', help='filter local Codex OTLP logs down to decision fields')
+    telemetry.add_argument('--host', required=True, help='name of the enrolled personal host')
+    telemetry.add_argument('--credential-file', type=Path, help='absolute path to the private host credential file')
+    telemetry.add_argument('--url', default=hosts.DEFAULT_URL, help='HTTPS or loopback daemon URL')
+    telemetry.add_argument('--port', type=int, default=4318, help='port on 127.0.0.1 (default: 4318)')
+    telemetry.set_defaults(handler=_telemetry)

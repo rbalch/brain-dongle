@@ -64,6 +64,7 @@ class Config:
     serve_port: int = 8765
     hosts: dict[str, HostConfig] = field(default_factory=dict)
     approvals_enabled: bool = False
+    approval_click_evidence: bool = False
     decision_url: str | None = None
     decision_model: str | None = None
 
@@ -172,6 +173,7 @@ def load(path: Path | None = None) -> Config:
             'llm_url',
             'llm_model',
             'approvals_enabled',
+            'approval_click_evidence',
             'decision_url',
             'decision_model',
             'judge',
@@ -217,6 +219,9 @@ def load(path: Path | None = None) -> Config:
     approvals_enabled = data.get('approvals_enabled', False)
     if type(approvals_enabled) is not bool:
         raise ValueError('config key approvals_enabled must be true or false')
+    approval_click_evidence = data.get('approval_click_evidence', False)
+    if type(approval_click_evidence) is not bool:
+        raise ValueError('config key approval_click_evidence must be true or false')
     judge = data.get('judge', defaults.judge)
     if type(judge) is not bool:
         raise ValueError(f'config key judge must be true or false, got {judge!r}')
@@ -240,6 +245,7 @@ def load(path: Path | None = None) -> Config:
         llm_url=llm_url or None,
         llm_model=llm_model or None,
         approvals_enabled=approvals_enabled,
+        approval_click_evidence=approval_click_evidence,
         decision_url=decision_url,
         decision_model=decision_model,
         judge=judge,

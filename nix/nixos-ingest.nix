@@ -75,6 +75,9 @@ let
   + lib.optionalString cfg.approvals ''
     approvals_enabled = true
   ''
+  + lib.optionalString (cfg.approvals && cfg.approvalClickEvidence) ''
+    approval_click_evidence = true
+  ''
   + lib.optionalString cfg.judge ''
     judge = true
   ''
@@ -121,6 +124,7 @@ in
       description = "Model name sent to the LLM server. Set together with llmUrl.";
     };
     approvals = lib.mkEnableOption "observation-only approval requests from separately enrolled personal hosts";
+    approvalClickEvidence = lib.mkEnableOption "accept filtered Codex click evidence on the existing observation service";
     decisionUrl = lib.mkOption {
       type = lib.types.nullOr decisionOrigin;
       default = null;
@@ -242,6 +246,10 @@ in
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
     assertions = [
+      {
+        assertion = !cfg.approvalClickEvidence || cfg.approvals;
+        message = "services.bdongle-ingest.approvalClickEvidence requires approvals.";
+      }
       {
         assertion = (cfg.decisionUrl == null) == (cfg.decisionModel == null);
         message = "services.bdongle-ingest.decisionUrl and decisionModel must be set together.";

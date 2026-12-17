@@ -83,6 +83,13 @@ let
     decisionUrl = "http://127.0.0.1:8082";
     decisionModel = "synthetic-model";
   };
+  clickEvidence = decisionConfig {
+    approvals = true;
+    approvalClickEvidence = true;
+    decisionUrl = "http://127.0.0.1:8082";
+    decisionModel = "synthetic-model";
+  };
+  clickEvidenceText = clickEvidence.environment.etc."bdongle/config.toml".text;
   approvalsText = approvals.environment.etc."bdongle/config.toml".text;
   nixosEmbedTime = nixosEmbed.extendModules {
     modules = [{ services.bdongle-ingest.embedTime = "05:30"; }];
@@ -325,6 +332,12 @@ in
     (t "approvals enabled without credential material in public config" (
       has "approvals_enabled = true" approvalsText
       && !has "approval_token" approvalsText && !has "serve_token" approvalsText))
+    (t "click evidence off for ordinary observation" (
+      !has "approval_click_evidence" configText && !has "approval_click_evidence" approvalsText))
+    (t "click evidence uses the existing service" (
+      has "approval_click_evidence = true" clickEvidenceText
+      && !has "approval_token" clickEvidenceText && !has "serve_token" clickEvidenceText
+      && !lib.any (name: has "telemetry" name) (builtins.attrNames clickEvidence.systemd.services)))
     (t "decision keys omitted when unset" (!has "decision_url" configText && !has "decision_model" configText))
     (t "decision config rejects partial or malformed values" (
       let invalid = attrs:
