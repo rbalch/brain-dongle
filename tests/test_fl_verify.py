@@ -88,7 +88,8 @@ def test_walkthrough(
     assert credential.is_file() and (codex / 'hooks.json').is_file()
     assert status != 0
     pending = ''.join(context for context, _ in prompts) + capsys.readouterr().out
-    print(pending)
+    with capsys.disabled():
+        print(pending)
     assert 'pending' in pending.lower()
     marker_match = re.search(r'brain-dongle approval test ([A-Za-z0-9_-]+)', pending)
     assert marker_match is not None
@@ -116,6 +117,8 @@ def test_walkthrough(
     before_confirmations = len(prompts)
     assert cli.main(args) == 0
     completed = ''.join(context for context, _ in prompts[before_confirmations:]) + capsys.readouterr().out
+    assert 'Run `printf ' not in completed
+    assert str(project) in completed and 'example.test/org/demo' in completed
     confirmations = prompts[before_confirmations:]
     assert any(reply == 'user' for _, reply in confirmations)
     assert sum(reply == 'yes' for _, reply in confirmations) >= 2
@@ -123,6 +126,7 @@ def test_walkthrough(
     print(completed)
     assert 'scored' in completed.lower() and 'observe' in completed.lower()
     assert 'ready' in completed.lower() and 'live' in completed.lower()
+    assert 'does not prove' in completed.lower() and 'human' in completed.lower()
     assert credential.read_text().strip() not in completed
     row = db.execute('select probabilities, error from decision_predictions').fetchone()
     assert row is not None and row[0] and row[1] is None
@@ -371,6 +375,10 @@ def test_delayed_prediction_is_pending_until_final(
             time.sleep(0.01)
         assert any(method == 'POST' for method, _, _ in fake.requests)
         assert cli.main(install[2]) != 0
+        pending = capsys.readouterr().out
+        assert 'waiting' in pending.lower() and 'scor' in pending.lower()
+        assert 'no need to send' in pending.lower()
+        assert 'Run `printf ' not in pending
         assert db.execute('select count(*) from approval_projects').fetchone() == (0,)
     finally:
         fake.release.set()

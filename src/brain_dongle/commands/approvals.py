@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -12,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tomllib
+from contextlib import redirect_stdout
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -236,16 +238,54 @@ def _local_setup(args: argparse.Namespace) -> int:
     path = args.credential_file or hosts.credential_path(host)
     if not hosts.HOST.fullmatch(host) or not path.is_absolute() or not hosts.trusted_origin(args.url):
         raise ValueError('invalid host, credential path or receiver URL')
-    approval_setup.preview(host, path, args.url, _installed_version())
+    checks: dict[str, bool] = {}
+    terminal = sys.stdout.isatty()
+
+    class Report(io.StringIO):
+        def isatty(self) -> bool:
+            return terminal
+
+    report = Report()
+    with redirect_stdout(report):
+        approval_setup.preview(host, path, args.url, _installed_version(), checks=checks)
+    approval_setup.heading('Setup summary')
+    if checks.get('receiver') and checks.get('model'):
+        approval_setup.status('Ready', 'receiver and model responded')
+    else:
+        if checks.get('receiver'):
+            approval_setup.status('Ready', 'receiver responded')
+        if checks.get('model'):
+            approval_setup.status('Ready', 'model responded')
+    blocked = [name for name in ('receiver', 'model', 'enabled', 'project') if not checks.get(name)]
+    if blocked:
+        approval_setup.status('Blocked', ', '.join(blocked))
+        count = len(blocked)
+        print(f'{count} check{"s" if count != 1 else ""} need{"s" if count == 1 else ""} action.')
+    elif checks.get('installed') and checks.get('credential'):
+        approval_setup.status('Needs action', '1 verification check remains')
+    else:
+        choices = 1 if checks.get('override') else 2
+        approval_setup.status(
+            'Needs action', f'{choices} installation choice{"s" if choices != 1 else ""} before verification'
+        )
+    print(report.getvalue(), end='')
     if not sys.stdin.isatty():
         print('Interactive confirmation requires a terminal; no changes made.')
         return 1
     cfg = config.load()
-    receiver_ok = approval_setup._receiver(args.url, cfg.approvals_enabled)
-    model_ok = approval_setup._model(cfg)
+    receiver_ok = checks.get('receiver', False)
+    model_ok = checks.get('model', False)
     project = hosts.discover_project(str(Path.cwd()))
     if not receiver_ok or not model_ok or not cfg.approvals_enabled or project is None:
-        print('Setup blocked by service checks or project identity.')
+        approval_setup.status('Blocked', 'Setup cannot continue until the failed check is fixed.')
+        if not receiver_ok:
+            print('Next action: check the receiver URL and service, then retry setup.')
+        elif not cfg.approvals_enabled:
+            print('Next action: enable approvals_enabled in the effective settings, then retry setup.')
+        elif not model_ok:
+            print('Next action: check decision_url, decision_model and model service, then retry setup.')
+        else:
+            print('Next action: run setup from the intended Git checkout.')
         return 1
     codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
     protected = (Path(project.root).resolve(), Path(project.common_dir).resolve())
@@ -278,13 +318,18 @@ def _local_setup(args: argparse.Namespace) -> int:
         if enrolled:
             print('Codex hooks and enrollment already match; resuming verification.')
             return approval_verify.verify(cfg, host, path, args.url, codex, project)
-    print('Capture may include sensitive commands before Codex trusts the hooks. User settings apply globally.')
+    approval_setup.heading('Proposed changes')
+    print('Install user-wide hooks and enroll this host; setup will then verify delivery.')
+    print('Commands and descriptions go to the receiver and model and can contain secrets.')
+    print('Capture may start before project trust. User settings apply globally.')
+    print('Next action: confirm installation in this terminal.')
     if not _confirmed():
         return 1
     reviewer = False
     if project_override:
         print('Project auto_review overrides the user setting. Use a session override to select user review.')
     else:
+        print('The user-wide reviewer setting requests manual review; setup will check the result.')
         print('Set the global approvals reviewer to user?')
         reviewer = _confirmed()
     changes = codex_setup.prepare(codex, host, path, args.url, reviewer)
@@ -736,7 +781,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     actions = parser.add_subparsers(dest='action', required=True)
     descriptions = {
         'enroll': 'create a private observation credential for a personal host',
-        'setup': 'print Codex user-level observation hook setup',
+        'setup': 'install and verify local Codex hooks, or preview the changes',
         'doctor': 'check host, project and observation readiness',
         'trust': 'trust the Git identity reported by an enrolled host',
         'mode': 'set observe or live mode for a trusted project',
@@ -757,7 +802,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             )
         if action == 'setup':
             cmd.add_argument('--client', choices=['codex'])
-            cmd.add_argument('--preview', action='store_true', help='inspect local setup without edits')
+            cmd.add_argument('--preview', action='store_true', help='inspect checks and proposed hooks without edits')
             cmd.add_argument('--print-only', action='store_true', help='print scripted hook settings without edits')
             cmd.add_argument(
                 '--click-evidence', action='store_true', help='enable PreToolUse delivery in the printed settings'

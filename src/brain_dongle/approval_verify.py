@@ -13,7 +13,7 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import approval_gate, approval_hosts, approval_rules, codex_setup, config, db
+from brain_dongle import approval_gate, approval_hosts, approval_rules, approval_setup, codex_setup, config, db
 
 WAIT_SECONDS = 2.0
 
@@ -199,14 +199,21 @@ def verify(cfg: config.Config, host: str, path: Path, url: str, codex: Path, pro
         ):
             print(f'Captured case {case[0]}; scored prediction available (abstain).')
             print('Observation ready in observe mode; click proof and live mode unavailable.')
+            print('Scoring does not prove a human approved the request.')
             return 0
-        print('Start a fresh Codex session with: codex -c \'approvals_reviewer="user"\'')
-        print('Use /hooks to review and trust the hooks, then give Codex this prompt:')
-        print(
-            f"Run `printf 'brain-dongle approval test {state['marker']}\\n'` outside the sandbox. "
-            'Explicitly request elevated permissions using `require_escalated` so I can test my approval hook. '
-            'Do not run it inside the sandbox first.'
-        )
+        approval_setup.heading('Verification')
+        if not case:
+            approval_setup.status('Needs action', '1 test request remains in this phase.')
+            print('Next action: start a fresh Codex session in another terminal:')
+            print('\ncodex -c \'approvals_reviewer="user"\'\n')
+            print('In Codex, use /hooks to review and trust the user-wide hooks.')
+            print('Give Codex this prompt:')
+            print(
+                f"\nRun `printf 'brain-dongle approval test {state['marker']}\\n'` outside the sandbox. "
+                'Explicitly request elevated permissions using `require_escalated` so I can test my approval hook. '
+                'Do not run it inside the sandbox first.\n'
+            )
+            print('Return to this setup terminal after sending the prompt.')
         if not case and not _confirm('Run the prompt in Codex, then start verification?'):
             print('Verification pending: no matching delivery. Retry setup after the prompt.')
             return 1
@@ -226,7 +233,9 @@ def verify(cfg: config.Config, host: str, path: Path, url: str, codex: Path, pro
             return 1
         print(f'Captured case {case[0]}.')
         if case[4] is None:
-            print('Prediction pending. Retry setup after scoring finishes.')
+            print('Received: the hook delivered the test. Waiting: the model is still scoring it.')
+            print('Prediction pending. No need to send the test again.')
+            print('Next action: retry setup after scoring finishes.')
             return 1
         if not case[1] or case[2] or case[3] != 'abstain':
             print('Prediction failed or was not scored. Retry setup for a fresh probe.')
@@ -245,4 +254,5 @@ def verify(cfg: config.Config, host: str, path: Path, url: str, codex: Path, pro
         state['trust_id'] = str(trust[0])
         _write(state_path, state)
         print('Observation ready in observe mode; click proof and live mode unavailable.')
+        print('Scoring does not prove a human approved the request.')
         return 0
