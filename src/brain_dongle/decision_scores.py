@@ -82,7 +82,15 @@ class Observation:
         return command.strip() if isinstance(command, str) else ''
 
 
-def _observations(conn: psycopg.Connection, kind: str) -> list[Observation]:
+def _observations(
+    conn: psycopg.Connection, kind: str, scope: tuple[str, str, str, str] | None = None
+) -> list[Observation]:
+    scoped = (
+        " and e.host = %s and e.snapshot->>'git_common_dir' = %s and e.snapshot->>'git_remote' = %s"
+        " and coalesce(e.snapshot->>'client_id', '') = %s and current.id is not null"
+        if scope
+        else ''
+    )
     with conn.cursor(row_factory=dict_row) as cur:
         rows = cur.execute(
             """
@@ -97,9 +105,10 @@ def _observations(conn: psycopg.Connection, kind: str) -> list[Observation]:
                 from decision_labels l where l.case_id = c.id and l.source = 'review'
             ) h on true
             where c.kind = %s
-            order by seen_at, c.id
-            """,
-            (kind,),
+            """
+            + scoped
+            + ' order by seen_at, c.id',
+            (kind, *(scope or ())),
         ).fetchall()
     return [
         Observation(
@@ -149,6 +158,19 @@ def _memory(target: Observation, prior: list[Observation]) -> list[dict[str, Any
         if len(matches) == decision_policy.MAX_MEMORY:
             break
     return matches
+
+
+def live_memory(
+    conn: psycopg.Connection, case_id: int, host: str, state: dict[str, Any], limit: int
+) -> list[dict[str, Any]]:
+    if not limit:
+        return []
+    row = conn.execute('select created_at from decision_cases where id = %s', (case_id,)).fetchone()
+    if row is None:
+        return []
+    target = Observation(case_id, row[0], host, state, None, None, [])
+    scope = target.scope
+    return _memory(target, _observations(conn, 'approval', scope))[:limit] if scope else []
 
 
 def _freeze(conn: psycopg.Connection, kind: str) -> list[dict[str, Any]]:

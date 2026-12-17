@@ -65,6 +65,8 @@ class Config:
     hosts: dict[str, HostConfig] = field(default_factory=dict)
     approvals_enabled: bool = False
     approval_click_evidence: bool = False
+    approvals_live_enabled: bool = False
+    approval_dgx_tunnel: bool = False
     decision_url: str | None = None
     decision_model: str | None = None
     decision_screen: bool = False
@@ -175,6 +177,8 @@ def load(path: Path | None = None) -> Config:
             'llm_model',
             'approvals_enabled',
             'approval_click_evidence',
+            'approvals_live_enabled',
+            'approval_dgx_tunnel',
             'decision_url',
             'decision_model',
             'decision_screen',
@@ -229,6 +233,10 @@ def load(path: Path | None = None) -> Config:
     approval_click_evidence = data.get('approval_click_evidence', False)
     if type(approval_click_evidence) is not bool:
         raise ValueError('config key approval_click_evidence must be true or false')
+    approvals_live_enabled = data.get('approvals_live_enabled', False)
+    approval_dgx_tunnel = data.get('approval_dgx_tunnel', False)
+    if type(approvals_live_enabled) is not bool or type(approval_dgx_tunnel) is not bool:
+        raise ValueError('approval live and tunnel settings must be true or false')
     judge = data.get('judge', defaults.judge)
     if type(judge) is not bool:
         raise ValueError(f'config key judge must be true or false, got {judge!r}')
@@ -253,6 +261,8 @@ def load(path: Path | None = None) -> Config:
         llm_model=llm_model or None,
         approvals_enabled=approvals_enabled,
         approval_click_evidence=approval_click_evidence,
+        approvals_live_enabled=approvals_live_enabled,
+        approval_dgx_tunnel=approval_dgx_tunnel,
         decision_url=decision_url,
         decision_model=decision_model,
         decision_screen=decision_screen,

@@ -80,7 +80,9 @@ def _record(
     return bool(row[0]), bool(row[1])
 
 
-def authenticated_record(conn: psycopg.Connection, host: str, token: str, event: Event) -> bool:
+def authenticated_record(
+    conn: psycopg.Connection, host: str, token: str, event: Event, *, source_proven: bool = False
+) -> bool:
     """Hold the current enrollment through the evidence write, as for observations."""
     with conn.transaction():
         enrolled = conn.execute(
@@ -89,9 +91,7 @@ def authenticated_record(conn: psycopg.Connection, host: str, token: str, event:
         ).fetchone()
         if enrolled is None:
             return False
-        # 0.178.0 ships no turn/action in this telemetry and logs final resolution.
-        # There is no independently verified live source in this release.
-        record(conn, host, event)
+        record(conn, host, event, source_proven=source_proven)
     return True
 
 
