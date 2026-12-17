@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any
 from urllib.parse import quote
 
@@ -72,7 +73,7 @@ def parse(argv: tuple[str, ...], remote: str) -> Action:
     raise GitHubError('unsupported GitHub PR arguments')
 
 
-def _get(endpoint: str) -> object:
+def _get(endpoint: str, ends_at: float | None) -> object:
     # Use the operator's gh authentication. Do not read Git configuration from the requested cwd.
     exe = shutil.which('gh')
     if exe is None or not os.path.isabs(exe):
@@ -84,6 +85,9 @@ def _get(endpoint: str) -> object:
         if not key.startswith(('GH_', 'GIT_', 'GITHUB_')) or key in gh_settings
     }
     env.update(GH_PROMPT_DISABLED='1', GH_NO_UPDATE_NOTIFIER='1', GH_NO_EXTENSION_UPDATE_NOTIFIER='1')
+    timeout = 1 if ends_at is None else min(1, ends_at - monotonic())
+    if timeout <= 0:
+        raise GitHubError('GitHub lookup exceeded the approval deadline')
     try:
         result = subprocess.run(
             [exe, 'api', '--hostname', 'github.com', '--method', 'GET', endpoint],
@@ -92,7 +96,7 @@ def _get(endpoint: str) -> object:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            timeout=1,
+            timeout=timeout,
             check=True,
         )
     except (OSError, subprocess.SubprocessError):
@@ -109,8 +113,8 @@ def _object(value: object) -> dict[str, Any]:
     return value
 
 
-def _pull(endpoint: str, action: Action) -> PullRequest:
-    data = _object(_get(endpoint))
+def _pull(endpoint: str, action: Action, ends_at: float | None) -> PullRequest:
+    data = _object(_get(endpoint, ends_at))
     base = _object(data.get('base'))
     repo = _object(base.get('repo')).get('full_name')
     target = base.get('ref')
@@ -141,10 +145,10 @@ def _pull(endpoint: str, action: Action) -> PullRequest:
     return PullRequest(action.number, target, head)
 
 
-def resolve(action: Action) -> PullRequest:
+def resolve(action: Action, *, ends_at: float | None = None) -> PullRequest:
     endpoint = 'repos/' + action.repo.removeprefix('github.com/')
     pull_path = f'{endpoint}/pulls/{action.number}'
-    pull = _pull(pull_path, action)
+    pull = _pull(pull_path, action, ends_at)
     if pull.base in _OPERATORS_ONLY:
         raise GitHubError(f'GitHub PR #{pull.number} has human-only base {pull.base!r}')
     if action.head_guard is not None and action.head_guard != pull.head:
@@ -152,19 +156,19 @@ def resolve(action: Action) -> PullRequest:
             f'GitHub PR #{pull.number} has a stale head guard for base {pull.base!r} (current {pull.head})'
         )
     base = quote(pull.base, safe='')
-    branch = _object(_get(f'{endpoint}/branches/{base}'))
+    branch = _object(_get(f'{endpoint}/branches/{base}', ends_at))
     if branch.get('name') != pull.base or type(branch.get('protected')) is not bool:
         raise GitHubError('invalid GitHub metadata for base protection')
     protected_reason = f'GitHub PR #{pull.number} has protected base {pull.base!r}'
     if branch['protected']:
         raise GitHubError(protected_reason)
     # Read active rules as well as classic branch protection, including inherited rules and merge queues.
-    rules = _get(f'{endpoint}/rules/branches/{base}')
+    rules = _get(f'{endpoint}/rules/branches/{base}', ends_at)
     if not isinstance(rules, list):
         raise GitHubError('invalid GitHub metadata for base rules')
     if rules:
         raise GitHubError(protected_reason)
-    current = _pull(pull_path, action)
+    current = _pull(pull_path, action, ends_at)
     if current.base != pull.base or (action.head_guard is not None and current.head != pull.head):
         raise GitHubError(f'GitHub PR #{pull.number} head or base changed during lookup')
     return current

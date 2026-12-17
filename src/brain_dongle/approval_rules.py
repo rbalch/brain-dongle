@@ -131,10 +131,10 @@ def _github(scope: Scope) -> bool:
     return scope.action[:2] == ('gh', 'pr')
 
 
-def _resolve(scope: Scope) -> Scope:
+def _resolve(scope: Scope, *, ends_at: float | None = None) -> Scope:
     if _github(scope):
         action = github_actions.parse(scope.action, scope.remote)
-        pull = github_actions.resolve(action)
+        pull = github_actions.resolve(action, ends_at=ends_at)
         return replace(scope, action=action.key(pull.base), pull=pull)
     argv = scope.action
     make = len(argv) == 2 and argv[0] == 'make' and argv[1] in MAKE_TARGETS
@@ -224,18 +224,32 @@ def _eligible(conn: Connection, trust: Trust, scope: Scope, when: datetime) -> R
 
 def eligible(conn: Connection, host: str, fields: dict[str, Any]) -> Rule | None:
     """Check an independently verified request. This is only evidence of eligibility."""
-    execution = _execution(fields)
-    when = _time(fields, 'time')
-    if execution is None or when is None or fields.get('tool') != 'Bash':
-        return None
-    trust = _trust(conn, host, execution.common_dir, execution.remote, lock=False)
-    if trust is None or when <= trust.at:
-        return None
+    match = eligible_match(conn, host, fields)
+    return match[1] if match else None
+
+
+def resolve_request(fields: dict[str, Any], *, ends_at: float | None = None) -> Scope | None:
+    execution = _execution(fields) if fields.get('tool') == 'Bash' else None
     try:
-        scope = _resolve(execution)
+        return _resolve(execution, ends_at=ends_at) if execution else None
     except ValueError:
         return None
-    return _eligible(conn, trust, scope, when)
+
+
+def eligible_for(conn: Connection, host: str, scope: Scope, when: datetime) -> Rule | None:
+    trust = _trust(conn, host, scope.common_dir, scope.remote, lock=False)
+    return _eligible(conn, trust, scope, when) if trust and when > trust.at else None
+
+
+def eligible_match(conn: Connection, host: str, fields: dict[str, Any]) -> tuple[Scope, Rule] | None:
+    when = _time(fields, 'time')
+    execution = _execution(fields)
+    trust = _trust(conn, host, execution.common_dir, execution.remote, lock=False) if execution else None
+    if when is None or trust is None or when <= trust.at:
+        return None
+    scope = resolve_request(fields)
+    rule = eligible_for(conn, host, scope, when) if scope else None
+    return (scope, rule) if scope and rule else None
 
 
 def _write(conn: Connection, host: str, trust: Trust, scope: Scope, state: State, existing: Rule | None) -> Rule:
@@ -514,6 +528,17 @@ def _github_correction(
         ).fetchall()
     if len(direct) == 1:
         return direct[0]
+    # A committed live prediction has immutable command evidence even when the PR has moved.
+    with conn.cursor(row_factory=class_row(Rule)) as cursor:
+        live_rule = cursor.execute(
+            _RULES + ' join decision_cases c on c.id = %s '
+            'join decision_predictions d on d.case_id = c.id '
+            "where r.trust_id = %s and r.relative_cwd = %s and d.route = 'allow' "
+            "and c.evidence->'approval_audit'->'rule_id' = to_jsonb(r.id)",
+            (case_id, trust.id, scope.relative_cwd),
+        ).fetchone()
+    if live_rule is not None:
+        return live_rule
     identity = {key: fields.get(key) for key in ('session_id', 'turn_id', 'cwd', 'command', 'permission_class')}
     if not all(isinstance(value, str) and value for value in identity.values()):
         return None

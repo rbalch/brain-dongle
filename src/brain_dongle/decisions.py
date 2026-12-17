@@ -1,4 +1,4 @@
-"""Store observation-only approval requests and their model answers."""
+"""Store approval observations, model answers and committed routes."""
 
 import hashlib
 import json
@@ -6,7 +6,7 @@ from time import monotonic
 
 from psycopg.types.json import Jsonb
 
-from brain_dongle import approval_hosts, db, systemone
+from brain_dongle import approval_gate, approval_hosts, approval_rules, db, decision_scores, systemone
 from brain_dongle.config import Config
 
 APPROVAL_STATE = {'command': 'git status'}
@@ -19,22 +19,28 @@ APPROVAL_QUESTIONS = {
 VERSION = 'approval-observe-1'
 
 
-def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transport: str) -> bool | None:
-    """Return false for a conflicting ID. Never retry an already recorded request."""
+def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transport: str, received_at: float) -> str:
+    """A retry preserves the first case and may never return an allow."""
+    ends_at = received_at + approval_gate.REQUEST_SECONDS
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=True)
     fingerprint = hashlib.sha256(raw.encode()).hexdigest()
     source_id = hashlib.sha256(payload['request_id'].encode()).hexdigest()
     key = f'{host}:{source_id}'
     with db.connect(cfg.database_url, connect_timeout=2) as conn:
+        conn.execute('set statement_timeout = 1800')
         # A session lock covers the committed snapshot, model call and result, including concurrent retries.
-        conn.execute('select pg_advisory_lock(hashtextextended(%s, 0))', (key,))
+        lock = conn.execute(
+            "select hashtextextended(('decision_events'::regclass)::oid::text || ':' || %s, 0)", (key,)
+        ).fetchone()
+        assert lock is not None
+        conn.execute('select pg_advisory_lock(%s)', lock)
         try:
             row = conn.execute(
                 'select fingerprint from decision_events where host=%s and kind=%s and source_id=%s',
                 (host, 'approval', source_id),
             ).fetchone()
             if row:
-                return row[0] == fingerprint
+                return 'abstain' if row[0] == fingerprint else 'conflict'
             with conn.transaction():
                 # Hold enrollment through the observation write. Removal can proceed during model scoring.
                 if (
@@ -44,7 +50,7 @@ def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transpo
                     ).fetchone()
                     is None
                 ):
-                    return None
+                    return 'unauthorized'
                 project = approval_hosts.project_from_fields(payload)
                 mode = approval_hosts.project_mode(conn, host, project)
                 snapshot = {
@@ -53,6 +59,8 @@ def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transpo
                     'transport': transport,
                     'project_trusted': mode is not None,
                 }
+                if approval_gate.proven(snapshot):
+                    snapshot['permission_class'] = approval_rules.LOCAL_BASH
                 event = conn.execute(
                     'insert into decision_events (host, kind, source_id, snapshot, fingerprint) '
                     'values (%s, %s, %s, %s, %s) returning id',
@@ -70,24 +78,31 @@ def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transpo
                     (event[0], 'approval', Jsonb(snapshot)),
                 ).fetchone()
                 assert case is not None
-                policy = conn.execute(
-                    'insert into decision_policies (version, questions) values (%s, %s) '
-                    'on conflict (version) do update set version=excluded.version returning id',
+                conn.execute(
+                    'insert into decision_policies (version, questions) values (%s, %s) on conflict do nothing',
                     (VERSION, Jsonb(APPROVAL_QUESTIONS)),
-                ).fetchone()
-                assert policy is not None
+                )
                 conn.execute(
                     'insert into decision_predictions (case_id, policy_id, model, questions, route, error) '
-                    'values (%s, %s, %s, %s, %s, %s)',
-                    (
-                        case[0],
-                        policy[0],
-                        cfg.decision_model,
-                        Jsonb(APPROVAL_QUESTIONS),
-                        'abstain',
-                        'model request interrupted',
-                    ),
+                    "select %s, id, %s, questions, 'abstain', 'model request interrupted' "
+                    'from decision_policies where version = %s',
+                    (case[0], cfg.decision_model, VERSION),
                 )
+            check = approval_gate.candidate(conn, cfg, host, snapshot, ends_at)
+            questions = APPROVAL_QUESTIONS
+            state = snapshot
+            memory = []
+            if check:
+                draft = check.policy['draft']
+                questions = draft['approval']
+                ends_at = min(ends_at, received_at + draft['deadline_seconds'])
+                conn.execute(
+                    'update decision_predictions set policy_id=%s, questions=%s where case_id=%s',
+                    (check.policy['id'], Jsonb(questions), case[0]),
+                )
+                if check.policy['profile'] == 'memory' and monotonic() < ends_at:
+                    memory = decision_scores.live_memory(conn, case[0], host, snapshot, draft['memory']['limit'])
+                state = {'case': {**snapshot, 'host': host}, 'memory': memory}
             start = monotonic()
             answers = None
             error = None
@@ -95,15 +110,25 @@ def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transpo
                 assert cfg.decision_url and cfg.decision_model
                 if not approval_hosts.trusted_origin(cfg.decision_url):
                     raise ValueError('approval model connection needs a verified transport')
-                answers = systemone.SystemOneClient(cfg.decision_url, cfg.decision_model).ask(
-                    snapshot, APPROVAL_QUESTIONS
+                timeout = ends_at - monotonic() if check else approval_gate.REQUEST_SECONDS
+                answers = systemone.SystemOneClient(cfg.decision_url, cfg.decision_model, timeout=timeout).ask(
+                    state, questions
                 )
             except (systemone.SystemOneError, ValueError):
                 error = 'model request failed'
+            latency = (monotonic() - start) * 1000
+            if check:
+                return (
+                    'allow'
+                    if approval_gate.record(
+                        conn, cfg, host, token, snapshot, case[0], check, answers, latency, memory, error, ends_at
+                    )
+                    else 'abstain'
+                )
             conn.execute(
                 'update decision_predictions set probabilities=%s, latency_ms=%s, error=%s where case_id=%s',
-                (Jsonb(answers) if answers else None, (monotonic() - start) * 1000, error, case[0]),
+                (Jsonb(answers) if answers else None, latency, error, case[0]),
             )
-            return True
+            return 'abstain'
         finally:
-            conn.execute('select pg_advisory_unlock(hashtextextended(%s, 0))', (key,))
+            conn.execute('select pg_advisory_unlock(%s)', lock)

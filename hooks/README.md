@@ -145,3 +145,23 @@ order by host, kind;
 These counts show source events. Doctor reports whether the client can support click verification.
 See the [pinned Codex decision event source](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/otel/src/events/session_telemetry.rs#L1276-L1304)
 and [approval resolution source](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/core/src/tools/approvals.rs#L626-L651).
+
+### Live approval readiness
+
+Codex 0.178.0 stays in observe mode. Its request and telemetry fields do not prove
+local Bash permission scope, a unique human click, or the actual manual fallback.
+Keep `approvals_reviewer = "user"` where managed policy permits and verify the
+prompt in Codex. The hook produces no decision on unsupported paths.
+
+For a future verified Codex adapter, run the approval daemon through HTTPS or
+numeric loopback. Set `approvalsLive` and `approvalDgxTunnel` only when
+`decisionUrl` points to a numeric loopback listener that you forward to DGX over
+authenticated SSH. Both settings default to off. Keep daemon and enrollment
+credentials in their private files. Use the operator CLI to confirm trust,
+activate a scored policy, and opt in each project with `approvals mode live`.
+Use `approvals mode observe` for a project or `approvals disable --all` for all
+projects. Both retain observation. A project remote change clears live mode.
+
+`bdongle approvals test --host demo --fixture fourth-request` exercises synthetic
+clicks in a temporary database schema. It rolls back the schema and leaves
+enrolled projects and rules alone.

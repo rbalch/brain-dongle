@@ -78,6 +78,12 @@ let
   + lib.optionalString (cfg.approvals && cfg.approvalClickEvidence) ''
     approval_click_evidence = true
   ''
+  + lib.optionalString cfg.approvalsLive ''
+    approvals_live_enabled = true
+  ''
+  + lib.optionalString cfg.approvalDgxTunnel ''
+    approval_dgx_tunnel = true
+  ''
   + lib.optionalString cfg.decisionScreen ''
     decision_screen = true
   ''
@@ -126,8 +132,10 @@ in
       default = null;
       description = "Model name sent to the LLM server. Set together with llmUrl.";
     };
-    approvals = lib.mkEnableOption "observation-only approval requests from separately enrolled personal hosts";
+    approvals = lib.mkEnableOption "approval observations from separately enrolled personal hosts";
     approvalClickEvidence = lib.mkEnableOption "accept filtered Codex click evidence on the existing observation service";
+    approvalsLive = lib.mkEnableOption "live approval gate on individually enabled projects with verified Codex paths";
+    approvalDgxTunnel = lib.mkEnableOption "operator attestation that decisionUrl is an authenticated DGX forward on numeric loopback";
     decisionUrl = lib.mkOption {
       type = lib.types.nullOr decisionOrigin;
       default = null;
@@ -253,6 +261,11 @@ in
       {
         assertion = !cfg.approvalClickEvidence || cfg.approvals;
         message = "services.bdongle-ingest.approvalClickEvidence requires approvals.";
+      }
+      {
+        assertion = !cfg.approvalsLive || (cfg.serve && cfg.approvals && cfg.approvalClickEvidence && cfg.approvalDgxTunnel
+          && cfg.decisionUrl != null && cfg.decisionModel != null);
+        message = "services.bdongle-ingest.approvalsLive requires serve, approvals, approvalClickEvidence, approvalDgxTunnel and System One configuration.";
       }
       {
         assertion = (cfg.decisionUrl == null) == (cfg.decisionModel == null);

@@ -181,16 +181,27 @@ def authenticate(conn: psycopg.Connection, token: str) -> str | None:
     return row[0] if row else None
 
 
+def proven_path(version: str | None, reviewer: str | None) -> bool:
+    """Only a verified Codex adapter may establish local scope and human fallback."""
+    # Codex 0.178.0 lacks independent proof for these fields. No production adapter is registered.
+    return False
+
+
+def proven_click(event: dict[str, Any]) -> bool:
+    """Only a verified Codex adapter may prove the source of a click event."""
+    return False
+
+
 def project_mode(conn: psycopg.Connection, host: str, project: Project | None) -> str | None:
     if project is None:
         return None
     row = conn.execute(
-        'select observe from approval_projects where host = %s and common_dir = %s and remote = %s',
+        'select observe, live_since from approval_projects where host = %s and common_dir = %s and remote = %s',
         (host, project.common_dir, project.remote),
     ).fetchone()
     if row is None:
         return None
-    return 'observe' if row[0] else 'off'
+    return 'live' if row[1] else 'observe' if row[0] else 'off'
 
 
 def latest(conn: psycopg.Connection, host: str, root: str | None = None) -> dict[str, str]:

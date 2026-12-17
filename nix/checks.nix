@@ -335,6 +335,11 @@ in
       has "decision_url = \"http://decision.invalid:8082/\"" decisionTop
       && has "decision_model = \"synthetic-model\"" decisionTop && failing decision == [ ]))
     (t "approvals off by default" (!has "approvals_enabled" configText))
+    (t "live approvals and tunnel off by default" (
+      !has "approvals_live_enabled" configText && !has "approvals_live_enabled" clickEvidenceText
+      && !has "approval_dgx_tunnel" configText && !has "approval_dgx_tunnel" clickEvidenceText))
+    (t "live approvals require an authenticated DGX forward" (
+      lib.any (a: has "approvalsLive" a.message) (failing (decisionConfig { approvalsLive = true; }))))
     (t "approvals enabled without credential material in public config" (
       has "approvals_enabled = true" approvalsText
       && !has "approval_token" approvalsText && !has "serve_token" approvalsText))
