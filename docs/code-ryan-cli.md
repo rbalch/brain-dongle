@@ -31,8 +31,7 @@ bdongle approvals setup --preview
 bdongle db migrate
 bdongle decisions health
 bdongle decisions probe --fixture approval --show-request
-bdongle approvals enroll --host demo
-bdongle approvals setup --host demo --client codex
+bdongle approvals setup
 bdongle approvals doctor --host demo
 bdongle approvals trust --host demo --project /home/demo/code/sample
 bdongle approvals mode observe --host demo --project /home/demo/code/sample
@@ -51,9 +50,13 @@ it does not prove the reviewer or permission path. Preview makes no edits. Use e
 
 Health checks `/health`, sends the same synthetic request as probe and verifies the model. It displays
 the fixed deployment limits, endpoint status and elapsed time. Probe prints the request and full
-answer. Enrollment issues a host identity through a private channel. Setup prints the exact user-level
-hook and telemetry setup for that host, including removal and the manual reviewer setting. It never
-edits a checkout. In Codex, review the hook with `/hooks`. Doctor checks trust, transport, source fields,
+answer. Local setup previews changes, asks for confirmation, creates or reuses a private credential,
+and merges the user hooks. It offers the global reviewer setting separately. Private backups sit beside
+the changed files; inspect them and rerun setup after a partial failure. A concurrent edit detected before
+replacement stops the install. An unrelated writer can still change a file between the final check and
+replacement, so avoid editing these settings during setup. Use `--print-only` for the scripted instructions,
+or explicit `--host` and `--client` for a remote host. In Codex, review the hook with `/hooks`.
+Doctor checks trust, transport, source fields,
 version, permission scope and actual fallback. A configuration override that sends abstentions elsewhere
 blocks live mode. Keep setup per host. Never send the server's master credential to a client.
 
