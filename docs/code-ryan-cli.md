@@ -38,7 +38,9 @@ version, permission scope and actual fallback. A configuration override that sen
 blocks live mode. Keep setup per host. Never send the server's master credential to a client.
 
 The first observation demo (CR-02) accepts authenticated Bash requests up to 64 KiB using a demo
-identity. CR-03 switches to per-host credentials. Seeing a prediction in `decisions show` never
+identity. It stores full commands and descriptions in private Postgres and sends them to the local model,
+including credential-shaped content. It does not store the service bearer header in the observation. Exclude
+credentials from logs and exports. CR-03 switches to per-host credentials. Seeing a prediction in `decisions show` never
 proves that Ryan clicked yes. CR-04 adds the click evidence.
 
 Test uses an isolated fixture scope. Include three distinct yes clicks, retransmission, a session cache
@@ -96,6 +98,43 @@ arguments, host, project, worktrees, target, supporting case IDs and suspension 
 the same scope. A refusal resets the count. Three fresh clicks can restore eligibility. A revoke wins
 over future automatic learning until an explicit new grant.
 
+Build and test rules cover `make build`, `make check`, `make lint`, `make test` and
+`uv run pytest` with literal paths under `tests/` and the flags listed by
+`bdongle approvals grant --help`. Rules keep each argument list and relative working directory
+separate. Linked worktrees share a rule only under the same host and Git trust. Changing the trusted
+remote or removing enrollment requires fresh evidence. `rules` and `explain` show eligible scope,
+vote IDs, direct grants and the reasons for suspensions and revokes.
+
+GitHub rules support these literal forms with an explicit positive PR number and the enrolled
+`github.com/OWNER/REPO` remote.
+
+```sh
+gh pr view 12 --repo github.com/example/sample --comments
+gh pr edit 12 --repo github.com/example/sample --title Update
+gh pr merge 12 --repo github.com/example/sample --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567
+```
+
+The view flag is optional. The edit title must be one unquoted word of up to 100 letters, digits,
+underscores or hyphens, starting with a letter or digit. Merges take one strategy from `--merge`,
+`--squash` and `--rebase`, followed by the current full 40-character head SHA. Other forms stay
+manual. The local operator's authenticated `gh` looks up PR and branch data with HTTPS GET
+requests. It checks the exact base ref, branch protection and active rules. Requests targeting
+`develop` or `main` stay manual even if GitHub reports no protection. Merges also need verified
+immediate merge readiness.
+
+`bdongle approvals explain RULE_ID` shows the common GitHub scope and supporting PRs.
+`bdongle approvals explain --case CASE_ID` checks a recorded request against current GitHub
+facts and explains why it needs a human when the check fails. Confirming a direct grant repeats
+the lookup. The CLI head guard covers a later head change when GitHub receives the merge.
+GitHub can retarget a PR without changing its head. These lookups establish eligibility at the
+time of the check. GitHub approvals stay in observation mode.
+
+The eligibility check needs a verified local Bash permission class. A trusted adapter must establish
+that class from the execution scope. A command string, a description and a review answer cannot
+supply that proof. Codex 0.178.0 observations lack this proof, so grant reports an unsupported or
+unproven class and the service continues to observe. The CR-06 walkthrough supplies synthetic
+verified scope and click events.
+
 The fourth-request fixture varies PR numbers and worktrees. Show three prompts and a fourth eligible
 request. Repeat with a different repo, a different operation, a protected target, a refusal and a
 revoked rule. Each must defer. Verify an unavailable server also leaves the normal prompt intact.
@@ -123,6 +162,13 @@ bdongle decisions status
 bdongle decisions recap --preview
 bdongle decisions screen disable
 ```
+
+Set `"advice": true` in a new Decision policy draft, replay it and activate that version to enable
+nightly evidence and merge advice. This setting also works with the screen off. The review queues
+show disagreements. Use `decisions list --kind evidence` and `--kind merges` to include matches
+and unknowns. Open a numeric case ID with `decisions show ID` for the proposed rule and evidence IDs.
+Review labels record your judgment in the case history. The existing judge and merge still decide
+what happens to each lesson.
 
 Set the cutoff to a local date. Extract reads settled episodes only. A second pass over unchanged input
 adds no cases. Inspect every prediction with `decisions show`. Use `--refresh` to evaluate deliveries.
@@ -154,9 +200,42 @@ with state, question, type, options, label and group. Use neutral chat turns for
 target response. A click alone supplies no text target. Keep automatic hypotheses separate. Never use
 the evaluation labels to retrieve similar examples, train or tune on the test set.
 
-Doctor reports memory, disk, current service load, base fingerprint, tooling and missing capabilities.
-It never stops a service. Score reports stock and available variants by task, and marks missing candidates
-as unavailable. No invented zeroes. Keep the final test separate from policy iteration.
+Score uses only the verified test split. The JSON report includes case IDs, retrieval IDs, the manifest
+hash, model IDs, the input policy version and metrics. Memory uses reviewed training cases from the
+same host and project and requires the same client scope. The case and its review must both predate
+the test decision. Approval metrics cover only ask-versus-act cases with an explicit ask and allow
+choice. Accuracy counts answered, labeled choices. Coverage shows the share of labeled choices the
+model answered. All results are simulated.
+
+Use revision-pinned IDs in `decision_model` and `code_ryan_model`. Set `code_ryan_url` and
+`code_ryan_model` together to compare a local candidate. Use numeric loopback with a trusted
+forward or HTTPS to the local model. Keep the test split out of checkpoint selection and prompt
+tuning. The endpoint confirms its configured model ID. Keep training provenance for that revision
+with the trial.
+
+Doctor runs one batch SSH probe against the configured Spark alias and reads local memory, working
+disk, service health, vLLM running and waiting request counts, base metadata, tool availability and
+the recovery unit. Use a host key you have verified. The Decision port must expose `/health`,
+`/v1/models` and `/metrics` on the Spark loopback. Add the loopback metrics ports of any other
+participating services to `workload_ports`. The probe needs Python 3 and a systemd host. Keep SSH
+credentials in your SSH setup.
+
+Set `[train_doctor]` to opt in. Provide `ssh_host`, absolute `work_dir` and `bf16_dir`,
+`bf16_fingerprint`, `decision_port`, `nvfp4_model`, the executable names `training_tool` and
+`converter`, and the active `recovery_unit`. Set measured trial minimums in bytes with
+`min_shared_memory_bytes` and `min_free_disk_bytes`. NixOS exposes the same settings under
+`services.bdongle-ingest.trainDoctor` in camel case.
+
+The base fingerprint is SHA-256 over the raw `config.json` bytes, followed by each safetensors shard
+in filename order. For each shard it includes a zero byte, the filename in UTF-8, a zero byte,
+the eight-byte little-endian header length and the raw header bytes. Pin it against the approved
+base. It identifies the configuration and shard layout. A full weight checksum belongs in the
+checkpoint provenance.
+
+Doctor exits 0 when the evidence meets both sets of prerequisites and 1 otherwise. Reports distinguish
+a healthy running NVFP4 service from readiness for a supervised trial. Tool discovery checks
+executables on PATH. Recovery discovery checks the configured systemd unit and the required commands.
+The supervised trial must prove conversion and recovery before any training or deployment automation.
 
 ### Inspect Postgres
 

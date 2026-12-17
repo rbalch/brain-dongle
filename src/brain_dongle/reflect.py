@@ -175,11 +175,25 @@ def _next(ctx: Context) -> str:
     return ctx.next_ask if ctx.next_ask is not None else '(there is no next message)'
 
 
-def _screen_messages(ctx: Context) -> list[dict[str, str]]:
-    body = '\n\n'.join(
-        [_block('ask', ctx.ask), _block('final_reply', ctx.final or '(none)'), _block('next_message', _next(ctx))]
+def screen_state(ask: str, final: str | None, next_ask: str | None) -> str:
+    return '\n\n'.join(
+        [
+            _block('ask', ask),
+            _block('final_reply', final or '(none)'),
+            _block('next_message', next_ask if next_ask is not None else '(there is no next message)'),
+        ]
     )
-    return [{'role': 'system', 'content': SCREEN_SYSTEM}, {'role': 'user', 'content': body}]
+
+
+def inkling_screen(chat: Chat, state: str) -> tuple[str, str]:
+    messages = [{'role': 'system', 'content': SCREEN_SYSTEM}, {'role': 'user', 'content': state}]
+    screen = chat.complete_json(messages, 'screen', SCREEN_SCHEMA)
+    signal, why = screen['signal'], screen['why']
+    if signal not in SIGNALS:
+        raise LLMError('bad response: invalid signal')
+    if not isinstance(why, str):
+        raise LLMError('bad response: invalid why')
+    return signal, why
 
 
 def _lesson_messages(ctx: Context, signal: str, why: str) -> list[dict[str, str]]:
@@ -236,13 +250,7 @@ def _normalise(raw: dict[str, Any], project: str | None) -> tuple[bool, str | No
 
 def reflect(chat: Chat, ctx: Context) -> Reflection:
     """The model calls for one episode. Touches no database."""
-    screen = chat.complete_json(_screen_messages(ctx), 'screen', SCREEN_SCHEMA)
-    signal = screen['signal']
-    if signal not in SIGNALS:
-        raise LLMError('bad response: invalid signal')
-    why = screen['why']
-    if not isinstance(why, str):
-        raise LLMError('bad response: invalid why')
+    signal, why = inkling_screen(chat, screen_state(ctx.ask, ctx.final, ctx.next_ask))
     model, version = chat.model, PROMPT_VERSION
     if signal == 'none':
         return Reflection(ctx.episode_id, model, version, signal, False, None, None, None, None, why)

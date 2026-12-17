@@ -70,6 +70,51 @@ let
       services.bdongle-ingest.embedModel = "synthetic-embed";
     }];
   };
+  decisionConfig = attrs: (nixos.extendModules {
+    modules = [{ services.bdongle-ingest = attrs; }];
+  }).config;
+  decision = decisionConfig {
+    decisionUrl = "http://decision.invalid:8082/";
+    decisionModel = "synthetic-model";
+  };
+  readiness = decisionConfig {
+    codeRyanUrl = "http://127.0.0.1:8124";
+    codeRyanModel = "synthetic-code-ryan-v2";
+    trainDoctor = {
+      sshHost = "synthetic-spark";
+      workDir = "/scratch/synthetic";
+      bf16Dir = "/checkpoints/synthetic";
+      bf16Fingerprint = lib.concatStrings (lib.replicate 64 "a");
+      decisionPort = 8123;
+      nvfp4Model = "synthetic-nvfp4-v1";
+      trainingTool = "synthetic-trainer";
+      converter = "synthetic-converter";
+      recoveryUnit = "synthetic-inkling.service";
+      minSharedMemoryBytes = 50000000000;
+      minFreeDiskBytes = 100000000000;
+    };
+  };
+  readinessText = builtins.fromTOML readiness.environment.etc."bdongle/config.toml".text;
+  screening = decisionConfig {
+    decisionUrl = "http://127.0.0.1:8082";
+    decisionModel = "synthetic-model";
+    decisionScreen = true;
+  };
+  screeningTop = lib.head (lib.splitString "[hosts." screening.environment.etc."bdongle/config.toml".text);
+  decisionTop = lib.head (lib.splitString "[hosts." decision.environment.etc."bdongle/config.toml".text);
+  approvals = decisionConfig {
+    approvals = true;
+    decisionUrl = "http://127.0.0.1:8082";
+    decisionModel = "synthetic-model";
+  };
+  clickEvidence = decisionConfig {
+    approvals = true;
+    approvalClickEvidence = true;
+    decisionUrl = "http://127.0.0.1:8082";
+    decisionModel = "synthetic-model";
+  };
+  clickEvidenceText = clickEvidence.environment.etc."bdongle/config.toml".text;
+  approvalsText = approvals.environment.etc."bdongle/config.toml".text;
   nixosEmbedTime = nixosEmbed.extendModules {
     modules = [{ services.bdongle-ingest.embedTime = "05:30"; }];
   };
@@ -88,6 +133,16 @@ let
       services.bdongle-ingest.llmModel = "synthetic-llm";
     }];
   };
+  nightly = (nixosDream.extendModules {
+    modules = [{
+      services.bdongle-ingest = {
+        decisionNightly = true;
+        decisionUrl = "http://127.0.0.1:8082";
+        decisionModel = "synthetic-model";
+      };
+    }];
+  }).config;
+  nightlyTop = lib.head (lib.splitString "[hosts." nightly.environment.etc."bdongle/config.toml".text);
   nixosDreamTimes = nixosDream.extendModules {
     modules = [{
       services.bdongle-ingest.dreamTime = "05:00";
@@ -304,6 +359,59 @@ in
       !lib.elem "bdongle-pull.service" ingestOrdering))
     (t "ingest wants and is after pull" (
       lib.elem "bdongle-pull.service" svc.after && lib.elem "bdongle-pull.service" svc.wants))
+    (t "decision keys rendered before host tables" (
+      has "decision_url = \"http://decision.invalid:8082/\"" decisionTop
+      && has "decision_model = \"synthetic-model\"" decisionTop && failing decision == [ ]))
+    (t "approvals off by default" (!has "approvals_enabled" configText))
+    (t "live approvals and tunnel off by default" (
+      !has "approvals_live_enabled" configText && !has "approvals_live_enabled" clickEvidenceText
+      && !has "approval_dgx_tunnel" configText && !has "approval_dgx_tunnel" clickEvidenceText))
+    (t "live approvals require an authenticated DGX forward" (
+      lib.any (a: has "approvalsLive" a.message) (failing (decisionConfig { approvalsLive = true; }))))
+    (t "approvals enabled without credential material in public config" (
+      has "approvals_enabled = true" approvalsText
+      && !has "approval_token" approvalsText && !has "serve_token" approvalsText))
+    (t "click evidence off for ordinary observation" (
+      !has "approval_click_evidence" configText && !has "approval_click_evidence" approvalsText))
+    (t "click evidence uses the existing service" (
+      has "approval_click_evidence = true" clickEvidenceText
+      && !has "approval_token" clickEvidenceText && !has "serve_token" clickEvidenceText
+      && !lib.any (name: has "telemetry" name) (builtins.attrNames clickEvidence.systemd.services)))
+    (t "readiness and personalized scoring are opt-in" (
+      !has "train_doctor" configText && !has "code_ryan_" configText
+      && !(c.systemd.services ? bdongle-train-doctor)))
+    (t "readiness renders only non-secret operator settings" (
+      readinessText.code_ryan_url == "http://127.0.0.1:8124"
+      && readinessText.code_ryan_model == "synthetic-code-ryan-v2"
+      && readinessText.train_doctor == {
+        ssh_host = "synthetic-spark";
+        work_dir = "/scratch/synthetic";
+        bf16_dir = "/checkpoints/synthetic";
+        bf16_fingerprint = lib.concatStrings (lib.replicate 64 "a");
+        decision_port = 8123;
+        nvfp4_model = "synthetic-nvfp4-v1";
+        training_tool = "synthetic-trainer";
+        converter = "synthetic-converter";
+        recovery_unit = "synthetic-inkling.service";
+        min_shared_memory_bytes = 50000000000;
+        min_free_disk_bytes = 100000000000;
+      }
+      && !(readiness.systemd.services ? bdongle-train-doctor) && failing readiness == [ ]))
+    (t "decision screening opts in before host tables" (
+      has "decision_screen = true" screeningTop && failing screening == [ ]))
+    (t "decision screening omitted by default" (!has "decision_screen" decisionTop))
+    (t "decision screening needs System One configuration" (
+      lib.any (a: has "decisionScreen" a.message) (failing (decisionConfig { decisionScreen = true; }))))
+    (t "decision keys omitted when unset" (!has "decision_url" configText && !has "decision_model" configText))
+    (t "decision config rejects partial or malformed values" (
+      let invalid = attrs:
+        let cfg = decisionConfig attrs;
+        in !(builtins.tryEval (builtins.deepSeq (failing cfg) (failing cfg))).success
+          || lib.any (a: has "decision" a.message) (failing cfg);
+      in invalid { decisionUrl = "http://decision.invalid"; }
+        && invalid { decisionModel = "synthetic-model"; }
+        && invalid { decisionUrl = "ftp://decision.invalid"; decisionModel = "synthetic-model"; }
+        && invalid { decisionUrl = "http://decision.invalid"; decisionModel = " "; }))
     (t "embed keys rendered when set" (
       has "embed_url = \"http://embed.invalid:8082/v1/\"" embedText && has "embed_model = \"synthetic-embed\"" embedText))
     (t "embed keys absent when null" (!has "embed_url" configText && !has "embed_model" configText))
@@ -346,6 +454,12 @@ in
       lib.toList dreamSvc.unitConfig.OnSuccess == [ "bdongle-recap.service" ]
       && lib.toList dreamSvc.unitConfig.OnFailure == [ "bdongle-recap.service" ]))
     (t "dream timer OnCalendar 04:30" (dreamTimer.timerConfig.OnCalendar == "*-*-* 04:30:00"))
+    (t "decision nightly uses the same dream timer and opts in before host tables" (
+      has "decision_nightly = true" nightlyTop && failing nightly == [ ]
+      && nightly.systemd.timers.bdongle-dream.timerConfig.OnCalendar == dreamTimer.timerConfig.OnCalendar
+      && nightly.systemd.services.bdongle-dream.serviceConfig.ExecStart == dreamSvc.serviceConfig.ExecStart))
+    (t "decision nightly off by default" (
+      !cDream.services.bdongle-ingest.decisionNightly && !has "decision_nightly" dreamText))
     (t "dream timer Persistent false" (dreamTimer.timerConfig.Persistent == false))
     (t "dream timer wantedBy timers.target" (lib.elem "timers.target" dreamTimer.wantedBy))
     (t "recap ExecStart is bdongle recap" (lib.hasSuffix "bdongle recap" (toString recapSvc.serviceConfig.ExecStart)))

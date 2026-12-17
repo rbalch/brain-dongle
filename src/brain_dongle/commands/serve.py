@@ -26,7 +26,7 @@ def run(args: argparse.Namespace) -> int:
     port = args.port if args.port is not None else cfg.serve_port
     app = server.build_app(cfg, token)
     print(f'listening on {host}:{port}', file=sys.stderr, flush=True)
-    uvicorn.run(app, host=host, port=port, log_level='warning')
+    uvicorn.run(app, host=host, port=port, log_level='warning', proxy_headers=False)
     return 0
 
 
