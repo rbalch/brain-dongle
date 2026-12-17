@@ -47,6 +47,22 @@ class HostConfig:
 
 
 @dataclass(frozen=True)
+class TrainDoctorConfig:
+    ssh_host: str
+    work_dir: str
+    bf16_dir: str
+    bf16_fingerprint: str
+    decision_port: int
+    nvfp4_model: str
+    training_tool: str
+    converter: str
+    recovery_unit: str
+    min_shared_memory_bytes: int
+    min_free_disk_bytes: int
+    workload_ports: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
 class Config:
     database_url: str = 'postgresql:///braindongle'
     inbox: Path = Path('/var/lib/braindongle/inbox')
@@ -67,6 +83,9 @@ class Config:
     approval_click_evidence: bool = False
     approvals_live_enabled: bool = False
     approval_dgx_tunnel: bool = False
+    code_ryan_url: str | None = None
+    code_ryan_model: str | None = None
+    train_doctor: TrainDoctorConfig | None = None
     decision_url: str | None = None
     decision_model: str | None = None
     decision_screen: bool = False
@@ -99,17 +118,18 @@ def _http_with_host(url: str) -> bool:
         return False
 
 
-def _decision_config(data: dict[str, Any]) -> tuple[str | None, str | None]:
-    if 'decision_url' not in data and 'decision_model' not in data:
+def _model_config(data: dict[str, Any], key: str) -> tuple[str | None, str | None]:
+    url_key, model_key = f'{key}_url', f'{key}_model'
+    if url_key not in data and model_key not in data:
         return None, None
-    url, model = data.get('decision_url'), data.get('decision_model')
+    url, model = data.get(url_key), data.get(model_key)
     if not isinstance(url, str) or not isinstance(model, str) or not model.strip():
-        raise ValueError('decision_url and decision_model must be set together with a nonempty model')
+        raise ValueError(f'{url_key} and {model_key} must be set together with a nonempty model')
     try:
         parts = urlsplit(url)
         port = parts.port
     except ValueError:
-        raise ValueError('decision_url must be a base HTTP(S) URL') from None
+        raise ValueError(f'{url_key} must be a base HTTP(S) URL') from None
     if (
         parts.scheme not in ('http', 'https')
         or not parts.hostname
@@ -118,7 +138,7 @@ def _decision_config(data: dict[str, Any]) -> tuple[str | None, str | None]:
         or parts.netloc.endswith(':')
         or any(char.isspace() or ord(char) < 32 or char in '\\?#@' for char in url)
     ):
-        raise ValueError('decision_url must be a base HTTP(S) URL with a host and optional port')
+        raise ValueError(f'{url_key} must be a base HTTP(S) URL with a host and optional port')
     return url, model.strip()
 
 
@@ -154,6 +174,66 @@ def _host(name: str, table: Any) -> HostConfig:
     )
 
 
+def _doctor_config(data: dict[str, Any]) -> TrainDoctorConfig | None:
+    if 'train_doctor' not in data:
+        return None
+    table = data['train_doctor']
+    if not isinstance(table, dict):
+        raise TypeError('train_doctor must be a table')
+    required = {
+        'ssh_host',
+        'work_dir',
+        'bf16_dir',
+        'bf16_fingerprint',
+        'decision_port',
+        'nvfp4_model',
+        'training_tool',
+        'converter',
+        'recovery_unit',
+        'min_shared_memory_bytes',
+        'min_free_disk_bytes',
+    }
+    _reject_unknown(table, required | {'workload_ports'}, 'train_doctor')
+    if missing := sorted(required - table.keys()):
+        raise ValueError(f'missing train_doctor settings: {", ".join(missing)}')
+    for key, pattern in (
+        ('ssh_host', r'[A-Za-z0-9][A-Za-z0-9._-]*'),
+        ('bf16_fingerprint', r'[a-f0-9]{64}'),
+        ('training_tool', r'[A-Za-z0-9][A-Za-z0-9._-]*'),
+        ('converter', r'[A-Za-z0-9][A-Za-z0-9._-]*'),
+        ('recovery_unit', r'[A-Za-z0-9][A-Za-z0-9_.@-]*\.service'),
+        ('nvfp4_model', r'[A-Za-z0-9][A-Za-z0-9_./@:-]*'),
+    ):
+        if not isinstance(table[key], str) or not re.fullmatch(pattern, table[key]):
+            raise ValueError(f'invalid train_doctor setting {key}')
+    for key in ('work_dir', 'bf16_dir'):
+        value = table[key]
+        if not isinstance(value, str) or not value.startswith('/') or any(ord(char) < 32 for char in value):
+            raise ValueError(f'train_doctor {key} must be an absolute path')
+    for key in ('min_shared_memory_bytes', 'min_free_disk_bytes'):
+        if type(table[key]) is not int or table[key] <= 0:
+            raise ValueError(f'train_doctor {key} must be a positive integer')
+    ports = table.get('workload_ports', [])
+    if not isinstance(ports, list) or len(ports) > 4:
+        raise ValueError('train_doctor workload_ports must be a list of up to four loopback ports')
+    if any(type(port) is not int or not 1 <= port <= 65535 for port in [table['decision_port'], *ports]):
+        raise ValueError('train_doctor ports must be integers from 1 to 65535')
+    return TrainDoctorConfig(
+        ssh_host=table['ssh_host'],
+        work_dir=table['work_dir'],
+        bf16_dir=table['bf16_dir'],
+        bf16_fingerprint=table['bf16_fingerprint'],
+        decision_port=table['decision_port'],
+        nvfp4_model=table['nvfp4_model'],
+        training_tool=table['training_tool'],
+        converter=table['converter'],
+        recovery_unit=table['recovery_unit'],
+        min_shared_memory_bytes=table['min_shared_memory_bytes'],
+        min_free_disk_bytes=table['min_free_disk_bytes'],
+        workload_ports=tuple(ports),
+    )
+
+
 def load(path: Path | None = None) -> Config:
     if path is None:
         path = Path(os.environ.get('BDONGLE_CONFIG', str(DEFAULT_PATH)))
@@ -179,6 +259,9 @@ def load(path: Path | None = None) -> Config:
             'approval_click_evidence',
             'approvals_live_enabled',
             'approval_dgx_tunnel',
+            'code_ryan_url',
+            'code_ryan_model',
+            'train_doctor',
             'decision_url',
             'decision_model',
             'decision_screen',
@@ -221,7 +304,8 @@ def load(path: Path | None = None) -> Config:
         raise ValueError('config key llm_url must be an http:// or https:// URL with a host')
     if llm_url and not llm_url.endswith('/'):
         llm_url += '/'
-    decision_url, decision_model = _decision_config(data)
+    code_ryan_url, code_ryan_model = _model_config(data, 'code_ryan')
+    decision_url, decision_model = _model_config(data, 'decision')
     decision_screen = data.get('decision_screen', False)
     if type(decision_screen) is not bool:
         raise ValueError('config key decision_screen must be true or false')
@@ -263,6 +347,9 @@ def load(path: Path | None = None) -> Config:
         approval_click_evidence=approval_click_evidence,
         approvals_live_enabled=approvals_live_enabled,
         approval_dgx_tunnel=approval_dgx_tunnel,
+        code_ryan_url=code_ryan_url,
+        code_ryan_model=code_ryan_model,
+        train_doctor=_doctor_config(data),
         decision_url=decision_url,
         decision_model=decision_model,
         decision_screen=decision_screen,

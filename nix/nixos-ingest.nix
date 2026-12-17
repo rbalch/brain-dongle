@@ -72,6 +72,10 @@ let
     decision_url = ${q cfg.decisionUrl}
     decision_model = ${q cfg.decisionModel}
   ''
+  + lib.optionalString (cfg.codeRyanUrl != null && cfg.codeRyanModel != null) ''
+    code_ryan_url = ${q cfg.codeRyanUrl}
+    code_ryan_model = ${q cfg.codeRyanModel}
+  ''
   + lib.optionalString cfg.approvals ''
     approvals_enabled = true
   ''
@@ -90,7 +94,23 @@ let
   + lib.optionalString cfg.judge ''
     judge = true
   ''
-  + hostTables;
+  + hostTables
+  + lib.optionalString (cfg.trainDoctor != null) (let doctor = cfg.trainDoctor; in ''
+    [train_doctor]
+    ssh_host = ${q doctor.sshHost}
+    work_dir = ${q doctor.workDir}
+    bf16_dir = ${q doctor.bf16Dir}
+    bf16_fingerprint = ${q doctor.bf16Fingerprint}
+    decision_port = ${toString doctor.decisionPort}
+    nvfp4_model = ${q doctor.nvfp4Model}
+    training_tool = ${q doctor.trainingTool}
+    converter = ${q doctor.converter}
+    recovery_unit = ${q doctor.recoveryUnit}
+    min_shared_memory_bytes = ${toString doctor.minSharedMemoryBytes}
+    min_free_disk_bytes = ${toString doctor.minFreeDiskBytes}
+  '' + lib.optionalString (doctor.workloadPorts != [ ]) ''
+    workload_ports = ${q doctor.workloadPorts}
+  '');
 in
 {
   options.services.bdongle-ingest = {
@@ -136,6 +156,46 @@ in
     approvalClickEvidence = lib.mkEnableOption "accept filtered Codex click evidence on the existing observation service";
     approvalsLive = lib.mkEnableOption "live approval gate on individually enabled projects with verified Codex paths";
     approvalDgxTunnel = lib.mkEnableOption "operator attestation that decisionUrl is an authenticated DGX forward on numeric loopback";
+    codeRyanUrl = lib.mkOption {
+      type = lib.types.nullOr decisionOrigin;
+      default = null;
+      description = "Optional base URL of the local Code-Ryan System One endpoint for offline comparison.";
+    };
+    codeRyanModel = lib.mkOption {
+      type = lib.types.nullOr (lib.types.addCheck lib.types.str (name: builtins.match ".*[^[:space:]].*" name != null));
+      default = null;
+      description = "Revision-pinned model ID of the Code-Ryan candidate. Set together with codeRyanUrl.";
+    };
+    trainDoctor = lib.mkOption {
+      type = lib.types.nullOr (lib.types.submodule {
+        options = let
+          string = description: lib.mkOption { inherit description; type = lib.types.str; };
+          positive = description: lib.mkOption { inherit description; type = lib.types.ints.positive; };
+        in {
+          sshHost = string "Verified SSH host or alias for the Spark.";
+          workDir = string "Absolute remote working directory whose free disk space to check.";
+          bf16Dir = string "Absolute remote BF16 safetensors directory.";
+          bf16Fingerprint = string "Expected SHA-256 of the BF16 config and shard headers.";
+          decisionPort = lib.mkOption {
+            type = lib.types.port;
+            description = "Loopback port of the Spark Decision service.";
+          };
+          nvfp4Model = string "Expected NVFP4 model ID exposed by the Decision service.";
+          trainingTool = string "Training executable to look up in the Spark SSH session PATH.";
+          converter = string "NVFP4 conversion executable to look up in the Spark SSH session PATH.";
+          recoveryUnit = string "Systemd unit that a supervised trial would need to restore.";
+          minSharedMemoryBytes = positive "Operator-set minimum available shared memory in bytes.";
+          minFreeDiskBytes = positive "Operator-set minimum free working disk in bytes.";
+          workloadPorts = lib.mkOption {
+            type = lib.types.listOf lib.types.port;
+            default = [ ];
+            description = "Up to four additional loopback ports to check for vLLM requests.";
+          };
+        };
+      });
+      default = null;
+      description = "Settings for the on-demand, read-only Spark readiness probe.";
+    };
     decisionUrl = lib.mkOption {
       type = lib.types.nullOr decisionOrigin;
       default = null;
@@ -266,6 +326,10 @@ in
         assertion = !cfg.approvalsLive || (cfg.serve && cfg.approvals && cfg.approvalClickEvidence && cfg.approvalDgxTunnel
           && cfg.decisionUrl != null && cfg.decisionModel != null);
         message = "services.bdongle-ingest.approvalsLive requires serve, approvals, approvalClickEvidence, approvalDgxTunnel and System One configuration.";
+      }
+      {
+        assertion = (cfg.codeRyanUrl == null) == (cfg.codeRyanModel == null);
+        message = "services.bdongle-ingest.codeRyanUrl and codeRyanModel must be set together.";
       }
       {
         assertion = (cfg.decisionUrl == null) == (cfg.decisionModel == null);

@@ -77,6 +77,24 @@ let
     decisionUrl = "http://decision.invalid:8082/";
     decisionModel = "synthetic-model";
   };
+  readiness = decisionConfig {
+    codeRyanUrl = "http://127.0.0.1:8124";
+    codeRyanModel = "synthetic-code-ryan-v2";
+    trainDoctor = {
+      sshHost = "synthetic-spark";
+      workDir = "/scratch/synthetic";
+      bf16Dir = "/checkpoints/synthetic";
+      bf16Fingerprint = lib.concatStrings (lib.replicate 64 "a");
+      decisionPort = 8123;
+      nvfp4Model = "synthetic-nvfp4-v1";
+      trainingTool = "synthetic-trainer";
+      converter = "synthetic-converter";
+      recoveryUnit = "synthetic-inkling.service";
+      minSharedMemoryBytes = 50000000000;
+      minFreeDiskBytes = 100000000000;
+    };
+  };
+  readinessText = builtins.fromTOML readiness.environment.etc."bdongle/config.toml".text;
   screening = decisionConfig {
     decisionUrl = "http://127.0.0.1:8082";
     decisionModel = "synthetic-model";
@@ -349,6 +367,26 @@ in
       has "approval_click_evidence = true" clickEvidenceText
       && !has "approval_token" clickEvidenceText && !has "serve_token" clickEvidenceText
       && !lib.any (name: has "telemetry" name) (builtins.attrNames clickEvidence.systemd.services)))
+    (t "readiness and personalized scoring are opt-in" (
+      !has "train_doctor" configText && !has "code_ryan_" configText
+      && !(c.systemd.services ? bdongle-train-doctor)))
+    (t "readiness renders only non-secret operator settings" (
+      readinessText.code_ryan_url == "http://127.0.0.1:8124"
+      && readinessText.code_ryan_model == "synthetic-code-ryan-v2"
+      && readinessText.train_doctor == {
+        ssh_host = "synthetic-spark";
+        work_dir = "/scratch/synthetic";
+        bf16_dir = "/checkpoints/synthetic";
+        bf16_fingerprint = lib.concatStrings (lib.replicate 64 "a");
+        decision_port = 8123;
+        nvfp4_model = "synthetic-nvfp4-v1";
+        training_tool = "synthetic-trainer";
+        converter = "synthetic-converter";
+        recovery_unit = "synthetic-inkling.service";
+        min_shared_memory_bytes = 50000000000;
+        min_free_disk_bytes = 100000000000;
+      }
+      && !(readiness.systemd.services ? bdongle-train-doctor) && failing readiness == [ ]))
     (t "decision screening opts in before host tables" (
       has "decision_screen = true" screeningTop && failing screening == [ ]))
     (t "decision screening omitted by default" (!has "decision_screen" decisionTop))
