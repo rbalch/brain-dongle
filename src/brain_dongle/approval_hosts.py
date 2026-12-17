@@ -2,12 +2,16 @@
 
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import stat
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
+from typing import Any
 from urllib.parse import urlsplit
 
 import psycopg
@@ -202,3 +206,68 @@ def latest(conn: psycopg.Connection, host: str, root: str | None = None) -> dict
             (host, root, root),
         ).fetchone()
     return row[0] if row else {}
+
+
+# Only these attributes can cross the personal host boundary.
+_DECISION_ATTRIBUTES = {'event.name', 'conversation.id', 'app.version', 'tool_name', 'call_id', 'decision', 'source'}
+_ANSWER = re.compile(r'(?:approved|denied)(?:_[a-z_]{1,60})?|timed_out|abort')
+_NATIVE_ID = re.compile(r'[A-Za-z0-9_.:-]{1,256}')
+_SHELL_TOOLS = {'exec_command', 'shell_command', 'shell', 'local_shell'}
+_SOURCES = {'user': 'user', 'automatedreviewer': 'reviewer', 'automated_reviewer': 'reviewer', 'config': 'config'}
+
+
+def _objects(parent: dict[str, Any], name: str) -> Iterator[dict[str, Any]]:
+    child = parent.get(name)
+    if isinstance(child, list):
+        yield from (item for item in child if isinstance(item, dict))
+
+
+def _decision_fields(record: dict[str, Any]) -> dict[str, str] | None:
+    fields: dict[str, str] = {}
+    for attr in _objects(record, 'attributes'):
+        key, value = attr.get('key'), attr.get('value')
+        if not isinstance(key, str) or key not in _DECISION_ATTRIBUTES:
+            continue
+        text = value.get('stringValue') if isinstance(value, dict) else None
+        if key in fields or not isinstance(text, str):
+            return None
+        fields[key] = text
+    return fields if fields.get('event.name') == 'codex.tool_decision' else None
+
+
+def filter_codex_decisions(envelope: dict[str, Any]) -> Iterator[dict[str, str]]:
+    """Extract the 0.178.0 decision schema from OTLP/HTTP JSON without retaining the batch."""
+    for resource in _objects(envelope, 'resourceLogs'):
+        for scope in _objects(resource, 'scopeLogs'):
+            for entry in _objects(scope, 'logRecords'):
+                fields = _decision_fields(entry)
+                if fields is None or fields.get('tool_name') not in _SHELL_TOOLS:
+                    continue
+                session, call = fields.get('conversation.id', ''), fields.get('call_id', '')
+                version = 'codex-cli ' + fields.get('app.version', '')
+                decision = fields.get('decision', '')
+                nanos = entry.get('timeUnixNano')
+                if (
+                    not _NATIVE_ID.fullmatch(session)
+                    or (call and not _NATIVE_ID.fullmatch(call))
+                    or not CODEX_VERSION.fullmatch(version)
+                    or not _ANSWER.fullmatch(decision)
+                    or not isinstance(nanos, str)
+                    or not re.fullmatch(r'[0-9]{1,20}', nanos)
+                ):
+                    continue
+                seconds, fraction = divmod(int(nanos), 10**9)
+                when = datetime.fromtimestamp(seconds, UTC) + timedelta(microseconds=fraction // 1000)
+                event = {
+                    'kind': 'tool_decision',
+                    'session_id': session,
+                    'version': version,
+                    'source': _SOURCES.get(fields.get('source', '').lower(), 'unknown'),
+                    'decision': decision,
+                    'time': when.isoformat(),
+                }
+                if call:
+                    event['call_id'] = call
+                # The exporter supplies a timestamp and call ID, with no log record ID.
+                key = json.dumps([event, nanos], sort_keys=True).encode()
+                yield {**event, 'event_id': hashlib.sha256(key).hexdigest()}

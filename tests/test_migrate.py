@@ -337,6 +337,10 @@ def test_primary_and_unique_keys(db: psycopg.Connection) -> None:
         assert unique.get(table, set()) == UNIQUE_KEYS.get(table, set()), table
 
 
+def test_click_events_use_host_and_namespace_in_deduplication_key(db: psycopg.Connection) -> None:
+    assert key_columns(db, 'p')['approval_click_events'] == {('namespace', 'host', 'kind', 'event_id')}
+
+
 def test_parent_session_fk_sets_null(db: psycopg.Connection) -> None:
     row = one(
         db,
