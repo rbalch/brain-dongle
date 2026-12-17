@@ -70,6 +70,7 @@ class Config:
     decision_url: str | None = None
     decision_model: str | None = None
     decision_screen: bool = False
+    decision_nightly: bool = False
 
 
 def _reject_unknown(table: dict[str, Any], allowed: set[str], where: str) -> None:
@@ -182,6 +183,7 @@ def load(path: Path | None = None) -> Config:
             'decision_url',
             'decision_model',
             'decision_screen',
+            'decision_nightly',
             'judge',
             'serve_host',
             'serve_port',
@@ -227,6 +229,11 @@ def load(path: Path | None = None) -> Config:
         raise ValueError('config key decision_screen must be true or false')
     if decision_screen and decision_url is None:
         raise ValueError('decision_screen needs decision_url and decision_model')
+    decision_nightly = data.get('decision_nightly', False)
+    if type(decision_nightly) is not bool:
+        raise ValueError('config key decision_nightly must be true or false')
+    if decision_nightly and decision_url is None:
+        raise ValueError('decision_nightly needs decision_url and decision_model')
     approvals_enabled = data.get('approvals_enabled', False)
     if type(approvals_enabled) is not bool:
         raise ValueError('config key approvals_enabled must be true or false')
@@ -266,6 +273,7 @@ def load(path: Path | None = None) -> Config:
         decision_url=decision_url,
         decision_model=decision_model,
         decision_screen=decision_screen,
+        decision_nightly=decision_nightly,
         judge=judge,
         serve_host=serve_host,
         serve_port=serve_port,

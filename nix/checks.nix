@@ -115,6 +115,16 @@ let
       services.bdongle-ingest.llmModel = "synthetic-llm";
     }];
   };
+  nightly = (nixosDream.extendModules {
+    modules = [{
+      services.bdongle-ingest = {
+        decisionNightly = true;
+        decisionUrl = "http://127.0.0.1:8082";
+        decisionModel = "synthetic-model";
+      };
+    }];
+  }).config;
+  nightlyTop = lib.head (lib.splitString "[hosts." nightly.environment.etc."bdongle/config.toml".text);
   nixosDreamTimes = nixosDream.extendModules {
     modules = [{
       services.bdongle-ingest.dreamTime = "05:00";
@@ -406,6 +416,12 @@ in
       lib.toList dreamSvc.unitConfig.OnSuccess == [ "bdongle-recap.service" ]
       && lib.toList dreamSvc.unitConfig.OnFailure == [ "bdongle-recap.service" ]))
     (t "dream timer OnCalendar 04:30" (dreamTimer.timerConfig.OnCalendar == "*-*-* 04:30:00"))
+    (t "decision nightly uses the same dream timer and opts in before host tables" (
+      has "decision_nightly = true" nightlyTop && failing nightly == [ ]
+      && nightly.systemd.timers.bdongle-dream.timerConfig.OnCalendar == dreamTimer.timerConfig.OnCalendar
+      && nightly.systemd.services.bdongle-dream.serviceConfig.ExecStart == dreamSvc.serviceConfig.ExecStart))
+    (t "decision nightly off by default" (
+      !cDream.services.bdongle-ingest.decisionNightly && !has "decision_nightly" dreamText))
     (t "dream timer Persistent false" (dreamTimer.timerConfig.Persistent == false))
     (t "dream timer wantedBy timers.target" (lib.elem "timers.target" dreamTimer.wantedBy))
     (t "recap ExecStart is bdongle recap" (lib.hasSuffix "bdongle recap" (toString recapSvc.serviceConfig.ExecStart)))

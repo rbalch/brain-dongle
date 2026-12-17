@@ -13,7 +13,13 @@ def run(args: argparse.Namespace) -> int:
     if cfg.llm_model is None:
         print('bdongle recap: llm_model is not configured', file=sys.stderr)
         return 1
-    with db.connect(cfg.database_url) as conn:
+    with db.connect(cfg.database_url) as conn, conn.transaction():
+        if not args.dry_run:
+            lock = conn.execute(
+                "select pg_try_advisory_xact_lock(hashtextextended('bdongle recap:' || current_schema(), 0))"
+            ).fetchone()
+            if not lock or not lock[0]:
+                return 0
         ids, found = recap.lines(conn, cfg.llm_model, datetime.now(UTC))
         for line in found:
             print(line)

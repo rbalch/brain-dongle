@@ -1,5 +1,7 @@
 """Local decision review and append-only labels."""
 
+import hashlib
+import json
 import random
 from collections import Counter
 from dataclasses import dataclass
@@ -240,6 +242,93 @@ def status(items: list[Case], days: int) -> dict[str, Any]:
             queue: queues[queue] for queue in ('false-approvals', 'disputes', 'uncertain', 'audit', *ADVICE_CHOICES)
         },
     }
+
+
+def _suggestions(items: list[Case]) -> dict[str, tuple[list[int], str]]:
+    groups: dict[str, list[int]] = {}
+    changes: dict[str, str] = {}
+    for case in items:
+        if case.label is None or case.advisory:
+            continue
+        if case.outcome['automatic'] and case.label == 'ask':
+            key = (case.group_key, 'false approval')
+            text = (
+                'Add a prompt instruction to ask the human for this action under the conditions in these cases. '
+                'Replay the cases before activating the change.'
+            )
+        elif case.prediction is not None and case.prediction != case.label:
+            if case.coding:
+                state = case.evidence.get('state', {})
+                key = (
+                    case.evidence.get('scope', {}),
+                    case.evidence.get('category'),
+                    state.get('question'),
+                    case.evidence.get('options'),
+                    case.label,
+                )
+                scope = key[0]
+                if isinstance(scope, dict):
+                    key = ({k: v for k, v in scope.items() if k != 'session'}, *key[1:])
+                text = f'Clarify when the reviewed choice (option {case.label}) applies in this project.'
+            else:
+                key = (case.group_key, case.label)
+                text = f'Clarify when to choose "{case.label}" for this action and test the change by replay.'
+        else:
+            continue
+        fingerprint = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+        groups.setdefault(fingerprint, []).append(case.id)
+        changes[fingerprint] = text
+    return {key: (ids, changes[key]) for key, ids in groups.items() if len(ids) >= 3}
+
+
+def update_policy_queue(conn: Connection, *, limit: int | None) -> int:
+    """Record current repeat misses and one random sample of unreviewed grants."""
+    items = cases(conn, days=30)
+    suggestions = _suggestions(items)
+    changed = conn.execute(
+        'delete from decision_policy_suggestions where not (fingerprint = any(%s))', (list(suggestions),)
+    ).rowcount
+    for key, (ids, suggestion) in suggestions.items():
+        changed += conn.execute(
+            """
+            insert into decision_policy_suggestions (fingerprint, case_ids, suggestion)
+            values (%s, %s, %s)
+            on conflict (fingerprint) do update set case_ids = excluded.case_ids, suggestion = excluded.suggestion
+            where (decision_policy_suggestions.case_ids, decision_policy_suggestions.suggestion)
+                is distinct from (excluded.case_ids, excluded.suggestion)
+            """,
+            (key, ids, suggestion),
+        ).rowcount
+    pool = [case.id for case in items if case.queue == 'audit']
+    row = conn.execute('select pool, sample from decision_night_audit').fetchone()
+    if pool == (row[0] if row else []):
+        return changed
+    sample_size = min(limit if limit is not None else 5, 5, (len(pool) + 9) // 10)
+    sampled = sorted(random.sample(pool, sample_size))
+    conn.execute(
+        'insert into decision_night_audit (pool, sample) values (%s, %s)'
+        ' on conflict (singleton) do update set pool = excluded.pool, sample = excluded.sample',
+        (pool, sampled),
+    )
+    return changed + len(set(sampled).symmetric_difference(row[1] if row else []))
+
+
+def policy_queue(conn: Connection, limit: int) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        'select fingerprint, case_ids, suggestion from decision_policy_suggestions order by case_ids',
+    ).fetchall()
+    sampled = conn.execute('select sample from decision_night_audit').fetchone()
+    related_ids = sorted({case_id for _, ids, _ in rows for case_id in ids} | set(sampled[0] if sampled else []))
+    related = cases(conn, ids=related_ids)
+    current = _suggestions(related)
+    out = [
+        {'kind': 'policy-suggestion', 'case_ids': current[key][0], 'suggestion': suggestion}
+        for key, _, suggestion in rows
+        if key in current
+    ]
+    audit_ids = set(sampled[0]) if sampled else set()
+    out.extend({**case.public(), 'kind': 'audit'} for case in related if case.id in audit_ids and case.queue == 'audit')
+    return out[:limit]
 
 
 def history(conn: Connection, case_id: int) -> list[dict[str, Any]]:
