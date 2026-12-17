@@ -107,6 +107,13 @@ let
     decisionUrl = "http://127.0.0.1:8082";
     decisionModel = "synthetic-model";
   };
+  tailnetApproval = decisionConfig {
+    serve = true;
+    approvals = true;
+    approvalTailscalePeer = "synthetic-peer-a";
+    decisionUrl = "http://model.test:8082";
+    decisionModel = "synthetic-model";
+  };
   clickEvidence = decisionConfig {
     approvals = true;
     approvalClickEvidence = true;
@@ -380,6 +387,11 @@ in
     (t "decision keys rendered before host tables" (
       has "decision_url = \"http://decision.invalid:8082/\"" decisionTop
       && has "decision_model = \"synthetic-model\"" decisionTop && failing decision == [ ]))
+    (t "tailnet peer config and service tools" (
+      has "approval_tailscale_peer = \"synthetic-peer-a\"" tailnetApproval.environment.etc."bdongle/config.toml".text
+      && lib.elem pkgs.tailscale tailnetApproval.systemd.services.bdongle-serve.path
+      && lib.elem pkgs.iproute2 tailnetApproval.systemd.services.bdongle-serve.path))
+    (t "tailnet peer optional" (!has "approval_tailscale_peer" configText))
     (t "approvals off by default" (!has "approvals_enabled" configText))
     (t "live approvals and tunnel off by default" (
       !has "approvals_live_enabled" configText && !has "approvals_live_enabled" clickEvidenceText

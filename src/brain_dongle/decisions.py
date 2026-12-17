@@ -117,18 +117,23 @@ def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transpo
             error = None
             try:
                 assert cfg.decision_url and cfg.decision_model
-                model_transport = approval_transport.classify(cfg.decision_url, timeout=max(0, ends_at - monotonic()))
+                model_transport = approval_transport.classify(
+                    cfg.decision_url, timeout=max(0, ends_at - monotonic()), peer=cfg.approval_tailscale_peer
+                )
                 if model_transport.kind == 'blocked':
-                    raise approval_transport.TransportBlocked('transport blocked')
+                    raise approval_transport.TransportBlocked(model_transport.report())
                 if model_transport.kind == 'lan':
                     logging.getLogger(__name__).warning(model_transport.report())
                 timeout = ends_at - monotonic()
                 answers = systemone.SystemOneClient(
                     cfg.decision_url, cfg.decision_model, timeout=timeout, transport=model_transport
                 ).ask(state, questions)
-            except approval_transport.TransportBlocked:
-                error = 'model transport blocked'
-            except (systemone.SystemOneError, ValueError):
+            except approval_transport.TransportBlocked as exc:
+                error = str(exc)
+            except systemone.SystemOneError as exc:
+                detail = str(exc)
+                error = detail if detail.startswith('Tailscale ') else 'model request failed'
+            except ValueError:
                 error = 'model request failed'
             latency = (monotonic() - start) * 1000
             if check:

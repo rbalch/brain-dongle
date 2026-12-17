@@ -1,13 +1,19 @@
 """Client for the native System One API."""
 
 import asyncio
+import http.client as http_client
+import ipaddress
 import json
 import math
+import socket
+import threading
+from contextlib import suppress
+from time import monotonic
 from typing import Any, TypeGuard
 
 import httpx2
 
-from brain_dongle.approval_transport import Transport
+from brain_dongle.approval_transport import Transport, TransportBlocked, verify_peer
 
 MAX_INPUT_TOKENS = 32_767
 MAX_OPTIONS = 256
@@ -90,8 +96,57 @@ class SystemOneClient:
         self.timeout = timeout
         self.transport = transport
 
+    def _tailnet_request(self, method: str, path: str, body: dict[str, Any] | None, ends_at: float) -> bytes:
+        assert self.transport is not None
+        transport = self.transport
+
+        def remaining() -> float:
+            value = ends_at - monotonic()
+            if value <= 0:
+                raise TimeoutError
+            return value
+
+        family = socket.AF_INET6 if ipaddress.ip_address(transport.address).version == 6 else socket.AF_INET
+        if not hasattr(socket, 'SO_BINDTODEVICE'):
+            raise TransportBlocked('Tailscale interface binding unavailable')
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+
+            def expire() -> None:
+                with suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+                    sock.close()
+
+            timer = threading.Timer(remaining(), expire)
+            timer.daemon = True
+            timer.start()
+            try:
+                sock.settimeout(remaining())
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'tailscale0\0')
+                verify_peer(transport, ends_at)
+                sock.settimeout(remaining())
+                sock.connect((transport.address, transport.port))
+                verify_peer(transport, ends_at)
+                sock.settimeout(remaining())
+                conn = http_client.HTTPConnection(transport.hostname, transport.port, timeout=remaining())
+                conn.sock = sock
+                data = json.dumps(body).encode() if body is not None else None
+                remaining()
+                conn.request(
+                    method, path, body=data, headers={'Host': transport.host_header, 'Content-Type': 'application/json'}
+                )
+                response = conn.getresponse()
+                if not 200 <= response.status < 300:
+                    raise SystemOneError(f'System One {method} {path}: HTTP {response.status}')
+                return response.read() if method == 'POST' else b''
+            finally:
+                timer.cancel()
+
     async def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> bytes:
         try:
+            if self.transport and self.transport.kind == 'tailscale':
+                ends_at = monotonic() + self.timeout
+                async with asyncio.timeout(self.timeout):
+                    return await asyncio.to_thread(self._tailnet_request, method, path, body, ends_at)
             async with (
                 asyncio.timeout(self.timeout),
                 httpx2.AsyncClient(trust_env=False, follow_redirects=False, timeout=self.timeout) as http,
@@ -109,7 +164,9 @@ class SystemOneClient:
                 return await response.aread() if method == 'POST' else b''
         except (TimeoutError, httpx2.TimeoutException):
             raise SystemOneError(f'System One {method} {path}: request timed out') from None
-        except (httpx2.RequestError, httpx2.InvalidURL):
+        except TransportBlocked as exc:
+            raise SystemOneError(str(exc)) from None
+        except (httpx2.RequestError, httpx2.InvalidURL, OSError, http_client.HTTPException):
             raise SystemOneError(f'System One {method} {path}: connection failed') from None
 
     def health(self) -> None:

@@ -85,6 +85,9 @@ let
   + lib.optionalString cfg.approvalsLive ''
     approvals_live_enabled = true
   ''
+  + lib.optionalString (cfg.approvalTailscalePeer != null) ''
+    approval_tailscale_peer = ${q cfg.approvalTailscalePeer}
+  ''
   + lib.optionalString cfg.approvalDgxTunnel ''
     approval_dgx_tunnel = true
   ''
@@ -158,6 +161,11 @@ in
     approvals = lib.mkEnableOption "approval observations from separately enrolled personal hosts";
     approvalClickEvidence = lib.mkEnableOption "accept filtered Codex click evidence on the existing observation service";
     approvalsLive = lib.mkEnableOption "live approval gate on individually enabled projects with verified Codex paths";
+    approvalTailscalePeer = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9_-]+");
+      default = null;
+      description = "Stable Tailscale peer ID for approval model requests.";
+    };
     approvalDgxTunnel = lib.mkEnableOption "operator attestation that decisionUrl is an authenticated DGX forward on numeric loopback";
     codeRyanUrl = lib.mkOption {
       type = lib.types.nullOr decisionOrigin;
@@ -475,6 +483,7 @@ in
     (lib.mkIf (cfg.serve && cfg.secretsFile != null) {
       systemd.services.bdongle-serve = {
         description = "braindongle serve daemon (/prime and MCP)";
+        path = lib.optionals (cfg.approvalTailscalePeer != null) [ pkgs.tailscale pkgs.iproute2 ];
         wantedBy = [ "multi-user.target" ];
         after = [ "postgresql.service" "network-online.target" ];
         wants = [ "postgresql.service" "network-online.target" ];

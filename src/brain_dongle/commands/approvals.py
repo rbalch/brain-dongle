@@ -98,7 +98,7 @@ def _doctor(conn: psycopg.Connection, host: str, url: str, reviewer: str | None,
     print(f'Last authenticated transport: {transport or "missing"}')
     trusted_transport = hosts.trusted_origin(url) and transport in ('https', 'loopback')
     print(f'Hook transport readiness: {"verified" if trusted_transport else "unavailable"}')
-    print(approval_transport.classify(cfg.decision_url).report())
+    print(approval_transport.classify(cfg.decision_url, peer=cfg.approval_tailscale_peer).report())
     print(f'Project trust: {mode or "unverified"}')
     print(f'Reviewer evidence: {reviewer or "missing"} (operator report of actual fallback)')
     ready = enrolled and bool(version) and trusted_transport and mode in ('observe', 'live') and reviewer == 'user'
