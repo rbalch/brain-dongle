@@ -55,3 +55,14 @@ system.
 | `controls/` | Executable checks that enforce the rules |
 | `src/brain_dongle/` | The package (CLI entry point will be `bdongle`) |
 | `flake.nix` | Dev shell, package, NixOS module |
+
+## Releases
+
+Ryan requests a release and merges its frozen `release-YYYY-MM-DD` branch into
+`main`. Preview with `python3 scripts/release-tag.py --rev HEAD`. The main merge
+date may produce a different tag. Both Linux builds must pass before merge. Wait
+for publication, and retry a failed run with `gh run rerun <run-id> --failed`.
+Fetch tags, inspect `gh release view <tag>`, and compare
+`git rev-parse 'refs/tags/<tag>^{commit}'` with the merge SHA before updating a
+box. On the first release, Ryan checks both native builds and the published SHA.
+Do not edit tags manually during publication.

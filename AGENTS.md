@@ -112,7 +112,7 @@ on `develop` by a landing PR from the epic branch itself, at spec end or sooner 
 PRs are the only PRs of the epic a human approves: Ryan reviews and merges them, for
 blockers only, rule and security changes aside; push back on direction at the spec,
 before the build. No PR requests reviewers. `main` is what Ryan's NixOS boxes build from:
-`develop` → `main` is a release PR, opened only when Ryan asks (`orchestrate` section 10),
+`release-YYYY-MM-DD` → `main` is a release PR, cut from `develop` only when Ryan asks (`orchestrate` section 10),
 and Ryan merges it. Agents never push, commit or merge to `main` or `develop`. Work starts
 from `develop`. The flow is in the `orchestrate` skill.
 
