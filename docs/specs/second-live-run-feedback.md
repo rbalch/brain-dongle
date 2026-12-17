@@ -10,6 +10,29 @@ test a revised instruction overnight without changing permissions.
 
 ## Approach
 
+### Try the interface first
+
+Start with `make demo` on the SR-00 branch. It opens an interactive
+terminal with fixed examples. It needs no database, model, network,
+credentials or live config. Mark every screen as a demo. Keep changes
+in memory and reset on restart. Preserve this command for later design
+changes. Before connecting a new screen, let Ryan try it with fake data.
+Record his feedback in its brief. Hold only that interface while he tries
+it. A scripted walkthrough checks the keys. Ryan judges the design.
+
+| Screen | What to try |
+| --- | --- |
+| 1 · Review | Compare a focused case with a queue beside it. Reveal the prediction or open a reason dialog. |
+| 2 · Morning | Inspect a proposed change that would save two prompts but allow one action Ryan wanted to check. |
+| 3 · New laptop | Compare Codex and Pi suggestions, inspect their sources and preview a selection. |
+
+Use the project Python terminal library for the first demo. Borrow the
+keyboard behavior, framed panels, popup dialogs and shortcut guide Ryan
+liked in Usenaut. Keep data and actions separate from drawing the screen.
+Connect the approved review display to the CLI in SR-01. The other two
+scenes explore the design. The morning data comes from a fixed example
+night and does not depend on what Ryan just selected.
+
 ### Review one request
 
 Run `bdongle decisions review --limit 5`. Show the request, folder and
@@ -105,6 +128,33 @@ Group sessions and repeated actions together. Reserve later independent
 groups for evaluation and flag corrected examples. Restrict use to the
 original scope. No sharing of commands or export into general training.
 
+### What a new machine should remember
+
+Ryan wants a new personal machine or a different agent to start with
+familiar choices. A review tells us what Ryan would delegate. A saved
+rule shows what a tool currently permits or blocks. An automatic outcome
+shows what its reviewer decided in one context. Keep these sources
+distinct. Include agreements, denials, conflicting evidence and unknowns.
+Use automation to find useful examples even before a human labels them.
+Only explicit reviews provide the targets for this plan's training examples.
+
+The permission hook misses actions that rules already allow. Zero requests
+cannot tell us whether a rule worked. The new laptop demo shows a saved
+rule separately from automatic decisions and human answers. Show the
+action, arguments, scope, source and effect on the target tool. A familiar
+version check, running project tests and publishing a package deserve
+separate treatment even when all three use uv. A Codex prefix can match
+extra arguments. The existing Pi extension supplies context at session
+start. It does not install permission rules.
+
+The longer-term goal is a command that shows useful settings from another
+machine and lets Ryan apply them. Preserve explicit blocks, local trust,
+project boundaries and revocations. Never transfer a grant by counting
+automated approvals. Keep private commands, paths and client data local
+to their original scope. This plan shows the interaction with fake data.
+The real rule reader, cross-host transfer and configuration writer need
+their own scope before implementation.
+
 ### What changes overnight
 
 For example, Ryan might delegate a test run but want to see a release
@@ -130,6 +180,11 @@ handle familiar requests. Check those separately before changing modes.
 
 ## Decisions
 
+- Try reusable scenes before building the real interfaces. See pending
+  P-1217-try-terminal-screens-with-fake-data-first.
+- Keep rule history, automation and personal preferences distinguishable.
+  See pending P-1217-carry-familiar-choices-across-tools.
+
 - Ryan chose Enter to save Allow and advance. See pending
   P-1217-review-repeated-choices-with-one-key.
 - Keep all private observations, including failed scores, per
@@ -145,7 +200,8 @@ handle familiar requests. Check those separately before changing modes.
 
 | ID | Depends on | What Ryan can try |
 | --- | --- | --- |
-| SR-01 | — | Use the review menu and reveal a failed prediction. |
+| SR-00 | — | Try the three synthetic screens and choose a review layout. |
+| SR-01 | 00 | Use the review menu and reveal a failed prediction. |
 | SR-02 | — | Compare request, score, label and vote counts. |
 | SR-03 | — | Check delivery under a requested reviewer in one session. |
 | SR-04 | — | Judge five different actions and resume a saved sample. |
@@ -157,7 +213,10 @@ handle familiar requests. Check those separately before changing modes.
 | SR-10 | 09 | See the last nightly trial and its result in status. |
 | SR-11 | 09 | Check private training examples for both allow and ask. |
 
-Pair SR-01 with SR-02, SR-05 with SR-03, then SR-04 with SR-06.
+Start SR-00 first. Run SR-02 alongside it. Before SR-01, let Ryan try
+the review demo and record his choice. Pair SR-05 with SR-03, then
+SR-04 with SR-06. Before building the morning display, let Ryan try
+the example report and record his feedback for SR-09 and SR-10.
 Coordinate the approval CLI and onboarding edits with FL-07 and FL-08
 if either still edits setup. These are file overlaps only.
 Serialize edits to commands/decisions.py across SR-01, 04, 05, 07 and
@@ -171,6 +230,10 @@ activation. Codex 0.178.0 lacks a verified click adapter here. This plan
 makes that gap visible and gives Ryan a way to supply labels now.
 
 ## Open questions
+
+Ryan will choose the review layout and report details after trying the
+demos. A later design must settle which preferences can travel and how a
+command should preview, apply, verify and undo tool-specific settings.
 
 Ryan can check the installed client's behavior with SR-03. If Auto-review
 delivers no case, investigate the client before choosing another source.
