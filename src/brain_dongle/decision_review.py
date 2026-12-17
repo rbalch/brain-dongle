@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from psycopg import Connection
 from psycopg.rows import dict_row
 
-from brain_dongle import approval_rules
+from brain_dongle import approval_rules, decision_extract
 
 DELEGATION_CHOICES = ('allow', 'ask')
 AUDIT_CONFIDENCE = 0.95
@@ -18,12 +18,17 @@ ROUTES = ('allow', 'ask', 'abstain', 'error')
 SOURCES = ('review', 'human_click', 'inferred')
 
 _CASES = """
-    select c.id, c.kind, c.created_at, c.evidence, e.host, e.id as event_id,
+    select c.id, c.kind, c.created_at, coalesce(r.evidence, c.evidence) as evidence,
+           r.id as case_revision_id, e.host, e.id as event_id,
            p.id as prediction_id, p.model, p.probabilities, p.route, p.error, v.version as policy_version,
            (select l.answer from current_decision_labels l where l.case_id = c.id and l.source = 'review') as label,
            (select l.answer from current_decision_labels l where l.case_id = c.id and l.source = 'human_click') as click,
            (select l.answer from current_decision_labels l where l.case_id = c.id and l.source = 'inferred') as inferred
     from decision_cases c join decision_events e on e.id = c.event_id
+    left join lateral (
+        select id, evidence from decision_case_revisions
+        where case_id = c.id order by evidence_through desc, id desc limit 1
+    ) r on true
     left join decision_predictions p on p.case_id = c.id
     left join decision_policies v on v.id = p.policy_id
     where (%s::bigint[] is null or c.id = any(%s::bigint[]))
@@ -51,13 +56,22 @@ class Case:
 
     @property
     def choices(self) -> tuple[str, ...]:
+        if self.coding:
+            return tuple(option['id'] for option in self.evidence.get('options', []))
         return DELEGATION_CHOICES if self.row['kind'] == 'approval' else ()
+
+    @property
+    def coding(self) -> bool:
+        return self.row['kind'] == decision_extract.KIND
 
     @property
     def probability(self) -> float | None:
         probabilities = self.row['probabilities']
         if self.row['error'] or not isinstance(probabilities, dict):
             return None
+        if self.coding:
+            choice = probabilities.get('choice', {})
+            return choice.get('probabilities', {}).get(choice.get('choice'))
         delegate = probabilities.get('delegate')
         score = delegate.get('noul') if isinstance(delegate, dict) else None
         return (
@@ -66,6 +80,9 @@ class Case:
 
     @property
     def prediction(self) -> str | None:
+        if self.coding:
+            choice = (self.row['probabilities'] or {}).get('choice', {}).get('choice')
+            return choice if choice in self.choices else None
         score = self.probability
         if score is None or score == 0.5 or not self.choices:
             return None
@@ -192,6 +209,7 @@ def history(conn: Connection, case_id: int) -> list[dict[str, Any]]:
         return cur.execute(
             """
             select l.id, l.source, l.answer, l.reason, l.created_at, l.prior_id,
+                   l.case_revision_id, l.verified_reply_id, l.shareable,
                    exists (select 1 from decision_labels next where next.prior_id = l.id) as superseded
             from decision_labels l where l.case_id = %s order by l.id
             """,
@@ -213,7 +231,29 @@ def public_revision(case: Case, revision: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def append_label(conn: Connection, case_id: int, answer: str, reason: str | None = None) -> int:
+def case_review(conn: Connection, case: Case) -> dict[str, Any] | None:
+    with conn.cursor(row_factory=dict_row) as cur:
+        row = cur.execute(
+            """
+            select id, answer, case_revision_id, verified_reply_id, shareable
+            from current_decision_labels where case_id = %s and source = 'review'
+            """,
+            (case.id,),
+        ).fetchone()
+    if row is not None and row['case_revision_id'] != case.row['case_revision_id']:
+        row.update(shareable=False, verified_reply_id=None)
+    return row
+
+
+def append_label(
+    conn: Connection,
+    case_id: int,
+    answer: str,
+    reason: str | None = None,
+    *,
+    general: bool = False,
+    verified_reply_id: str | None = None,
+) -> int:
     with conn.transaction():
         # Serialize corrections, including concurrent attempts to add the first revision.
         if conn.execute('select id from decision_cases where id = %s for update', (case_id,)).fetchone() is None:
@@ -221,22 +261,35 @@ def append_label(conn: Connection, case_id: int, answer: str, reason: str | None
         case = get_case(conn, case_id)
         if answer not in case.choices:
             raise ReviewError('invalid answer; choose ' + (' or '.join(case.choices) or 'a case with review choices'))
+        if (general or verified_reply_id is not None) and not case.coding:
+            raise ReviewError('general coding review and verified replies require a coding case')
+        if verified_reply_id is not None:
+            outcome = case.evidence['outcome']
+            if (
+                not outcome['target_eligible']
+                or outcome['evidence_id'] != verified_reply_id
+                or decision_extract.linked_reply(conn, case.evidence) is None
+            ):
+                raise ReviewError('reply must identify eligible human evidence linked to this case')
+        case_revision = case.row['case_revision_id']
         latest = conn.execute(
-            "select id, answer, reason from current_decision_labels where case_id = %s and source = 'review'",
+            'select id, answer, reason, case_revision_id, verified_reply_id, shareable '
+            "from current_decision_labels where case_id = %s and source = 'review'",
             (case_id,),
         ).fetchone()
-        if latest is not None and latest[1:] == (answer, reason):
+        if latest is not None and latest[1:] == (answer, reason, case_revision, verified_reply_id, general):
             return latest[0]
         row = conn.execute(
             """
-            insert into decision_labels (case_id, source, answer, reason, prior_id)
-            values (%s, 'review', %s, %s, %s) returning id
+            insert into decision_labels
+                (case_id, source, answer, reason, prior_id, case_revision_id, verified_reply_id, shareable)
+            values (%s, 'review', %s, %s, %s, %s, %s, %s) returning id
             """,
-            (case_id, answer, reason, latest[0] if latest else None),
+            (case_id, answer, reason, latest[0] if latest else None, case_revision, verified_reply_id, general),
         ).fetchone()
         assert row is not None
         prior_answer = latest[1] if latest else case.outcome['automatic']
-        if answer == 'ask' and prior_answer == 'allow':
+        if case.row['kind'] == 'approval' and answer == 'ask' and prior_answer == 'allow':
             approval_rules.correct(conn, case_id, row[0])
         return row[0]
 
