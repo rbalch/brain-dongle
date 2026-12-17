@@ -30,6 +30,9 @@ is not proof of a click.
 
 Return to setup and confirm the exact Git scope and observation separately.
 Setup reports capture, the scored case, reviewer and observation readiness.
+Scoring a request does not prove that a human approved it. If scoring is still
+running, wait and retry setup; do not send the test again. User-wide hooks can
+capture commands and descriptions, including secrets, before project trust.
 A pending result exits nonzero. It keeps private probe state so a retry can
 match the same request. Run `bdongle approvals setup` again after the request
 arrives. A changed enrollment, Git identity or settings starts a new probe.
