@@ -37,7 +37,7 @@ def install(
     receiver.status = 401
     monkeypatch.setattr('socket.gethostname', lambda: 'demo')
     monkeypatch.setattr('sys.stdin.isatty', lambda: True)
-    monkeypatch.setattr('builtins.input', lambda *_: 'yes')
+    monkeypatch.setattr('builtins.input', lambda prompt='': 'user' if 'who' in prompt.lower() else 'yes')
     credential = cli_env.root / 'credentials' / 'demo.token'
     return codex, credential, ['approvals', 'setup', '--credential-file', str(credential), '--url', receiver.url]
 
@@ -52,7 +52,7 @@ def test_walkthrough(
     install: tuple[Path, Path, list[str]], db: psycopg.Connection, capsys: pytest.CaptureFixture[str]
 ) -> None:
     codex, credential, args = install
-    assert cli.main(args) == 0
+    assert cli.main(args) != 0  # Installation is pending until a scored observation is verified.
     output = capsys.readouterr().out
     data = json.loads((codex / 'hooks.json').read_text())['hooks']
     assert len(data['SessionStart']) == 1
@@ -66,7 +66,7 @@ def test_walkthrough(
     print('PreToolUse: 1; PermissionRequest: 1; root reviewer: user; token: private; verification: pending')
     before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in codex.iterdir() if p.is_file()}
     assert hosts(db) == 1
-    assert cli.main(args) == 0
+    assert cli.main(args) != 0  # Installation is pending until a scored observation is verified.
     assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in codex.iterdir() if p.is_file()} == before
     assert hosts(db) == 1
     print('Second run: zero changes; no extra backups')
@@ -126,7 +126,7 @@ def test_failed_second_write_can_resume(
         assert cli.main(args) != 0
     backups = [p for p in codex.iterdir() if 'backup' in p.name or '.bak' in p.name]
     assert backups and all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in backups)
-    assert cli.main(args) == 0
+    assert cli.main(args) != 0  # Installation is pending until a scored observation is verified.
     assert hosts(db) == 1
     data = json.loads((codex / 'hooks.json').read_text())['hooks']
     assert len(data['PreToolUse']) == len(data['PermissionRequest']) == 1
@@ -238,7 +238,7 @@ def test_missing_files_are_created_in_custom_codex_home(
     _, credential, args = install
     custom = tmp_path / 'custom-codex'
     monkeypatch.setenv('CODEX_HOME', str(custom))
-    assert cli.main(args) == 0
+    assert cli.main(args) != 0  # Installation is pending until a scored observation is verified.
     assert (custom / 'hooks.json').is_file() and (custom / 'config.toml').is_file()
     assert stat.S_IMODE(credential.stat().st_mode) == 0o600
 
@@ -257,7 +257,7 @@ def test_preserves_unrelated_hooks_and_project_files(install: tuple[Path, Path, 
     before_project = file_snapshot(project)
     before_hooks = hooks.read_bytes()
     before_config = (codex / 'config.toml').read_bytes()
-    assert cli.main(args) == 0
+    assert cli.main(args) != 0  # Installation is pending until a scored observation is verified.
     result = json.loads(hooks.read_text())['hooks']
     assert result['SessionStart'] == original['hooks']['SessionStart']
     assert result['PreToolUse'][0] == unrelated
@@ -280,7 +280,7 @@ def test_existing_enrollment_is_reused(
         'insert into approval_hosts (host, credential_hash) values (%s, %s)', ('demo', approval_hosts.digest(token))
     )
     db.commit()
-    assert cli.main(args) == 0
+    assert cli.main(args) != 0  # Installation is pending until a scored observation is verified.
     assert credential.read_text() == token + '\n'
     assert token not in capsys.readouterr().out
     assert hosts(db) == 1
@@ -315,7 +315,7 @@ def test_refreshes_partial_old_nix_hook_preserving_repeated_other_hooks(
     owned = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': old, 'timeout': 3}]}
     hooks = codex / 'hooks.json'
     hooks.write_text(json.dumps({'hooks': {'PreToolUse': [unrelated, owned, unrelated]}}))
-    assert cli.main(args) == 0
+    assert cli.main(args) != 0  # Installation is pending until a scored observation is verified.
     result = json.loads(hooks.read_text())['hooks']
     assert result['PreToolUse'][0] == unrelated and result['PreToolUse'][2] == unrelated
     assert result['PreToolUse'][1]['hooks'][0]['command'] == current
@@ -330,7 +330,7 @@ def test_project_override_offers_session_action_without_changing_project_or_glob
     local.write_text('approvals_reviewer = "auto_review"\n')
     before_project = file_snapshot(project)
     before_config = (codex / 'config.toml').read_bytes()
-    assert cli.main(args) == 0
+    assert cli.main(args) != 0  # Installation is pending until a scored observation is verified.
     output = capsys.readouterr().out.lower()
     assert 'session' in output and 'auto_review' in output
     assert file_snapshot(project) == before_project
@@ -344,9 +344,9 @@ def test_declining_reviewer_edit_preserves_config(
 ) -> None:
     codex, _, args = install
     answers = iter(['yes', 'no'])
-    monkeypatch.setattr('builtins.input', lambda *_: next(answers))
+    monkeypatch.setattr('builtins.input', lambda *_: next(answers, 'no'))
     before = (codex / 'config.toml').read_bytes()
-    assert cli.main(args) == 0
+    assert cli.main(args) != 0  # Installation is pending until a scored observation is verified.
     assert (codex / 'config.toml').read_bytes() == before
     assert 'PermissionRequest' in json.loads((codex / 'hooks.json').read_text())['hooks']
 

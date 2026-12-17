@@ -20,7 +20,17 @@ from uuid import uuid4
 import httpx2
 import psycopg
 
-from brain_dongle import approval_gate, approval_rules, approval_setup, clicks, codex_setup, config, db, systemone
+from brain_dongle import (
+    approval_gate,
+    approval_rules,
+    approval_setup,
+    approval_verify,
+    clicks,
+    codex_setup,
+    config,
+    db,
+    systemone,
+)
 from brain_dongle import approval_hosts as hosts
 
 
@@ -256,6 +266,18 @@ def _local_setup(args: argparse.Namespace) -> int:
         selected = projects.get(project.root, {}) if isinstance(projects, dict) else {}
         if isinstance(selected, dict) and selected.get('approvals_reviewer') == 'auto_review':
             project_override = True
+    # Resume without repeating an install confirmation when both hooks and enrollment already match.
+    unchanged = codex_setup.prepare(codex, host, path, args.url, False)
+    if all(change.before == change.after for change in unchanged):
+        try:
+            existing_token = hosts.read_credential(path)
+            with db.connect(cfg.database_url, connect_timeout=2) as conn:
+                enrolled = hosts.authenticate(conn, existing_token) == host
+        except (OSError, ValueError, UnicodeError):
+            enrolled = False
+        if enrolled:
+            print('Codex hooks and enrollment already match; resuming verification.')
+            return approval_verify.verify(cfg, host, path, args.url, codex, project)
     print('Capture may include sensitive commands before Codex trusts the hooks. User settings apply globally.')
     if not _confirmed():
         return 1
@@ -296,7 +318,7 @@ def _local_setup(args: argparse.Namespace) -> int:
                 raise
     count = codex_setup.apply(changes)
     print(f'{count} Codex files changed. Verification pending; review and trust hooks with /hooks in Codex.')
-    return 0
+    return approval_verify.verify(cfg, host, path, args.url, codex, project)
 
 
 def _operator(args: argparse.Namespace) -> int:
