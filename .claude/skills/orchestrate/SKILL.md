@@ -1,7 +1,7 @@
 ---
 name: orchestrate
 description: >-
-  Run task files through the build→review→triage loop. For each task, in dependency order: a builder in its own worktree, acceptance tests first, two reviewers, findings mediated by you until approved, then squash, push, and a PR to the spec's epic branch, which you merge there once reviewed and CI is green. The epic lands on develop by a landing PR from the epic branch itself, which Ryan reviews and merges, always at spec end (or once only human-run work is left) and sooner if it grows (on average 4 to 10 merged PRs as a guide; suggest one to the human when well past that, never force it). develop → main is a release PR, opened only when Ryan asks. Triage findings into the ledger after each task. Use with a task directory or a single task file written by the planner skill.
+  Run task files through the build→review→triage loop. For each task, in dependency order: a builder in its own worktree, acceptance tests first, two reviewers, findings mediated by you until approved, then squash, push, and a PR to the spec's epic branch, which you merge there once reviewed and CI is green. The epic lands on develop by a landing PR from the epic branch itself, which Ryan reviews and merges, always at spec end (or once only human-run work is left) and sooner if it grows (on average 4 to 10 merged PRs as a guide; suggest one to the human when well past that, never force it). A frozen dated branch → main is a release PR, opened only when Ryan asks. Triage findings into the ledger after each task. Use with a task directory or a single task file written by the planner skill.
 ---
 
 # Orchestrate
@@ -31,7 +31,7 @@ ORCHESTRATOR (you, on develop, never inside a worktree)
   ├─ status is derived: open PR = in_review, merged = done (`make tasks`)
   ├─ reviewed, CI green → you merge it into the epic (section 8)
   ├─ when the human says, spec end, or only human-run work left   landing PR, epic-<slug> → develop, Ryan merges (section 9)
-  └─ only when Ryan asks   release PR, develop → main, Ryan merges (section 10)
+  └─ only when Ryan asks   release PR, release-YYYY-MM-DD → main, Ryan merges (section 10)
 ```
 
 ## Talking to the human
@@ -234,7 +234,7 @@ in the brief.
 your current HEAD, `develop`, so the brief always names the base and the builder's first
 command is `git reset --hard <base>`, before `codegraph init`. The base is
 `origin/epic-<slug>`, fetched just before (a fix to a landing PR included); for a
-stacked task, the branch it stacks on; for a release fix (section 10), `origin/develop`. Reuse the same builder via
+stacked task, the branch it stacks on; for a release fix (section 10), the frozen release branch. Reuse the same builder via
 `SendMessage` for fix rounds; its context is warm and the worktree is already set up.
 
 The brief is the task file's **absolute path in the root checkout** (`tasks/` is
@@ -809,24 +809,30 @@ section 0 does, before any further merge into it.
   and review bodies gets a direct reply in the PR, starting `[agent]` (section 8), with the fix's SHA or the accepted limitation
   and its score; we never resolve his threads.
 
-## 10. Release: a PR from `develop` to `main`
+## 10. Release: a frozen branch to `main`
 
-`main` is what Ryan's NixOS boxes build from. Open this PR **only when Ryan asks**
-(typically at a milestone's end), with
-`gh pr create --base main --head develop`, no reviewers, titled `release: <what it ships>`.
-Ryan merges it with **Create a merge commit**, never squash or rebase, so `main` and `develop`
-share history; you never merge it. The body:
+Only when Ryan asks, fetch `develop` and cut `release-YYYY-MM-DD` from its tip,
+using the UTC date. For repeat cuts that day append `b`, `c`, and so on. Run
+`python3 scripts/release-tag.py --rev HEAD` to preview a tag. The preview can differ
+from the tag for the main merge commit, whose date sets the release tag. Open the PR
+with `gh pr create --base main --head <release-branch>`, titled `release: <what it
+ships>`, without requesting reviewers. Ryan merges with a merge commit.
 
-- **Landed epics** since the last release (`git log --merges --first-parent
-  origin/main..origin/develop`), one line each with its landing PR;
-- **What a box running it must know**: migrations, new or changed settings, NixOS module
-  or timer changes, anything to run by hand, in the order to do it; `None` if none;
-- **Rule changes**: every `DEC-N` added or superseded since the last release, one line each.
+The PR body lists landed epics since the last release, each with its landing PR.
+List migrations, settings, module or timer changes, and manual steps in order, or
+`None`. List each added or superseded `DEC-N`.
 
-A fix Ryan asks for here is a PR into `develop` (Ryan merges), built like a task with
-`review_stage: pr-feedback` (section 2): its task file goes under `tasks/<plan>/fixes/`, the builder's
-base is `origin/develop`, and its status is its PR (`make tasks` does not track it). Reply to his comment
-as section 9 does.
+For Ryan's feedback, create a task under `tasks/<plan>/fixes/`. Run sections 0–8
+with `review_stage: pr-feedback`, using the frozen branch as the builder base and
+task PR target. Merge reviewed fix PRs into that branch. Reply as in section 9.
+Bring each fix back to `develop` by PR. Ryan merges that PR.
+
+Both native Nix jobs must pass on the release PR. Ryan checks both on the first
+release PR. After Ryan merges, wait for publication before merging another release.
+Retry a failed run with `gh run rerun <run-id> --failed`. Before updating a box,
+fetch tags and compare `git rev-parse 'refs/tags/<tag>^{commit}'` with the main merge
+SHA and inspect `gh release view <tag>`. Ryan compares them on the first release.
+Concurrent manual tag edits during publication are unsupported.
 
 ## Hard rules
 
@@ -841,7 +847,7 @@ as section 9 does.
   open PR that passed review. Rebase rules: section 0.
 - You stay on `develop`. You never `EnterWorktree`; subagents get isolation, you get the
   view from above.
-- You merge into an epic branch, never into `develop` or `main`, and never push or commit
+- You merge reviewed task PRs into an epic branch or reviewed release-fix PRs into the frozen release branch. Never merge into `develop` or `main`, and never push or commit
   to either. Never rebase or
   force-push an epic branch; it is shared. The one exception is an empty epic cut before its
   spec merged, deleted and recut (section 0).

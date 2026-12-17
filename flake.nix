@@ -19,7 +19,10 @@
     in
     {
       packages = forAllSystems (pkgs: rec {
-        bdongle = pkgs.callPackage ./nix/package.nix { };
+        bdongle = pkgs.callPackage ./nix/package.nix {
+          sourceDate = self.lastModifiedDate or null;
+          shortRev = self.shortRev or null;
+        };
         default = bdongle;
       });
 
@@ -45,7 +48,7 @@
             jq
             # tests/pi_extension_test.mjs runs the pi extension (strips types itself).
             nodejs_24
-          ];
+          ] ++ lib.optionals stdenv.isLinux [ tailscale iproute2 ];
 
           # Nix owns the interpreter; uv never downloads its own, so the shell and
           # pyproject's requires-python agree on one Python.

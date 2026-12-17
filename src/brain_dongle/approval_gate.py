@@ -4,13 +4,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Any
-from urllib.parse import urlsplit
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from brain_dongle import approval_hosts as hosts
-from brain_dongle import approval_rules, decision_policy
+from brain_dongle import approval_rules, approval_transport, decision_policy
 from brain_dongle.config import Config
 
 ALLOW = {'hookSpecificOutput': {'hookEventName': 'PermissionRequest', 'decision': {'behavior': 'allow'}}}
@@ -25,21 +24,38 @@ class Check:
     scope: approval_rules.Scope
     rule: approval_rules.Rule
     live_since: datetime
+    transport: approval_transport.Transport
 
 
-def tunnel_ready(cfg: Config) -> bool:
-    """The operator configures an authenticated forward on a numeric loopback address."""
-    return bool(
-        cfg.approval_dgx_tunnel
-        and cfg.decision_url
-        and cfg.decision_model
-        and hosts.trusted_origin(cfg.decision_url)
-        and hosts.loopback(urlsplit(cfg.decision_url).hostname or '')
+def model_transport(cfg: Config, timeout: float = 2.0) -> approval_transport.Transport:
+    return approval_transport.classify(
+        cfg.decision_url,
+        timeout=timeout,
+        peer=cfg.approval_tailscale_peer,
+        allow_insecure=cfg.allow_insecure_approval_transport,
     )
 
 
-def configured(cfg: Config) -> bool:
-    return cfg.approvals_enabled and cfg.approval_click_evidence and cfg.approvals_live_enabled and tunnel_ready(cfg)
+def transport_ready(cfg: Config, transport: approval_transport.Transport) -> bool:
+    if transport.kind in ('https', 'tailscale'):
+        return True
+    if transport.kind == 'loopback':
+        return cfg.approval_dgx_tunnel
+    return transport.kind in ('lan', 'insecure') and cfg.allow_insecure_approval_transport
+
+
+def tunnel_ready(cfg: Config) -> bool:
+    return transport_ready(cfg, model_transport(cfg))
+
+
+def configured(cfg: Config, transport: approval_transport.Transport | None = None) -> bool:
+    return bool(
+        cfg.approvals_enabled
+        and cfg.approval_click_evidence
+        and cfg.approvals_live_enabled
+        and cfg.decision_model
+        and transport_ready(cfg, transport or model_transport(cfg))
+    )
 
 
 def lock_modes(conn: Connection) -> None:
@@ -80,8 +96,10 @@ def candidate(
     ends_at: float,
     *,
     checked_scope: approval_rules.Scope | None = None,
+    transport: approval_transport.Transport | None = None,
 ) -> Check | None:
-    if not configured(cfg) or not proven(fields) or monotonic() >= ends_at:
+    transport = transport or model_transport(cfg, max(0, ends_at - monotonic()))
+    if not configured(cfg, transport) or not proven(fields) or monotonic() >= ends_at:
         return None
     project = hosts.project_from_fields(fields)
     when = datetime.fromisoformat(fields['time'])
@@ -99,7 +117,7 @@ def candidate(
     ends_at = min(ends_at, monotonic() + policy['draft']['deadline_seconds'])
     scope = checked_scope or approval_rules.resolve_request(fields, ends_at=ends_at)
     rule = approval_rules.eligible_for(conn, host, scope, when) if scope else None
-    return Check(policy, scope, rule, row[0]) if scope and rule else None
+    return Check(policy, scope, rule, row[0], transport) if scope and rule else None
 
 
 def passes(draft: dict[str, Any], answers: dict[str, Any]) -> bool:

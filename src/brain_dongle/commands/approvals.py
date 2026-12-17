@@ -8,8 +8,10 @@ import os
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
+import tomllib
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -18,7 +20,17 @@ from uuid import uuid4
 import httpx2
 import psycopg
 
-from brain_dongle import approval_gate, approval_rules, clicks, config, db, systemone
+from brain_dongle import (
+    approval_gate,
+    approval_rules,
+    approval_setup,
+    approval_verify,
+    clicks,
+    codex_setup,
+    config,
+    db,
+    systemone,
+)
 from brain_dongle import approval_hosts as hosts
 
 
@@ -47,17 +59,10 @@ def _setup(host: str, path: Path, url: str, click_evidence: bool) -> None:
         raise ValueError('credential file must use an absolute path')
     exe = shutil.which('bdongle')
     command = [str(Path(exe).absolute())] if exe else [sys.executable, '-m', 'brain_dongle.cli']
-    flags = [
-        f'BDONGLE_APPROVAL_HOST={host}',
-        f'BDONGLE_APPROVAL_TOKEN_FILE={path}',
-        f'BDONGLE_APPROVAL_URL={url}',
-    ]
-    if click_evidence:
-        flags.append('BDONGLE_APPROVAL_EVIDENCE=1')
     hook = {
         'matcher': 'Bash',
         'hooks': [
-            {'type': 'command', 'command': shlex.join(['env', *flags, *command, 'approvals', 'hook']), 'timeout': 3}
+            {'type': 'command', 'command': approval_setup.hook_command(host, path, url, click_evidence), 'timeout': 3}
         ],
     }
     print(f'On the enrolled host {host}, merge these entries into your user-level ~/.codex/hooks.json.')
@@ -86,32 +91,55 @@ def _cleanup(host: str, path: Path) -> None:
     print(f'Remove the host credential at {str(path)!r} on the enrolled host and any transfer copies.')
 
 
-def _doctor(conn: psycopg.Connection, host: str, url: str, reviewer: str | None) -> int:
+def _doctor(
+    conn: psycopg.Connection,
+    host: str,
+    url: str,
+    reviewer: str | None,
+    cfg: config.Config,
+    project_path: str | None,
+    local_ready: bool,
+) -> int:
     enrolled = conn.execute('select 1 from approval_hosts where host = %s', (host,)).fetchone() is not None
-    record = hosts.latest(conn, host)
+    selected = hosts.discover_project(str(Path.cwd()))
+    root = project_path or (selected.root if selected else None)
+    record = hosts.latest(conn, host, root) if root else {}
     version = record.get('codex_version')
     transport = record.get('transport')
     project = hosts.project_from_fields(record)
-    mode = hosts.project_mode(conn, host, project)
+    remote = bool(project_path and (selected is None or project_path != selected.root))
+    if remote:
+        print('Remote project evidence only; it cannot establish local readiness.')
+    mode = hosts.project_mode(conn, host, project) if project == selected or remote else None
     print(f'Host {host}: {"enrolled" if enrolled else "missing or revoked"}')
     print(f'Codex version at last authenticated observation: {version or "missing"}')
     print(f'Last authenticated transport: {transport or "missing"}')
     trusted_transport = hosts.trusted_origin(url) and transport in ('https', 'loopback')
-    print(f'Transport readiness: {"verified" if trusted_transport else "unavailable"}')
+    print(f'Hook transport readiness: {"verified" if trusted_transport else "unavailable"}')
+    model_transport = approval_gate.model_transport(cfg)
+    print(model_transport.report())
+    print(
+        f'Live model transport: {"eligible" if approval_gate.transport_ready(cfg, model_transport) else "unavailable"}'
+    )
     print(f'Project trust: {mode or "unverified"}')
     print(f'Reviewer evidence: {reviewer or "missing"} (operator report of actual fallback)')
-    ready = enrolled and bool(version) and trusted_transport and mode in ('observe', 'live') and reviewer == 'user'
+    evidence_ready = (
+        enrolled and bool(version) and trusted_transport and mode in ('observe', 'live') and reviewer == 'user'
+    )
+    if remote:
+        print(f'Remote observation evidence: {"available" if evidence_ready else "unavailable"}')
+    ready = local_ready and not remote and evidence_ready
     print(f'Observation readiness: {"ready" if ready else "unavailable"}')
     print(f'Click evidence: unavailable ({clicks.evidence_status(conn, host)}). Keep decisions manual.')
     print('Live mode unavailable.')
-    return 0 if ready else 1
+    return 0 if ready or (remote and evidence_ready) else 1
 
 
 def _live_policy(cfg: config.Config, conn: psycopg.Connection, snapshot: dict[str, str]) -> dict:
     if not approval_gate.proven(snapshot):
         raise ValueError('no proven Codex permission and human reviewer path; live mode unavailable')
     if not approval_gate.configured(cfg):
-        raise ValueError('live mode needs approval options and a verified loopback DGX tunnel')
+        raise ValueError('live mode needs approval options and an eligible model transport')
     active = approval_gate.policy_for(conn, cfg)
     if active is None:
         raise ValueError('live mode needs an active scored policy for the configured System One model')
@@ -136,11 +164,16 @@ def _trust_or_mode(cfg: config.Config, conn: psycopg.Connection, args: argparse.
         if hosts.project_mode(conn, host, project) is None:
             raise ValueError('trust this exact project before setting live mode')
         policy = _live_policy(cfg, conn, snapshot)
+        model_transport = approval_gate.model_transport(cfg)
+        if model_transport.kind in ('lan', 'insecure'):
+            print(model_transport.report())
         assert cfg.decision_url and cfg.decision_model
         try:
-            systemone.SystemOneClient(cfg.decision_url, cfg.decision_model, timeout=2).health()
+            systemone.SystemOneClient(
+                cfg.decision_url, cfg.decision_model, timeout=2, transport=model_transport
+            ).health()
         except systemone.SystemOneError:
-            raise ValueError('the configured DGX tunnel is unavailable') from None
+            raise ValueError('the configured model transport is unavailable') from None
     if not _confirmed():
         return 1
     with conn.transaction():
@@ -198,15 +231,140 @@ def _disable_all(args: argparse.Namespace) -> int:
     return 0
 
 
+def _local_setup(args: argparse.Namespace) -> int:
+    host = args.host or socket.gethostname()
+    path = args.credential_file or hosts.credential_path(host)
+    if not hosts.HOST.fullmatch(host) or not path.is_absolute() or not hosts.trusted_origin(args.url):
+        raise ValueError('invalid host, credential path or receiver URL')
+    approval_setup.preview(host, path, args.url, _installed_version())
+    if not sys.stdin.isatty():
+        print('Interactive confirmation requires a terminal; no changes made.')
+        return 1
+    cfg = config.load()
+    receiver_ok = approval_setup._receiver(args.url, cfg.approvals_enabled)
+    model_ok = approval_setup._model(cfg)
+    project = hosts.discover_project(str(Path.cwd()))
+    if not receiver_ok or not model_ok or not cfg.approvals_enabled or project is None:
+        print('Setup blocked by service checks or project identity.')
+        return 1
+    codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+    protected = (Path(project.root).resolve(), Path(project.common_dir).resolve())
+    candidates = (path.resolve(), codex.resolve(), Path(os.path.abspath(path)), Path(os.path.abspath(codex)))
+    if any(candidate.is_relative_to(root) for candidate in candidates for root in protected):
+        raise ValueError('unsafe credential or Codex home inside project')
+    if not codex.is_absolute():
+        raise ValueError('unsafe Codex home path')
+    project_config = Path(project.root) / '.codex' / 'config.toml'
+    project_data, _ = codex_setup.read_file(project_config)
+    project_override = False
+    if project_data is not None:
+        project_override = tomllib.loads(project_data.decode('utf-8')).get('approvals_reviewer') == 'auto_review'
+    user_config, _ = codex_setup.read_file(codex / 'config.toml')
+    if user_config is not None:
+        user_data = tomllib.loads(user_config.decode('utf-8'))
+        projects = user_data.get('projects', {})
+        selected = projects.get(project.root, {}) if isinstance(projects, dict) else {}
+        if isinstance(selected, dict) and selected.get('approvals_reviewer') == 'auto_review':
+            project_override = True
+    # Resume without repeating an install confirmation when both hooks and enrollment already match.
+    unchanged = codex_setup.prepare(codex, host, path, args.url, False)
+    if all(change.before == change.after for change in unchanged):
+        try:
+            existing_token = hosts.read_credential(path)
+            with db.connect(cfg.database_url, connect_timeout=2) as conn:
+                enrolled = hosts.authenticate(conn, existing_token) == host
+        except (OSError, ValueError, UnicodeError):
+            enrolled = False
+        if enrolled:
+            print('Codex hooks and enrollment already match; resuming verification.')
+            return approval_verify.verify(cfg, host, path, args.url, codex, project)
+    print('Capture may include sensitive commands before Codex trusts the hooks. User settings apply globally.')
+    if not _confirmed():
+        return 1
+    reviewer = False
+    if project_override:
+        print('Project auto_review overrides the user setting. Use a session override to select user review.')
+    else:
+        print('Set the global approvals reviewer to user?')
+        reviewer = _confirmed()
+    changes = codex_setup.prepare(codex, host, path, args.url, reviewer)
+    with db.connect(cfg.database_url, connect_timeout=2) as conn:
+        row = conn.execute('select credential_hash from approval_hosts where host = %s', (host,)).fetchone()
+        exists = path.exists() or path.is_symlink()
+        if row:
+            try:
+                token = hosts.read_credential(path)
+            except (OSError, ValueError, UnicodeError) as exc:
+                raise ValueError('enrolled host has missing or unsafe credential') from exc
+            if hosts.digest(token) != row[0]:
+                raise ValueError('credential mismatch; enrollment needs repair')
+        elif exists:
+            raise ValueError('credential exists without enrollment; repair before setup')
+        else:
+            token = secrets.token_urlsafe(32)
+            written = False
+            try:
+                with conn.transaction():
+                    conn.execute(
+                        'insert into approval_hosts (host, credential_hash) values (%s, %s)',
+                        (host, hosts.digest(token)),
+                    )
+                    hosts.write_credential(path, token)
+                    written = True
+                conn.commit()
+            except (OSError, psycopg.Error):
+                if written:
+                    path.unlink()
+                raise
+    count = codex_setup.apply(changes)
+    print(f'{count} Codex files changed. Verification pending; review and trust hooks with /hooks in Codex.')
+    return approval_verify.verify(cfg, host, path, args.url, codex, project)
+
+
 def _operator(args: argparse.Namespace) -> int:
+    if args.action == 'setup' and args.print_only:
+        try:
+            host = args.host or socket.gethostname()
+            _setup(host, args.credential_file or hosts.credential_path(host), args.url, args.click_evidence)
+        except (OSError, ValueError):
+            print('bdongle approvals: invalid print-only setup options', file=sys.stderr)
+            return 1
+        return 0
+    if args.action == 'setup' and args.preview:
+        host = args.host or socket.gethostname()
+        if not hosts.HOST.fullmatch(host):
+            print('bdongle approvals: invalid host name', file=sys.stderr)
+            return 1
+        return approval_setup.preview(
+            host, args.credential_file or hosts.credential_path(host), args.url, _installed_version()
+        )
+    if args.action == 'setup' and not args.host:
+        try:
+            return _local_setup(args)
+        except (OSError, ValueError, TypeError, psycopg.Error):
+            print(
+                'bdongle approvals: invalid or unsafe config, credential, enrollment, or concurrent edit; inspect private backups and retry',
+                file=sys.stderr,
+            )
+            return 1
+    if not args.host:
+        print('bdongle approvals: --host is required', file=sys.stderr)
+        return 1
     if not hosts.HOST.fullmatch(args.host):
         print('bdongle approvals: invalid host name', file=sys.stderr)
         return 1
     path = args.credential_file or hosts.credential_path(args.host)
     try:
         if args.action == 'setup':
+            if not args.client:
+                raise ValueError('--client is required')
             _setup(args.host, path, args.url, args.click_evidence)
             return 0
+        if args.action == 'doctor':
+            local_result = approval_setup.preview(args.host, path, args.url, _installed_version())
+            if args.reviewer is None:
+                print('Observation readiness: unavailable (reviewer evidence missing)')
+                return 1
         cfg = config.load()
         with db.connect(cfg.database_url, connect_timeout=2) as conn:
             if args.action == 'test':
@@ -216,7 +374,7 @@ def _operator(args: argparse.Namespace) -> int:
                     clicks.demo(conn, args.host)
                 return 0
             if args.action == 'doctor':
-                return _doctor(conn, args.host, args.url, args.reviewer)
+                return _doctor(conn, args.host, args.url, args.reviewer, cfg, args.project, local_result == 0)
             if args.action in ('trust', 'mode'):
                 return _trust_or_mode(cfg, conn, args)
             if args.action == 'enroll':
@@ -587,8 +745,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     }
     for action, description in descriptions.items():
         cmd = actions.add_parser(action, help=description, description=description)
-        cmd.add_argument('--host', required=True, help='name of the enrolled personal host')
-        if action in ('enroll', 'setup', 'remove'):
+        cmd.add_argument('--host', required=action != 'setup', help='name of the enrolled personal host')
+        if action in ('enroll', 'setup', 'remove', 'doctor'):
             cmd.add_argument('--credential-file', type=Path, help='absolute path to the private host credential file')
         else:
             cmd.set_defaults(credential_file=None)
@@ -598,11 +756,14 @@ def register(subparsers: argparse._SubParsersAction) -> None:
                 '--url', default=hosts.DEFAULT_URL, help=f'HTTPS or loopback daemon URL (default: {hosts.DEFAULT_URL})'
             )
         if action == 'setup':
-            cmd.add_argument('--client', required=True, choices=['codex'])
+            cmd.add_argument('--client', choices=['codex'])
+            cmd.add_argument('--preview', action='store_true', help='inspect local setup without edits')
+            cmd.add_argument('--print-only', action='store_true', help='print scripted hook settings without edits')
             cmd.add_argument(
                 '--click-evidence', action='store_true', help='enable PreToolUse delivery in the printed settings'
             )
         if action == 'doctor':
+            cmd.add_argument('--project', help='remote project path for evidence inspection')
             cmd.add_argument(
                 '--reviewer', choices=['user', 'auto_review'], help='actual fallback seen in a manual probe'
             )

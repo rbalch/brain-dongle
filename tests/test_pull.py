@@ -88,7 +88,7 @@ def test_local_pull(cli_env: CliEnv, db: psycopg.Connection, home: Path, capsys:
     assert (inbox / 'codex' / '2026' / '12' / '02' / 'r.jsonl').read_bytes() == b'{"r": 1}\n'
     hb = beat(cli_env, 'hostA')
     assert hb['host'] == 'hostA'
-    assert hb['shipper_version'] == __version__
+    assert hb['shipper_version'] == __version__ == '0.0.0.dev0'
     assert hb['sources'] == {
         'claude': {'status': 'ok', 'files': 1},
         'codex': {'status': 'ok', 'files': 1},

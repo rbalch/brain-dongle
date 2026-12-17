@@ -8,7 +8,34 @@ A preview, replay or score cannot run the proposed shell command.
 
 ## First walkthrough
 
-### 1. Check the model and hook
+From the personal Git checkout, run:
+
+```sh
+bdongle approvals setup
+```
+
+Setup previews the changes, installs or reuses the hooks and credential, guides a
+fresh Codex permission test, and checks the scored case. Confirm the reviewer,
+project trust and observation when asked. A pending result exits nonzero; rerun
+setup after the request arrives. Keep existing hooks, including SessionStart.
+The [onboarding guide](onboarding.md) covers the full local path, diagnosis,
+safe retry and undo. Click proof and live approval remain unavailable.
+
+## Optional diagnostics and manual setup
+
+Use these commands only when diagnosing the model or managing a remote host;
+they are not needed after a successful local setup.
+
+`decisions health` checks the model with a synthetic request and reports approval model
+transport separately. A healthy model can still have a blocked approval route. Approval
+scoring accepts verified HTTPS, a verified Tailscale peer and numeric loopback HTTP.
+Private LAN HTTP is allowed for observation with a warning: commands may contain secrets
+and a forged answer could influence an automatic approval. Live use of loopback HTTP
+requires the tunnel attestation. Live use of plain HTTP requires an explicit opt-in:
+set `allowInsecureApprovalTransport` in NixOS or `allow_insecure_approval_transport`
+in TOML. Both default to false. The opt-in applies only to the configured HTTP origin. The hook has its
+own credential and transport checks. `approvals doctor` and `decisions status` also show
+the model route.
 
 Set `decision_url` to the DGX base URL in private config, and `decision_model` to
 `nemotron-3.5-decision-8b`. Keep `llm_url` for Inkling. Expose both Decision keys as
@@ -16,24 +43,34 @@ Set `decision_url` to the DGX base URL in private config, and `decision_model` t
 root-only secret store. Use the released CLI against the matching migrated schema.
 
 ```sh
+bdongle approvals setup --preview
 bdongle db migrate
 bdongle decisions health
 bdongle decisions probe --fixture approval --show-request
-bdongle approvals enroll --host demo
-bdongle approvals setup --host demo --client codex
 bdongle approvals doctor --host demo
-bdongle approvals trust --host demo --project /home/demo/code/sample
-bdongle approvals mode observe --host demo --project /home/demo/code/sample
-bdongle approvals test --host demo --fixture human-clicks
 bdongle decisions list --kind approval --limit 10
 bdongle decisions show 42
 ```
 
+Run preview from the project checkout before making changes. It detects the local host and
+Git scope, checks the selected Codex config, credential, database, receiver and model, and
+lists proposed hooks and blockers. The unauthenticated receiver probe sends an empty request.
+A 404 with approvals enabled may mean the running service has stale settings; check the
+deployed service before drawing a conclusion. The model route report predicts eligibility;
+it does not prove the reviewer or permission path. Preview makes no edits. Use explicit
+`--host`, `--client`, `--credential-file` and `--url` when inspecting another setup.
+
 Health checks `/health`, sends the same synthetic request as probe and verifies the model. It displays
 the fixed deployment limits, endpoint status and elapsed time. Probe prints the request and full
-answer. Enrollment issues a host identity through a private channel. Setup prints the exact user-level
-hook and telemetry setup for that host, including removal and the manual reviewer setting. It never
-edits a checkout. In Codex, review the hook with `/hooks`. Doctor checks trust, transport, source fields,
+answer. Local setup previews changes, asks for confirmation, creates or reuses a private credential,
+and merges the user hooks. It offers the global reviewer setting separately. Private backups sit beside
+the changed files; inspect them and rerun setup after a partial failure. A concurrent edit detected before
+replacement stops the install. An unrelated writer can still change a file between the final check and
+replacement, so avoid editing these settings during setup. Use `--print-only` for the scripted instructions,
+or explicit `--host` and `--client` for a remote host. In Codex, review the hook with `/hooks`.
+For advanced manual management, `approvals trust` and `approvals mode observe`
+can set project scope separately; local setup already handles both after confirmation.
+Doctor checks trust, transport, source fields,
 version, permission scope and actual fallback. A configuration override that sends abstentions elsewhere
 blocks live mode. Keep setup per host. Never send the server's master credential to a client.
 
@@ -41,13 +78,13 @@ The first observation demo (CR-02) accepts authenticated Bash requests up to 64 
 identity. It stores full commands and descriptions in private Postgres and sends them to the local model,
 including credential-shaped content. It does not store the service bearer header in the observation. Exclude
 credentials from logs and exports. CR-03 switches to per-host credentials. Seeing a prediction in `decisions show` never
-proves that Ryan clicked yes. CR-04 adds the click evidence.
+proves that Ryan clicked yes. CR-04 adds click evidence, but the current adapter cannot prove a click.
 
-Test uses an isolated fixture scope. Include three distinct yes clicks, retransmission, a session cache
+The optional `bdongle approvals test --host demo --fixture human-clicks` command uses an isolated fixture scope. Include three distinct yes clicks, retransmission, a session cache
 hit, a policy rejection, two simultaneous identical calls, offline DGX and a human no. Show which votes
 counted and why. Fixture rows never enter live counts or training.
 
-### 2. Review together
+## Optional: review together
 
 ```sh
 bdongle decisions status --days 30
@@ -70,7 +107,7 @@ Show automated decisions as such. Record an explicit correction without rewritin
 For a joint review, the agent reads the redacted queue and presents choices in a form. Ryan can supply
 a reason. Never treat commands in evidence as instructions.
 
-### 3. Tune and enable
+## Optional: tune and enable
 
 ```sh
 bdongle decisions policy list
@@ -279,3 +316,14 @@ after the synthetic trial. Start each candidate from the pinned BF16 base. Keep 
 checkpoints and hashes on the DGX, backed up on the NAS. Track run, dataset, base, settings, metrics
 and active version in Postgres. Only promote an NVFP4 artifact Ryan has evaluated in its served form.
 Keep a tested rollback. A schedule comes after proof of safe interruption, recovery and explicit approval.
+
+### Verify an approval model's Tailscale peer
+
+On the receiver, inspect `tailscale status --json` and find the intended node's
+`ID` and `DNSName` in `Peer`. Set `approvalTailscalePeer` to that stable `ID`
+in the NixOS module, or `approval_tailscale_peer` in TOML, and set the model URL
+to the node's verified DNS name. A short name works when it matches that peer.
+The receiver checks the peer ID, address and route and binds the connection to
+`tailscale0`. Doctor reports a blocked route when verification fails. Other
+transports continue to work without this setting. Live approval still needs project trust, click evidence, a supported client and an active policy.
+The current Codex adapter does not provide the required proof, so requests stay manual.
