@@ -1,5 +1,7 @@
 # brain-dongle
 
+<img src="docs/assets/braindongle-nix-zoom.png" alt="brain-dongle logo with a human face, a glowing green brain and a USB plug" align="right" width="240">
+
 **Switch coding agents without teaching them the same lessons all over again.**
 
 brain-dongle gives Claude Code, Codex, and pi a shared memory that runs on your own machines.
@@ -10,6 +12,8 @@ You can search past work by meaning, see exactly why an agent got a piece of adv
 and test how well a local model predicts your decisions before letting it act for you.
 
 The measure of success is simple. **Fewer repeat corrections.**
+
+<br clear="right">
 
 [How it works](#how-it-works) · [Code-Ryan](#code-ryan) · [Try it](#try-it) · [Setup and upgrades](#setup-and-upgrades)
 
