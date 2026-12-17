@@ -76,6 +76,12 @@ proof. A secure route alone cannot unlock live execution.
 - Keep complete private observations per P-1216-keep-local-approval-observations-intact.
   Use hand-written synthetic cases for all tests and public examples.
 
+## Follow-up: FL-07 and FL-08
+
+FL-07 clarifies setup output. FL-08 installs user-wide hooks from any directory,
+checks the next normal request through read-only status, and keeps the guided
+project test under `--verify`. Project trust remains a separate confirmation.
+
 ## Tasks
 
 | ID | Depends on | What Ryan can try |
