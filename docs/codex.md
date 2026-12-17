@@ -118,6 +118,14 @@ where the checkout lacks direnv setup.
 For reviews follow orchestrate section 2. Move the detached checkout to each
 new review SHA and return the builder’s checkout to its branch after red proof.
 For a release Ryan requests, apply
-`P-1204-release-from-a-frozen-dated-branch` to section 10. Cut the dated release
-branch from develop, fix it there and bring fixes back by PR. Ryan merges
-landing and release PRs.
+`P-1204-release-from-a-frozen-dated-branch` to section 10. Fetch develop and cut
+`release-YYYY-MM-DD` from its tip using the UTC date. Add `b`, `c`, and so on for
+repeat cuts. Fix the frozen branch by PR and bring fixes back to develop by PR.
+Ryan merges landing and release PRs. Preview with
+`python3 scripts/release-tag.py --rev HEAD`. The main merge date can differ from
+the preview. After the merge, wait for both builds and publication. Retry a failed
+run with `gh run rerun <run-id> --failed`. Fetch tags, inspect
+`gh release view <tag>`, and compare `git rev-parse 'refs/tags/<tag>^{commit}'`
+with the merge SHA before updating a box. On the first release PR, Ryan checks both
+native jobs and compares the published tag with the merge SHA. Concurrent manual
+tag edits during publication are unsupported.

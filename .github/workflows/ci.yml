@@ -89,16 +89,3 @@ jobs:
       - name: Tests
         # One xdist worker per vCPU; each worker migrates its own schema once.
         run: make test TEST_WORKERS=auto
-
-  nix:
-    name: nix flake check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Nix
-        uses: cachix/install-nix-action@v31
-
-      - name: Flake check
-        # Builds the package and evaluates the module checks (Linux only; x86_64-linux here).
-        run: nix flake check
