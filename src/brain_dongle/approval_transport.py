@@ -1,0 +1,87 @@
+"""Classify and pin the model route used for approval observations."""
+
+import ipaddress
+import queue
+import socket
+import threading
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+LAN = tuple(ipaddress.ip_network(value) for value in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'))
+TAILSCALE = ipaddress.ip_network('fd7a:115c:a1e0::/48')
+WARNING = (
+    'Warning: approval model transport uses plain LAN HTTP. Commands may include secrets; '
+    'a forged answer could influence an automatic approval.'
+)
+
+
+class TransportBlocked(ValueError):
+    """The configured origin is not allowed for approval scoring."""
+
+
+@dataclass(frozen=True)
+class Transport:
+    kind: str
+    url: str = ''
+    hostname: str = ''
+    host_header: str = ''
+
+    def report(self) -> str:
+        return WARNING if self.kind == 'lan' else f'Approval model transport: {self.kind}'
+
+
+def _resolve(host: str, port: int, timeout: float) -> set[str]:
+    result: queue.Queue[set[str] | None] = queue.Queue(maxsize=1)
+
+    def query() -> None:
+        try:
+            result.put({str(item[4][0]) for item in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)})
+        except (OSError, UnicodeError):
+            result.put(None)
+
+    threading.Thread(target=query, daemon=True).start()
+    try:
+        return result.get(timeout=max(0, timeout)) or set()
+    except queue.Empty:
+        return set()
+
+
+def classify(url: str | None, *, timeout: float = 2.0) -> Transport:
+    blocked = Transport('blocked')
+    if not url or any(c.isspace() or ord(c) < 32 or c in '\\?#@%' for c in url):
+        return blocked
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+        host = parts.hostname
+        if (
+            not host
+            or parts.scheme not in ('http', 'https')
+            or parts.path not in ('', '/')
+            or port == 0
+            or parts.netloc.endswith(':')
+        ):
+            return blocked
+        addresses = _resolve(host, port or (443 if parts.scheme == 'https' else 80), timeout)
+        if len(addresses) != 1:
+            return blocked
+        address = ipaddress.ip_address(addresses.pop())
+        if (
+            parts.scheme == 'http'
+            and isinstance(address, ipaddress.IPv6Address)
+            and (address.ipv4_mapped or address in TAILSCALE)
+        ):
+            return blocked
+        if parts.scheme == 'https':
+            kind = 'https'
+        elif address.is_loopback and host == str(address):
+            kind = 'loopback'
+        elif any(address in net for net in LAN):
+            kind = 'lan'
+        else:
+            return blocked
+        pinned = f'[{address}]' if address.version == 6 else str(address)
+        pinned_url = f'{parts.scheme}://{pinned}' + (f':{port}' if port else '')
+        return Transport(kind, pinned_url, host, parts.netloc)
+    except (ValueError, OSError, UnicodeError):
+        return blocked

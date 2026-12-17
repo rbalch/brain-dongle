@@ -8,6 +8,7 @@ from time import monotonic
 import psycopg
 
 from brain_dongle import (
+    approval_transport,
     config,
     db,
     decision_extract,
@@ -47,8 +48,12 @@ def _run(args: argparse.Namespace) -> int:
         return _error(str(exc))
     if args.health:
         elapsed = (monotonic() - start) * 1000
+        transport = approval_transport.classify(cfg.decision_url)
+        origin = cfg.decision_url if transport.kind != 'blocked' else 'model'
         print(
-            f'{cfg.decision_url} model={cfg.decision_model} status=ok elapsed={elapsed:.1f} ms\n'
+            f'{origin} model={clean(cfg.decision_model)} status=ok elapsed={elapsed:.1f} ms\n'
+            f'{transport.report()}\n'
+            'Hook transport is checked separately for each observation.\n'
             f'Limits: {systemone.MAX_INPUT_TOKENS:,} tokens per read, '
             f'{systemone.MAX_OPTIONS} options per question, {systemone.MAX_QUESTIONS} questions per request'
         )
@@ -303,12 +308,16 @@ def _history(conn: psycopg.Connection, case_id: int, as_json: bool) -> None:
         print('    No labels')
 
 
-def _status(conn: psycopg.Connection, days: int, as_json: bool, *, nightly: bool) -> None:
+def _status(conn: psycopg.Connection, days: int, as_json: bool, *, nightly: bool, cfg: config.Config) -> None:
     report = decision_review.status(decision_review.cases(conn, days=days), days)
     report['nightly'] = decision_night.status(conn, enabled=nightly)
+    report['model_transport'] = approval_transport.classify(cfg.decision_url).report()
+    report['hook_transport'] = 'checked separately for each observation'
     if as_json:
         _json(report)
         return
+    print(report['model_transport'])
+    print('Hook transport: ' + report['hook_transport'])
     print(f'Last {days} days: {report["total"]} cases, {report["labeled"]} labeled, {report["unknown"]} unknown')
     for kind, count in sorted(report['by_kind'].items()):
         print(f'  {kind}: {count}')
@@ -416,7 +425,7 @@ def _review_command(args: argparse.Namespace) -> int:
                 case 'show':
                     _history(conn, args.id, args.json)
                 case 'status':
-                    _status(conn, args.days, args.json, nightly=cfg.decision_nightly)
+                    _status(conn, args.days, args.json, nightly=cfg.decision_nightly, cfg=cfg)
                 case 'recap':
                     for line in decision_night.pending(conn):
                         print(line)

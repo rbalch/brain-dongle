@@ -2,11 +2,20 @@
 
 import hashlib
 import json
+import logging
 from time import monotonic
 
 from psycopg.types.json import Jsonb
 
-from brain_dongle import approval_gate, approval_hosts, approval_rules, db, decision_scores, systemone
+from brain_dongle import (
+    approval_gate,
+    approval_hosts,
+    approval_rules,
+    approval_transport,
+    db,
+    decision_scores,
+    systemone,
+)
 from brain_dongle.config import Config
 
 APPROVAL_STATE = {'command': 'git status'}
@@ -108,12 +117,17 @@ def observe(cfg: Config, payload: dict[str, str], host: str, token: str, transpo
             error = None
             try:
                 assert cfg.decision_url and cfg.decision_model
-                if not approval_hosts.trusted_origin(cfg.decision_url):
-                    raise ValueError('approval model connection needs a verified transport')
-                timeout = ends_at - monotonic() if check else approval_gate.REQUEST_SECONDS
-                answers = systemone.SystemOneClient(cfg.decision_url, cfg.decision_model, timeout=timeout).ask(
-                    state, questions
-                )
+                model_transport = approval_transport.classify(cfg.decision_url, timeout=max(0, ends_at - monotonic()))
+                if model_transport.kind == 'blocked':
+                    raise approval_transport.TransportBlocked('transport blocked')
+                if model_transport.kind == 'lan':
+                    logging.getLogger(__name__).warning(model_transport.report())
+                timeout = ends_at - monotonic()
+                answers = systemone.SystemOneClient(
+                    cfg.decision_url, cfg.decision_model, timeout=timeout, transport=model_transport
+                ).ask(state, questions)
+            except approval_transport.TransportBlocked:
+                error = 'model transport blocked'
             except (systemone.SystemOneError, ValueError):
                 error = 'model request failed'
             latency = (monotonic() - start) * 1000

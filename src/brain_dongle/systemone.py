@@ -7,6 +7,8 @@ from typing import Any, TypeGuard
 
 import httpx2
 
+from brain_dongle.approval_transport import Transport
+
 MAX_INPUT_TOKENS = 32_767
 MAX_OPTIONS = 256
 MAX_QUESTIONS = 512
@@ -80,19 +82,26 @@ def _validate_answer(question: dict[str, Any], keys: list[str], answer: object) 
 
 
 class SystemOneClient:
-    def __init__(self, base_url: str, model: str, *, timeout: float = 5.0) -> None:
+    def __init__(self, base_url: str, model: str, *, timeout: float = 5.0, transport: Transport | None = None) -> None:
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('System One timeout must be positive and finite')
         self.base_url = base_url.rstrip('/')
         self.model = model
         self.timeout = timeout
+        self.transport = transport
 
     async def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> bytes:
         try:
             async with (
                 asyncio.timeout(self.timeout),
                 httpx2.AsyncClient(trust_env=False, follow_redirects=False, timeout=self.timeout) as http,
-                http.stream(method, self.base_url + path, json=body) as response,
+                http.stream(
+                    method,
+                    (self.transport.url if self.transport else self.base_url) + path,
+                    json=body,
+                    headers={'Host': self.transport.host_header} if self.transport else None,
+                    extensions={'sni_hostname': self.transport.hostname} if self.transport else None,
+                ) as response,
             ):
                 if not response.is_success:
                     detail = ' (request exceeds service limits)' if response.status_code == 413 else ''
