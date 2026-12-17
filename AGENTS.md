@@ -238,9 +238,15 @@ abandoned 2023-2025 project; its history was wiped and nothing carries over.
 
 ## Working rules
 
-- **Decide unless torn.** Check the preferences first (`make preferences`, then read `build/preferences.md`); if one settles a choice,
-  take it and cite it. Ask the human only when two options are close and no preference
-  decides, or when the choice spends money, reaches people outside the team, or cannot be undone.
+- **Drive the approved spec through to review.** Check `make preferences` and read
+  `build/preferences.md`. Make routine, reversible decisions even when two options are
+  close. Keep building and list those decisions in the PR and final recap. Ryan can
+  change them after review. A hypothetical concern alone does not warrant a stop.
+- **Interrupt only for a major decision.** Ask before changing the approved goal,
+  spending money, contacting outsiders or taking an irreversible action without
+  authorization. If a concrete risk of data loss or a security breach requires Ryan’s
+  judgment, show the evidence and likely impact. Hold only the affected work and
+  continue independent tasks. Keep required checks and human approvals.
 - **Use the interactive picker for every question to Ryan.** Ryan uses the arrow keys to
   select an answer and Enter to submit it. Use `request_user_input` in Codex and
   `AskUserQuestion` in Claude Code. Never ask in plain chat or repeat a pending question
