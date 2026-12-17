@@ -11,6 +11,7 @@ from brain_dongle import (
     config,
     db,
     decision_extract,
+    decision_night,
     decision_outcomes,
     decision_policy,
     decision_review,
@@ -97,6 +98,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     status.add_argument('--json', action='store_true', help='print counts as JSON')
     status.set_defaults(handler=_review_command)
 
+    preview = commands.add_parser('recap', help='inspect pending nightly counts without posting')
+    preview.add_argument('--preview', action='store_true', required=True, help='print aggregate decision counts only')
+    preview.set_defaults(handler=_review_command)
+
     review = commands.add_parser(
         'review',
         help='review a fixed queue of decision cases',
@@ -106,8 +111,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     review.add_argument('--limit', type=_positive, default=10, help='case limit for a new queue (default 10)')
     review.add_argument(
         '--queue',
-        choices=['false-approvals', 'audit', *decision_review.ADVICE_CHOICES],
-        help='choose a dedicated review queue for approval cases or evidence and merge disagreements',
+        choices=['false-approvals', 'audit', 'policy', *decision_review.ADVICE_CHOICES],
+        help='choose approval cases, policy suggestions, or evidence and merge disagreements',
     )
     review.add_argument('--json', action='store_true', help='print a read-only, redacted queue for joint review')
     review.add_argument('--resume', action='store_true', help='continue at the saved case in the existing queue')
@@ -298,8 +303,9 @@ def _history(conn: psycopg.Connection, case_id: int, as_json: bool) -> None:
         print('    No labels')
 
 
-def _status(conn: psycopg.Connection, days: int, as_json: bool) -> None:
+def _status(conn: psycopg.Connection, days: int, as_json: bool, *, nightly: bool) -> None:
     report = decision_review.status(decision_review.cases(conn, days=days), days)
+    report['nightly'] = decision_night.status(conn, enabled=nightly)
     if as_json:
         _json(report)
         return
@@ -310,6 +316,11 @@ def _status(conn: psycopg.Connection, days: int, as_json: bool) -> None:
     rate = f'{accuracy:.1%} ({report["correct"]}/{report["scored"]})' if accuracy is not None else 'unavailable'
     print(f'Accuracy: {rate}. Errors: {report["errors"]}. Labeled cases excluded from scoring: {report["excluded"]}.')
     print('Review queues: ' + ', '.join(f'{queue} {count}' for queue, count in report['queues'].items()))
+    for stage, item in report['nightly'].items():
+        print(
+            f'Nightly {stage}: processed {item["processed"]}, changed {item["changed"]}, errors {item["errors"]}, '
+            f'last success {item["last_success"] or "none"}, skip {item["skip_reason"] or "none"}'
+        )
 
 
 def _ask(prompt: str) -> str | None:
@@ -366,6 +377,19 @@ def _interactive(
 
 
 def _review(conn: psycopg.Connection, args: argparse.Namespace) -> None:
+    if args.queue == 'policy':
+        if args.resume:
+            raise decision_review.ReviewError('the policy queue is read-only and has no saved position')
+        entries = decision_review.policy_queue(conn, args.limit)
+        if args.json:
+            _json(entries)
+        for entry in entries if not args.json else []:
+            if entry['kind'] == 'audit':
+                print(f'Approval audit, case {entry["id"]}')
+            else:
+                ids = ', '.join(str(case_id) for case_id in entry['case_ids'])
+                print(f'Policy suggestion, cases {ids}. {entry["suggestion"]}')
+        return
     if args.resume:
         review = decision_review.resume_review(conn)
         by_id = {case.id: case for case in decision_review.cases(conn, ids=review.case_ids)}
@@ -392,7 +416,10 @@ def _review_command(args: argparse.Namespace) -> int:
                 case 'show':
                     _history(conn, args.id, args.json)
                 case 'status':
-                    _status(conn, args.days, args.json)
+                    _status(conn, args.days, args.json, nightly=cfg.decision_nightly)
+                case 'recap':
+                    for line in decision_night.pending(conn):
+                        print(line)
                 case 'review':
                     if args.json:
                         with conn.transaction():

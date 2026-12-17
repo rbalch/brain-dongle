@@ -1,12 +1,14 @@
 """Extract choices from parsed coding turns and score their case-time input."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import re
 from collections import Counter
 from datetime import UTC, date, datetime, time, timedelta
 from time import monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from psycopg import Connection
 from psycopg.rows import dict_row
@@ -15,6 +17,10 @@ from psycopg.types.json import Jsonb
 from brain_dongle import approval_hosts, dream, episodes, llm, systemone
 from brain_dongle.config import Config
 
+if TYPE_CHECKING:
+    from brain_dongle.decision_night import Stage
+
+LOCK = "hashtextextended('decision extraction:' || current_schema(), 0)"
 KIND = 'coding'
 PROMPT_VERSION = 'coding-extract-1'
 CATEGORIES = ('planning', 'review', 'recommendation', 'ask-versus-act')
@@ -380,7 +386,9 @@ def _process(
     cutoff: datetime,
     dry_run: bool,
     counts: Counter[str],
+    stage: Stage | None,
 ) -> None:
+    before = counts['revisions']
     pending = []
     for source, evidence, questions in candidates:
         case_id = _lookup(conn, evidence['scope']['host'], source)
@@ -416,27 +424,35 @@ def _process(
                 )
         if not dry_run:
             conn.execute('insert into decision_extraction_scans (fingerprint) values (%s)', (signature,))
+        if stage is not None:
+            stage.complete(counts['revisions'] - before)
 
 
-def extract(conn: Connection, cfg: Config, cutoff: datetime, *, dry_run: bool = False) -> Counter[str]:
+def extract(
+    conn: Connection, cfg: Config, cutoff: datetime, *, dry_run: bool = False, stage: Stage | None = None
+) -> Counter[str]:
     """Scan settled episodes in order. Failed model calls leave the episode available for retry."""
-    end = min(cutoff, datetime.now(UTC))
+    end = cutoff if stage is not None else min(cutoff, datetime.now(UTC))
     if not dry_run:
-        lock = conn.execute("select pg_try_advisory_lock(hashtext('decision_extraction'))").fetchone()
+        lock = conn.execute(f'select pg_try_advisory_lock({LOCK})').fetchone()
         if not lock or not lock[0]:
             raise ExtractError('coding choice extraction is already running')
     try:
-        return _extract(conn, cfg, end, dry_run=dry_run)
+        return _extract(conn, cfg, end, dry_run=dry_run, stage=stage)
     finally:
         if not dry_run:
-            conn.execute("select pg_advisory_unlock(hashtext('decision_extraction'))")
+            conn.execute(f'select pg_advisory_unlock({LOCK})')
 
 
-def _extract(conn: Connection, cfg: Config, end: datetime, *, dry_run: bool) -> Counter[str]:
+def _extract(conn: Connection, cfg: Config, end: datetime, *, dry_run: bool, stage: Stage | None) -> Counter[str]:
+    from brain_dongle.decision_night import NightChat, NightClient
+
     counts: Counter[str] = Counter()
     with conn.cursor(row_factory=dict_row) as cur:
         rows = cur.execute(_EPISODES, {'end': end}).fetchall()
     for row in rows:
+        if stage is not None:
+            stage.window.check()
         data = _input(row, end)
         if isinstance(data, str):
             counts[data] += 1
@@ -460,15 +476,22 @@ def _extract(conn: Connection, cfg: Config, end: datetime, *, dry_run: bool) -> 
         if conn.execute('select 1 from decision_extraction_scans where fingerprint = %s', (signature,)).fetchone():
             counts['unchanged'] += 1
             continue
+        if stage is not None and not stage.start():
+            break
         if not cfg.llm_url or not cfg.llm_model or not cfg.decision_url or not cfg.decision_model:
             raise ExtractError('configure llm_url, llm_model, decision_url and decision_model to extract choices')
         if not approval_hosts.trusted_origin(cfg.decision_url):
             raise ExtractError('System One prediction needs a verified transport')
-        chat = llm.Chat(cfg.llm_url, cfg.llm_model)
+        chat: llm.Chat = llm.Chat(cfg.llm_url, cfg.llm_model)
         predictor = systemone.SystemOneClient(cfg.decision_url, cfg.decision_model)
+        if stage is not None:
+            chat = NightChat(cfg.llm_url, cfg.llm_model, stage.window)
+            predictor = NightClient(predictor, stage.window)
         try:
             candidates = _candidates(chat, row, turns, later, counts)
-            _process(conn, predictor, candidates, signature, end, dry_run, counts)
+            _process(conn, predictor, candidates, signature, end, dry_run, counts, stage)
         except (llm.LLMError, systemone.SystemOneError):
             counts['model errors'] += 1
+            if stage is not None:
+                stage.complete(errors=1)
     return counts

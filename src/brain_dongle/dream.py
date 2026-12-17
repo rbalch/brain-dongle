@@ -18,7 +18,8 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import decision_advice, decision_screen, embed, lessons, llm, reflect, remember
+from brain_dongle import decision_advice, decision_night, decision_screen, embed, lessons, llm, reflect, remember
+from brain_dongle.config import Config
 
 LOCK_KEY_SQL = "hashtextextended('bdongle dream' || current_schema(), 0)"  # one run at a time per schema
 READY_AFTER = timedelta(hours=24)
@@ -327,16 +328,18 @@ class _Dream:
         sleep: Callable[[float], None],
         until: datetime | None,
         clock: Callable[[], datetime],
+        *,
+        strict: bool = False,
     ) -> bool:
         """Wait while anyone else uses the server. False when the window closes while waiting."""
         while True:
             seen = busy()
-            if seen is None:
+            if seen is None and not strict:
                 if not self.noted:
                     print(NOT_YIELDING, file=sys.stderr)
                     self.noted = True
                 return True
-            if seen <= self.chat.open:
+            if seen is not None and seen <= self.chat.open:
                 return True
             sleep(YIELD_SECONDS)
             if until is not None and clock() >= until:
@@ -360,6 +363,7 @@ def run(
     judge: bool = False,
     screen: decision_screen.Screen | None = None,
     advice: decision_advice.Advice | None = None,
+    nightly: Config | None = None,
 ) -> Result:
     """Reflect the ready episodes. Raises AlreadyRunning, or DreamFailed once the run row is updated."""
     got = conn.execute(f'select pg_try_advisory_lock({LOCK_KEY_SQL})').fetchone()
@@ -382,6 +386,7 @@ def run(
             judge=judge,
             screen=screen,
             advice=advice,
+            nightly=nightly,
         )
     finally:
         try:
@@ -407,6 +412,7 @@ def _run(
     judge: bool = False,
     screen: decision_screen.Screen | None = None,
     advice: decision_advice.Advice | None = None,
+    nightly: Config | None = None,
 ) -> Result:
     conn.execute(
         "update dream_runs set status = 'failed', error = 'interrupted', finished_at = now() where status = 'running'"
@@ -427,7 +433,13 @@ def _run(
             dream.promote_judged(busy, sleep, until, clock)
         if dream.failure is None and not result.hit_until:
             limited = _submit_all(dream, model, now, until, limit, concurrency, busy, sleep, clock)
-        if advice is not None and dream.failure is None and not result.hit_until:
+        if nightly is not None and dream.failure is None:
+            window = decision_night.Window(
+                now, until, limit, clock, lambda: dream.wait_for_others(busy, sleep, until, clock, strict=True)
+            )
+            stopped = decision_night.run(conn, result.run_id, nightly, advice, window)
+            result.hit_until = result.hit_until or stopped
+        elif advice is not None and dream.failure is None and not result.hit_until:
             decision_advice.process(
                 conn,
                 advice,

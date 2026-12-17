@@ -87,6 +87,9 @@ let
   + lib.optionalString cfg.decisionScreen ''
     decision_screen = true
   ''
+  + lib.optionalString cfg.decisionNightly ''
+    decision_nightly = true
+  ''
   + lib.optionalString cfg.judge ''
     judge = true
   ''
@@ -148,6 +151,7 @@ in
       description = "Model name sent to System One. Set together with decisionUrl.";
     };
     decisionScreen = lib.mkEnableOption "System One screening in bdongle dream. Score a policy and run bdongle decisions screen enable to start skipping confident none answers";
+    decisionNightly = lib.mkEnableOption "nightly decision extraction, opportunities and approval audits in bdongle dream";
     judge = lib.mkEnableOption "the evidence judge: the dream and `bdongle lessons requalify` judge a lesson's evidence before it goes live. Turn it on only after reading `bdongle judge score`; needs llmUrl and llmModel";
     dreamTime = lib.mkOption {
       type = hhmm;
@@ -286,6 +290,10 @@ in
       {
         assertion = !cfg.decisionScreen || (cfg.decisionUrl != null && cfg.decisionModel != null);
         message = "services.bdongle-ingest.decisionScreen needs decisionUrl and decisionModel.";
+      }
+      {
+        assertion = !cfg.decisionNightly || (dreaming && cfg.decisionUrl != null);
+        message = "services.bdongle-ingest.decisionNightly needs the dream and decisionUrl and decisionModel.";
       }
       {
         assertion = !cfg.judge || (cfg.llmUrl != null && cfg.llmModel != null);

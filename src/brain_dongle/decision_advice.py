@@ -136,7 +136,19 @@ def _save(
     verdict: str | None = None,
     judge_model: str | None = None,
 ) -> None:
-    fingerprint = _hash([PROMPT_VERSION, advice.policy_id, advice.client.model, snapshot])
+    source = conn.execute(
+        'select s.host, s.source, s.source_session_id, t.source_turn_id'
+        ' from episodes e join sessions s on s.id = e.session_id join turns t on t.id = e.ask_turn_id'
+        ' where e.id = %s',
+        (episode_id,),
+    ).fetchone()
+    if source is None:
+        return
+    episode = {**snapshot['episode'], 'id': source}
+    fingerprint = _hash([PROMPT_VERSION, advice.policy_id, advice.client.model, {**snapshot, 'episode': episode}])
+    legacy = _hash([PROMPT_VERSION, advice.policy_id, advice.client.model, snapshot])
+    if conn.execute('select 1 from decision_advice_inputs where fingerprint = %s', (legacy,)).fetchone():
+        return
     conn.execute(
         'insert into decision_advice_inputs'
         ' (fingerprint, policy_id, model, episode_id, judge_key, verdict, judge_model, snapshot)'
@@ -328,7 +340,12 @@ def _record(
     )
 
 
-def _evaluate(conn: Connection, client: systemone.SystemOneClient, batch: dict[str, Any]) -> None:
+def _evaluate(
+    conn: Connection,
+    client: systemone.SystemOneClient,
+    batch: dict[str, Any],
+    complete: Callable[[int, int], None] | None,
+) -> None:
     snapshot = batch['snapshot']
     merge = snapshot.get('merge')
     nearby = merge['nearby'] if merge else []
@@ -413,6 +430,8 @@ def _evaluate(conn: Connection, client: systemone.SystemOneClient, batch: dict[s
                     error,
                 )
         conn.execute('update decision_advice_inputs set completed_at = now() where id = %s', (batch['id'],))
+        if complete is not None:
+            complete(1 + (max(1, len(nearby)) if merge else 0), int(error is not None))
 
 
 def process(
@@ -422,6 +441,7 @@ def process(
     can_start: Callable[[], bool],
     until: datetime | None,
     clock: Callable[[], datetime],
+    complete: Callable[[int, int], None] | None = None,
 ) -> None:
     try:
         with conn.cursor(row_factory=dict_row) as cur:
@@ -441,6 +461,8 @@ def process(
                 client = systemone.SystemOneClient(
                     client.base_url, client.model, timeout=min(client.timeout, remaining)
                 )
-            _evaluate(conn, client, batch)
+            _evaluate(conn, client, batch, complete)
     except Error:
+        if complete is not None:
+            complete(0, 1)
         LOG.warning('Could not save System One lesson advice')

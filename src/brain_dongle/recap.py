@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 import psycopg
 
-from brain_dongle import dream
+from brain_dongle import decision_night, dream
 from brain_dongle.alert import clean
 
 MAX_LESSON_LINES = 30
@@ -74,12 +74,13 @@ def lines(conn: psycopg.Connection, model: str, now: datetime) -> tuple[list[int
         out.append(f'edited #{lesson_id}: {clean(info[lesson_id][5])}')
     for lesson_id in sorted(by_action['kill']):
         out.append(f'killed #{lesson_id}: {clean(info[lesson_id][5])}')
+    decision_lines = decision_night.pending(conn, ids)
     if not out:
-        return ids, []
+        return ids, decision_lines
     newest = max(runs, key=lambda r: (r[1], r[0]))
     head = _dream_line(newest[2], newest[3], newest[4], newest[5])
     shown = out[:MAX_LESSON_LINES]
     if len(out) > MAX_LESSON_LINES:
         shown.append(f'… and {len(out) - MAX_LESSON_LINES} more (bdongle lessons list)')
     repeats, corrections = dream.repeat_rate(conn, model, now - timedelta(days=7))
-    return ids, [head, *shown, f'repeat corrections 7d: {repeats}/{corrections}']
+    return ids, [head, *shown, f'repeat corrections 7d: {repeats}/{corrections}', *decision_lines]
