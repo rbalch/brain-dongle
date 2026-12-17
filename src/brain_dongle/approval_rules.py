@@ -10,8 +10,10 @@ from uuid import UUID
 
 from psycopg import Connection
 from psycopg.rows import class_row
+from psycopg.types.json import Jsonb
 
 from brain_dongle import approval_hosts as hosts
+from brain_dongle import github_actions
 
 LOCAL_BASH = 'local-bash'
 MAKE_TARGETS = {'build', 'check', 'lint', 'test'}
@@ -21,7 +23,7 @@ _TEST_PATH = re.compile(r'tests(?:/[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9_-]+\.py)?/?')
 HELP = (
     'Supported commands are make with one target (build, check, lint or test), and uv run pytest'
     ' with literal paths under tests/ or flags -q, -v, -x, --quiet, --verbose, --exitfirst, --collect-only.'
-    ' Requires verified local Bash permission scope.'
+    f' Requires verified local Bash permission scope. {github_actions.HELP}'
 )
 
 
@@ -32,6 +34,7 @@ class Scope:
     remote: str
     relative_cwd: str
     action: tuple[str, ...]
+    pull: github_actions.PullRequest | None = None
 
 
 @dataclass(frozen=True)
@@ -107,7 +110,7 @@ class Vote:
     approved: bool
 
 
-def _scope(fields: dict[str, Any]) -> Scope | None:
+def _execution(fields: dict[str, Any]) -> Scope | None:
     # This class comes from a verified adapter. The pinned live client does not supply that proof.
     command = fields.get('command')
     if fields.get('permission_class') != LOCAL_BASH or not isinstance(command, str) or not _COMMAND.fullmatch(command):
@@ -120,14 +123,27 @@ def _scope(fields: dict[str, Any]) -> Scope | None:
     if project is None:
         return None
     argv = tuple(command.split())
+    relative = str(PurePosixPath(fields['cwd']).relative_to(project.root))
+    return Scope(project.root, project.common_dir, project.remote, relative, argv)
+
+
+def _github(scope: Scope) -> bool:
+    return scope.action[:2] == ('gh', 'pr')
+
+
+def _resolve(scope: Scope) -> Scope:
+    if _github(scope):
+        action = github_actions.parse(scope.action, scope.remote)
+        pull = github_actions.resolve(action)
+        return replace(scope, action=action.key(pull.base), pull=pull)
+    argv = scope.action
     make = len(argv) == 2 and argv[0] == 'make' and argv[1] in MAKE_TARGETS
     pytest = argv[:3] == ('uv', 'run', 'pytest') and all(
         arg in PYTEST_FLAGS or _TEST_PATH.fullmatch(arg) for arg in argv[3:]
     )
     if not (make or pytest):
-        return None
-    relative = str(PurePosixPath(fields['cwd']).relative_to(project.root))
-    return Scope(project.root, project.common_dir, project.remote, relative, argv)
+        raise ValueError('unsupported command or ambiguous execution scope')
+    return scope
 
 
 def _time(fields: dict[str, Any], key: str) -> datetime | None:
@@ -199,19 +215,27 @@ def history(conn: Connection, rule_id: int) -> list[tuple[Any, ...]]:
     ).fetchall()
 
 
-def eligible(conn: Connection, host: str, fields: dict[str, Any]) -> Rule | None:
-    """Check an independently verified request. This is only evidence of eligibility."""
-    scope = _scope(fields)
-    when = _time(fields, 'time')
-    if scope is None or when is None or fields.get('tool') != 'Bash':
-        return None
-    trust = _trust(conn, host, scope.common_dir, scope.remote, lock=False)
-    if trust is None:
-        return None
+def _eligible(conn: Connection, trust: Trust, scope: Scope, when: datetime) -> Rule | None:
     rule = _matching(conn, trust, scope)
     if rule is None or not rule.current_trust or rule.eligible_after is None or when <= rule.eligible_after:
         return None
     return rule
+
+
+def eligible(conn: Connection, host: str, fields: dict[str, Any]) -> Rule | None:
+    """Check an independently verified request. This is only evidence of eligibility."""
+    execution = _execution(fields)
+    when = _time(fields, 'time')
+    if execution is None or when is None or fields.get('tool') != 'Bash':
+        return None
+    trust = _trust(conn, host, execution.common_dir, execution.remote, lock=False)
+    if trust is None or when <= trust.at:
+        return None
+    try:
+        scope = _resolve(execution)
+    except ValueError:
+        return None
+    return _eligible(conn, trust, scope, when)
 
 
 def _write(conn: Connection, host: str, trust: Trust, scope: Scope, state: State, existing: Rule | None) -> Rule:
@@ -297,6 +321,42 @@ def _vote_state(state: State, votes: list[Vote]) -> State:
     return replace(state, status=status, worktrees=roots, vote_ids=ids, grant_source=None, eligible_after=None)
 
 
+def capture_github_scope(conn: Connection, host: str, fields: dict[str, Any]) -> None:
+    """Bind GitHub facts to a first, verified permission delivery under the host lock."""
+    execution = _execution(fields)
+    when = _time(fields, 'time')
+    if execution is None or when is None or not _github(execution):
+        return
+    trust = _trust(conn, host, execution.common_dir, execution.remote, lock=True)
+    if trust is None or when <= trust.at:
+        return
+    try:
+        scope = _resolve(execution)
+    except ValueError:
+        return
+    assert scope.pull is not None
+    conn.execute(
+        'insert into approval_github_scopes (trust_id, permission_id, action, pr_number, head) '
+        'values (%s, %s, %s, %s, %s) on conflict do nothing',
+        (trust.id, fields['event_id'], list(scope.action), scope.pull.number, scope.pull.head),
+    )
+
+
+def github_votes(conn: Connection, rule: Rule, events: list[dict[str, Any]]) -> list[tuple[int, str, str]]:
+    if tuple(rule.action[:2]) != ('gh', 'pr') or not rule.vote_ids:
+        return []
+    vote_ids = set(rule.vote_ids)
+    by_permission = {e['evidence'][1]: e['evidence'][-1] for e in events if e['evidence'][-1] in vote_ids}
+    return [
+        (number, head, by_permission[permission])
+        for permission, number, head in conn.execute(
+            'select permission_id, pr_number, head from approval_github_scopes '
+            'where trust_id = %s and permission_id = any(%s) and action = %s order by pr_number',
+            (rule.trust_id, list(by_permission), rule.action),
+        )
+    ]
+
+
 def reconcile(conn: Connection, host: str, events: list[dict[str, Any]]) -> None:
     """Refresh from verified events under the host lock, including late and invalidated evidence."""
     trust_by_project = {
@@ -310,14 +370,31 @@ def reconcile(conn: Connection, host: str, events: list[dict[str, Any]]) -> None
         return
     grouped: dict[tuple[UUID, str, tuple[str, ...]], list[Vote]] = defaultdict(list)
     scopes: dict[tuple[UUID, str, tuple[str, ...]], tuple[Scope, Trust]] = {}
+    github_scopes = {
+        (trust_id, permission): tuple(action)
+        for trust_id, permission, action in conn.execute(
+            'select trust_id, permission_id, action from approval_github_scopes where trust_id = any(%s)',
+            ([trust.id for trust in trust_by_project.values()],),
+        )
+    }
     for fields in events:
-        scope = _scope(fields)
+        scope = _execution(fields)
         at, started = _time(fields, 'time'), _time(fields, 'requested_at')
         if scope is None or at is None or started is None:
             continue
         trust = trust_by_project.get((scope.common_dir, scope.remote))
         if trust is None or started <= trust.at:
             continue
+        if _github(scope):
+            action = github_scopes.get((trust.id, fields['evidence'][1]))
+            if action is None:
+                continue
+            scope = replace(scope, action=action)
+        else:
+            try:
+                scope = _resolve(scope)
+            except ValueError:
+                continue
         key = (trust.id, scope.relative_cwd, scope.action)
         scopes[key] = scope, trust
         grouped[key].append(Vote(fields['evidence'][-1], scope.root, started, at, fields['decision'] == 'approved'))
@@ -334,7 +411,7 @@ def reconcile(conn: Connection, host: str, events: list[dict[str, Any]]) -> None
         _write(conn, host, trust, scope, after, rule)
 
 
-def _case(conn: Connection, case_id: int) -> tuple[str, Scope, datetime]:
+def _trusted_case(conn: Connection, case_id: int, *, lock: bool) -> tuple[str, Scope, Trust, datetime, dict[str, Any]]:
     row = conn.execute(
         """
         select e.host, e.snapshot, e.created_at from decision_cases c join decision_events e on c.event_id = e.id
@@ -347,21 +424,28 @@ def _case(conn: Connection, case_id: int) -> tuple[str, Scope, datetime]:
     host, fields, recorded_at = row
     if not isinstance(fields, dict) or fields.get('tool') != 'Bash' or fields.get('permission_class') != LOCAL_BASH:
         raise ValueError('unsupported or unproven permission class; requires verified local Bash scope')
-    scope = _scope(fields)
+    scope = _execution(fields)
     if scope is None:
         raise ValueError('unsupported command or ambiguous execution scope')
     if fields.get('project_trusted') is not True or fields.get('transport') not in ('https', 'loopback'):
         raise ValueError('case needs verified project trust and transport')
-    return host, scope, recorded_at
-
-
-def preview_grant(conn: Connection, case_id: int, *, lock: bool = False) -> Grant:
-    host, scope, recorded_at = _case(conn, case_id)
     if lock and not lock_host(conn, host):
         raise ValueError('host enrollment is unavailable')
     trust = _trust(conn, host, scope.common_dir, scope.remote, lock=lock)
     if trust is None or recorded_at < trust.at:
         raise ValueError('case predates current project trust or belongs to an untrusted project')
+    return host, scope, trust, recorded_at, fields
+
+
+def inspect_case(conn: Connection, case_id: int) -> tuple[Scope, Rule | None]:
+    _, execution, trust, recorded_at, _ = _trusted_case(conn, case_id, lock=False)
+    scope = _resolve(execution)
+    return scope, _eligible(conn, trust, scope, recorded_at)
+
+
+def preview_grant(conn: Connection, case_id: int, *, lock: bool = False) -> Grant:
+    host, execution, trust, _, _ = _trusted_case(conn, case_id, lock=lock)
+    scope = _resolve(execution)
     existing = _matching(conn, trust, scope)
     return Grant(
         case_id,
@@ -418,15 +502,47 @@ def revoke(conn: Connection, rule_id: int) -> Rule:
         return get(conn, rule_id)
 
 
+def _github_correction(
+    conn: Connection, case_id: int, host: str, trust: Trust, scope: Scope, fields: dict[str, Any]
+) -> Rule | None:
+    # Use evidence from the reviewed case. Its PR may have closed, moved or changed head.
+    with conn.cursor(row_factory=class_row(Rule)) as cursor:
+        direct = cursor.execute(
+            _RULES
+            + " where r.trust_id = %s and r.relative_cwd = %s and r.grant_source = 'direct' and r.evidence_id = %s",
+            (trust.id, scope.relative_cwd, f'case {case_id}'),
+        ).fetchall()
+    if len(direct) == 1:
+        return direct[0]
+    identity = {key: fields.get(key) for key in ('session_id', 'turn_id', 'cwd', 'command', 'permission_class')}
+    if not all(isinstance(value, str) and value for value in identity.values()):
+        return None
+    actions = conn.execute(
+        """
+        select distinct s.action from approval_github_scopes s join approval_click_events e
+        on e.host = %s and e.namespace = 'live' and e.kind = 'permission_request' and e.event_id = s.permission_id
+        where s.trust_id = %s and e.source_proven and not e.conflicted and e.payload @> %s
+        """,
+        (host, trust.id, Jsonb(identity)),
+    ).fetchall()
+    if len(actions) != 1:
+        return None
+    return _matching(conn, trust, replace(scope, action=tuple(actions[0][0])))
+
+
 def correct(conn: Connection, case_id: int, label_id: int) -> None:
     """A review correction suspends the matching current rule in the label transaction."""
     try:
-        preview = preview_grant(conn, case_id, lock=True)
+        host, execution, trust, _, fields = _trusted_case(conn, case_id, lock=True)
+        if _github(execution):
+            rule = _github_correction(conn, case_id, host, trust, execution, fields)
+        else:
+            rule = _matching(conn, trust, _resolve(execution))
     except ValueError:
         return
-    rule = _matching(conn, preview.trust, preview.scope)
     if rule is None or rule.status == 'revoked':
         return
+    scope = replace(execution, action=tuple(rule.action))
     state = State(
         'suspended',
         _now(conn),
@@ -435,4 +551,4 @@ def correct(conn: Connection, case_id: int, label_id: int) -> None:
         reason='adverse review correction',
         evidence_id=f'case {case_id}, label {label_id}',
     )
-    _write(conn, preview.host, preview.trust, preview.scope, state, rule)
+    _write(conn, host, trust, scope, state, rule)

@@ -105,6 +105,30 @@ separate. Linked worktrees share a rule only under the same host and Git trust. 
 remote or removing enrollment requires fresh evidence. `rules` and `explain` show eligible scope,
 vote IDs, direct grants and the reasons for suspensions and revokes.
 
+GitHub rules support these literal forms with an explicit positive PR number and the enrolled
+`github.com/OWNER/REPO` remote.
+
+```sh
+gh pr view 12 --repo github.com/example/sample --comments
+gh pr edit 12 --repo github.com/example/sample --title Update
+gh pr merge 12 --repo github.com/example/sample --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567
+```
+
+The view flag is optional. The edit title must be one unquoted word of up to 100 letters, digits,
+underscores or hyphens, starting with a letter or digit. Merges take one strategy from `--merge`,
+`--squash` and `--rebase`, followed by the current full 40-character head SHA. Other forms stay
+manual. The local operator's authenticated `gh` looks up PR and branch data with HTTPS GET
+requests. It checks the exact base ref, branch protection and active rules. Requests targeting
+`develop` or `main` stay manual even if GitHub reports no protection. Merges also need verified
+immediate merge readiness.
+
+`bdongle approvals explain RULE_ID` shows the common GitHub scope and supporting PRs.
+`bdongle approvals explain --case CASE_ID` checks a recorded request against current GitHub
+facts and explains why it needs a human when the check fails. Confirming a direct grant repeats
+the lookup. The CLI head guard covers a later head change when GitHub receives the merge.
+GitHub can retarget a PR without changing its head. These lookups establish eligibility at the
+time of the check. GitHub approvals stay in observation mode.
+
 The eligibility check needs a verified local Bash permission class. A trusted adapter must establish
 that class from the execution scope. A command string, a description and a review answer cannot
 supply that proof. Codex 0.178.0 observations lack this proof, so grant reports an unsupported or

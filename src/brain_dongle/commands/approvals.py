@@ -356,13 +356,27 @@ def _telemetry(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_action(action: list[str] | tuple[str, ...]) -> None:
+    if tuple(action[:2]) == ('gh', 'pr'):
+        _, _, operation, repo, base, *options = action
+        print(f'  GitHub {operation} in {repo}, base {base!r}, options {shlex.join(options) or "none"}')
+    else:
+        print(f'  Action: {shlex.join(action)}')
+
+
+def _print_request(scope: approval_rules.Scope) -> None:
+    _print_action(scope.action)
+    if scope.pull is not None:
+        print(f'  PR #{scope.pull.number}, verified head {scope.pull.head}')
+
+
 def _print_rule(rule: approval_rules.Rule) -> None:
     source = f' ({rule.grant_source})' if rule.grant_source else ''
     suffix = '' if rule.current_trust else ' — project trust changed or was removed'
     print(f'Rule {rule.id}: {rule.status}{source}, {len(rule.vote_ids)} votes, generation {rule.generation}{suffix}')
     print(f'  Host {rule.host}, Git common directory {rule.common_dir!r}, remote {rule.remote!r}')
     print(f'  relative cwd {rule.relative_cwd!r}, permission class {rule.permission_class!r}')
-    print(f'  Action: {shlex.join(rule.action)}')
+    _print_action(rule.action)
     print(f'  Worktrees: {", ".join(repr(root) for root in rule.worktrees)}')
     print(f'  Verified votes: {", ".join(rule.vote_ids) or "none"}')
     if rule.reason:
@@ -391,10 +405,22 @@ def _rule_operator(args: argparse.Namespace) -> int:
                     f'Git common directory {scope.common_dir!r}, remote {scope.remote!r}, '
                     f'relative cwd {scope.relative_cwd!r}, permission class {approval_rules.LOCAL_BASH!r}.'
                 )
-                print(f'Action: {shlex.join(scope.action)}')
+                _print_request(scope)
                 if not _confirmed():
                     return 1
                 _print_rule(approval_rules.grant(conn, preview))
+                return 0
+            if args.action == 'explain' and args.case is not None:
+                try:
+                    scope, matching = approval_rules.inspect_case(conn, args.case)
+                except ValueError as exc:
+                    print(f'Manual: {exc}')
+                    return 0
+                _print_request(scope)
+                if matching is None:
+                    print('Manual: no eligible rule for this request')
+                else:
+                    print(f'Rule {matching.id} makes this request eligible for policy checks.')
                 return 0
             rule = approval_rules.get(conn, args.rule_id)
             _print_rule(rule)
@@ -405,6 +431,13 @@ def _rule_operator(args: argparse.Namespace) -> int:
                 _print_rule(approval_rules.revoke(conn, rule.id))
             else:
                 print('Match uses this host, current Git trust, relative cwd, command arguments and permission class.')
+                if rule.action[:2] == ['gh', 'pr']:
+                    print('GitHub requests also require a current verified base and an exact head guard for merges.')
+                    if rule.vote_ids:
+                        for number, head, vote_id in approval_rules.github_votes(
+                            conn, rule, clicks.votes(conn, rule.host)
+                        ):
+                            print(f'  PR #{number}, verified head {head}, vote {vote_id}')
                 for when, status, source, ids, reason, evidence, generation in approval_rules.history(conn, rule.id):
                     details = ', '.join(str(value) for value in (source, reason, evidence) if value)
                     print(f'  {when.isoformat()} {status}, generation {generation}, votes {ids!r} {details}'.rstrip())
@@ -438,6 +471,10 @@ def _register_rules(actions: argparse._SubParsersAction) -> None:
             command.add_argument('--project', required=True, help='canonical worktree path on that host')
         elif action == 'grant':
             command.add_argument('--case', required=True, type=_rule_id, help='trusted approval case ID')
+        elif action == 'explain':
+            target = command.add_mutually_exclusive_group(required=True)
+            target.add_argument('rule_id', nargs='?', type=_rule_id, help='approval rule ID')
+            target.add_argument('--case', type=_rule_id, help='inspect whether an approval case matches a rule')
         else:
             command.add_argument('rule_id', type=_rule_id, help='approval rule ID')
 
