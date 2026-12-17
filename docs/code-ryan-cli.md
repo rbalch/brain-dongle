@@ -10,6 +10,14 @@ A preview, replay or score cannot run the proposed shell command.
 
 ### 1. Check the model and hook
 
+`decisions health` checks the model with a synthetic request and reports approval model
+transport separately. A healthy model can still have a blocked approval route. Approval
+scoring accepts verified HTTPS and numeric loopback HTTP. Private LAN HTTP is allowed
+for observation with a warning: commands may contain secrets and someone on the network
+could forge a prediction. LAN transport does not enable live approvals. The hook has its
+own credential and transport checks. `approvals doctor` and `decisions status` also show
+the model route.
+
 Set `decision_url` to the DGX base URL in private config, and `decision_model` to
 `nemotron-3.5-decision-8b`. Keep `llm_url` for Inkling. Expose both Decision keys as
 `decisionUrl` and `decisionModel` in the existing NixOS module. Keep credentials in the existing

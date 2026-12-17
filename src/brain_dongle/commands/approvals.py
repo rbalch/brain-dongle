@@ -18,7 +18,7 @@ from uuid import uuid4
 import httpx2
 import psycopg
 
-from brain_dongle import approval_gate, approval_rules, clicks, config, db, systemone
+from brain_dongle import approval_gate, approval_rules, approval_transport, clicks, config, db, systemone
 from brain_dongle import approval_hosts as hosts
 
 
@@ -86,7 +86,7 @@ def _cleanup(host: str, path: Path) -> None:
     print(f'Remove the host credential at {str(path)!r} on the enrolled host and any transfer copies.')
 
 
-def _doctor(conn: psycopg.Connection, host: str, url: str, reviewer: str | None) -> int:
+def _doctor(conn: psycopg.Connection, host: str, url: str, reviewer: str | None, cfg: config.Config) -> int:
     enrolled = conn.execute('select 1 from approval_hosts where host = %s', (host,)).fetchone() is not None
     record = hosts.latest(conn, host)
     version = record.get('codex_version')
@@ -97,7 +97,8 @@ def _doctor(conn: psycopg.Connection, host: str, url: str, reviewer: str | None)
     print(f'Codex version at last authenticated observation: {version or "missing"}')
     print(f'Last authenticated transport: {transport or "missing"}')
     trusted_transport = hosts.trusted_origin(url) and transport in ('https', 'loopback')
-    print(f'Transport readiness: {"verified" if trusted_transport else "unavailable"}')
+    print(f'Hook transport readiness: {"verified" if trusted_transport else "unavailable"}')
+    print(approval_transport.classify(cfg.decision_url).report())
     print(f'Project trust: {mode or "unverified"}')
     print(f'Reviewer evidence: {reviewer or "missing"} (operator report of actual fallback)')
     ready = enrolled and bool(version) and trusted_transport and mode in ('observe', 'live') and reviewer == 'user'
@@ -216,7 +217,7 @@ def _operator(args: argparse.Namespace) -> int:
                     clicks.demo(conn, args.host)
                 return 0
             if args.action == 'doctor':
-                return _doctor(conn, args.host, args.url, args.reviewer)
+                return _doctor(conn, args.host, args.url, args.reviewer, cfg)
             if args.action in ('trust', 'mode'):
                 return _trust_or_mode(cfg, conn, args)
             if args.action == 'enroll':
