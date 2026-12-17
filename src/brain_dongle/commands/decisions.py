@@ -7,7 +7,7 @@ from time import monotonic
 
 import psycopg
 
-from brain_dongle import config, db, decision_policy, decision_review, decision_scores, systemone
+from brain_dongle import config, db, decision_outcomes, decision_policy, decision_review, decision_scores, systemone
 from brain_dongle.commands.show import clean
 from brain_dongle.decisions import APPROVAL_QUESTIONS, APPROVAL_STATE
 
@@ -65,11 +65,17 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     listing.add_argument('--limit', type=int, default=10)
     listing.add_argument('--json', action='store_true')
     listing.set_defaults(handler=_inspect)
-    show = commands.add_parser('show', help='show an observed decision case')
-    show.add_argument('id', type=int)
+    show = commands.add_parser('show', help='show an observed decision case or a lesson outcome')
+    show.add_argument('id', type=_show_id, help='numeric decision ID or outcome:ID from decisions outcomes')
     show.add_argument('--json', action='store_true')
     show.add_argument('--history', action='store_true', help='include original outcome and all label revisions')
     show.set_defaults(handler=_show)
+
+    outcomes = commands.add_parser('outcomes', help='inspect advisory served lesson outcomes')
+    outcomes.add_argument('--days', type=_positive, default=30, help='include lessons served in the last N days')
+    outcomes.add_argument('--refresh', action='store_true', help='ask System One to evaluate new settled episodes')
+    outcomes.add_argument('--json', action='store_true', help='print counts and case IDs as JSON')
+    outcomes.set_defaults(handler=_outcomes)
 
     status = commands.add_parser('status', help='count cases, review queues and labeled accuracy')
     status.add_argument('--days', type=_positive, default=30, help='include cases from the last N days (default 30)')
@@ -138,8 +144,29 @@ def _positive(value: str) -> int:
     return number
 
 
+def _show_id(value: str) -> int | str:
+    try:
+        number = int(value.removeprefix(decision_outcomes.CASE_PREFIX))
+    except ValueError:
+        raise argparse.ArgumentTypeError('expected a numeric decision ID or outcome:ID') from None
+    return f'{decision_outcomes.CASE_PREFIX}{number}' if value.startswith(decision_outcomes.CASE_PREFIX) else number
+
+
 def _show(args: argparse.Namespace) -> int:
-    return _review_command(args) if args.history else _inspect(args)
+    if isinstance(args.id, int):
+        return _review_command(args) if args.history else _inspect(args)
+    if args.history:
+        return _error('--history applies to observed decision cases')
+    try:
+        cfg = config.load()
+        with db.connect(cfg.database_url) as conn:
+            result = decision_outcomes.show(conn, int(args.id.removeprefix(decision_outcomes.CASE_PREFIX)))
+        if result is None:
+            return _error('unknown lesson outcome')
+        print(json.dumps(result, default=str, indent=None if args.json else 2))
+        return 0
+    except (ValueError, OSError, psycopg.Error):
+        return _error('cannot inspect lesson outcome')
 
 
 def _json(value: object) -> None:
@@ -481,3 +508,29 @@ def _policy_cli(args: argparse.Namespace) -> int:
         return _error(str(exc))
     except (ValueError, OSError, TypeError, psycopg.Error):
         return _error('cannot read, score or update decision policies')
+
+
+def _outcomes(args: argparse.Namespace) -> int:
+    try:
+        cfg = config.load()
+        with db.connect(cfg.database_url) as conn:
+            if args.refresh:
+                if cfg.decision_url is None or cfg.decision_model is None:
+                    return _error('decision_url and decision_model are not configured')
+                client = systemone.SystemOneClient(cfg.decision_url, cfg.decision_model, timeout=REQUEST_TIMEOUT)
+                decision_outcomes.refresh(conn, client, args.days)
+            result = decision_outcomes.report(conn, args.days)
+        if args.json:
+            _json(result)
+        else:
+            print(f'Advisory lesson outcomes for the past {args.days} days')
+            print(f'Opportunities: {result["opportunities"]}')
+            for name, count in result['outcomes'].items():
+                print(f'  {name}: {count}')
+            print(f'No opportunity: {result["no_opportunity"]}')
+            print(f'Applicability unknown: {result["unknown"]}')
+            if result['case_ids']:
+                print(f'Case IDs: {", ".join(result["case_ids"])}')
+        return 0
+    except (ValueError, OSError, TypeError, psycopg.Error):
+        return _error('cannot read or evaluate lesson outcomes')

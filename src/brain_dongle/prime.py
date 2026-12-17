@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from brain_dongle.commands.show import clean
 from brain_dongle.reflect import repo_name
@@ -140,7 +141,12 @@ def log(
         serve_id: int = row[0]
         for position, s in enumerate(served, 1):
             conn.execute(
-                'insert into serve_lessons (serve_id, lesson_id, position) values (%s, %s, %s)',
-                (serve_id, s.id, position),
+                'insert into serve_lessons (serve_id, lesson_id, position, lesson_snapshot) values (%s, %s, %s, %s)',
+                (
+                    serve_id,
+                    s.id,
+                    position,
+                    Jsonb({'kind': s.kind, 'rule': s.rule, 'scope_type': s.scope_type, 'scope_value': s.scope_value}),
+                ),
             )
     return serve_id

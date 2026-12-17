@@ -9,6 +9,7 @@ from psycopg import errors
 
 from brain_dongle.db import default_migrations_dir, migrate
 from tests.conftest import assert_test_db, reset_schema
+from tests.test_lessons import mk_lesson
 
 TS = 'timestamp with time zone'
 
@@ -171,6 +172,28 @@ def test_migrate_on_empty_db_returns_applied(fresh_db: psycopg.Connection) -> No
     assert migrate(fresh_db, default_migrations_dir()) == []
 
 
+def test_lesson_outcomes_migration_preserves_legacy_serves(fresh_db: psycopg.Connection, tmp_path: Path) -> None:
+    version = '0024_lesson_outcomes'
+    reset_schema(fresh_db)
+    for path in default_migrations_dir().glob('*.sql'):
+        if path.stem < version:
+            shutil.copy(path, tmp_path)
+    migrate(fresh_db, tmp_path)
+    lesson = mk_lesson(fresh_db, 'Use an index.')
+    serve = one(fresh_db, "insert into serves (tool, via, cwd) values ('cli', 'prime', '/tmp/demo') returning id")[0]
+    fresh_db.execute('insert into serve_lessons (serve_id, lesson_id, position) values (%s, %s, 1)', (serve, lesson))
+
+    assert version in migrate(fresh_db, default_migrations_dir())
+    assert migrate(fresh_db, default_migrations_dir()) == []
+    assert one(fresh_db, 'select serve_id, lesson_id, position, lesson_snapshot from serve_lessons') == (
+        serve,
+        lesson,
+        1,
+        None,
+    )
+    assert one(fresh_db, 'select count(*) from lesson_outcomes') == (0,)
+
+
 TYPES: dict[str, dict[str, str]] = {
     'raw_files': {'sha256': 'text', 'size': 'bigint', 'archive_path': 'text', 'first_seen': TS},
     'file_versions': {
@@ -285,6 +308,7 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
     'decision_policies': {('version',)},
     'decision_predictions': {('case_id',)},
     'decision_labels': {('case_id', 'source', 'id'), ('prior_id',)},
+    'lesson_outcomes': {('serve_id', 'lesson_id', 'episode_id')},
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
