@@ -7,7 +7,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from brain_dongle import config, db, decision_screen, dream, embed, llm
+from brain_dongle import config, db, decision_advice, decision_screen, dream, embed, llm
 from brain_dongle.commands.embed import _positive
 from brain_dongle.commands.show import _non_negative
 
@@ -84,6 +84,7 @@ def run(args: argparse.Namespace) -> int:
                 clock=lambda: now(),
                 judge=cfg.judge,
                 screen=decision_screen.live(conn, cfg),
+                advice=decision_advice.live(conn, cfg),
             )
         except dream.AlreadyRunning as exc:
             print(f'bdongle dream: {exc}', file=sys.stderr)

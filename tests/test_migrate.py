@@ -15,6 +15,18 @@ TS = 'timestamp with time zone'
 
 # table -> {column: nullable}
 EXPECTED: dict[str, dict[str, bool]] = {
+    'decision_advice_inputs': {
+        'id': False,
+        'fingerprint': False,
+        'policy_id': False,
+        'model': False,
+        'episode_id': False,
+        'judge_key': True,
+        'verdict': True,
+        'judge_model': True,
+        'snapshot': False,
+        'completed_at': True,
+    },
     'raw_files': {'sha256': False, 'size': False, 'archive_path': False, 'first_seen': False},
     'file_versions': {
         'id': False,
@@ -195,6 +207,18 @@ def test_lesson_outcomes_migration_preserves_legacy_serves(fresh_db: psycopg.Con
 
 
 TYPES: dict[str, dict[str, str]] = {
+    'decision_advice_inputs': {
+        'id': 'bigint',
+        'fingerprint': 'text',
+        'policy_id': 'bigint',
+        'model': 'text',
+        'episode_id': 'bigint',
+        'judge_key': 'text',
+        'verdict': 'text',
+        'judge_model': 'text',
+        'snapshot': 'jsonb',
+        'completed_at': TS,
+    },
     'raw_files': {'sha256': 'text', 'size': 'bigint', 'archive_path': 'text', 'first_seen': TS},
     'file_versions': {
         'id': 'bigint',
@@ -313,6 +337,7 @@ TYPES: dict[str, dict[str, str]] = {
 }
 
 UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
+    'decision_advice_inputs': {('fingerprint',)},
     'file_versions': {('host', 'source', 'rel_path', 'sha256')},
     'sessions': {('source', 'source_session_id')},
     'turns': {('source', 'source_turn_id')},
@@ -333,6 +358,7 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
+    'decision_advice_inputs': ('id',),
     'approval_hosts': ('host',),
     'approval_projects': ('host', 'common_dir'),
     'raw_files': ('sha256',),

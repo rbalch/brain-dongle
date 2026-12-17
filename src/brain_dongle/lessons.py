@@ -1,6 +1,6 @@
 """Lessons: what the reflector learned from corrections, merged so a repeat strengthens one lesson."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import psycopg
@@ -63,6 +63,8 @@ class Applied:
     action: str
     lesson_id: int
     status: str
+    nearby: tuple[Lesson, ...] = field(default=(), compare=False, repr=False)
+    target: Lesson | None = field(default=None, compare=False, repr=False)
 
 
 _COLUMNS = 'l.id, l.kind, l.rule, l.scope_type, l.scope_value, l.status, l.human_edited, l.supersedes_id'
@@ -406,7 +408,7 @@ def apply(
             action = 'new'
         if action == 'new' or old is None:
             lesson_id = _insert(conn, r, detail)
-            return Applied('new', lesson_id, 'candidate')
+            return Applied('new', lesson_id, 'candidate', tuple(near))
         if action == 'reinforce':
             _evidence(conn, old.id, ep, 'support')
             _event(conn, old.id, 'reinforce', ep, detail)
@@ -415,7 +417,7 @@ def apply(
                 status = 'live'
                 _event(conn, old.id, 'promote', ep, None)
             conn.execute('update lessons set status = %s, updated_at = now() where id = %s', (status, old.id))
-            return Applied('reinforce', old.id, status)
+            return Applied('reinforce', old.id, status, tuple(near), old)
         if action == 'narrow':
             scope, narrow_detail = _narrowed(conn, ep, old, merged.scope)
             if scope is not None:
@@ -428,11 +430,11 @@ def apply(
             _evidence(conn, old.id, ep, 'contradict')
             _event(conn, old.id, 'narrow', ep, narrow_detail)
             lesson_id = _insert(conn, r, detail)
-            return Applied(action, lesson_id, 'candidate')
+            return Applied(action, lesson_id, 'candidate', tuple(near), old)
         conn.execute("update lessons set status = 'replaced', updated_at = now() where id = %s", (old.id,))
         _event(conn, old.id, 'replace', ep, detail)
         lesson_id = _insert(conn, r, detail, supersedes=old.id)
-        return Applied(action, lesson_id, 'candidate')
+        return Applied(action, lesson_id, 'candidate', tuple(near), old)
 
 
 def ready(conn: psycopg.Connection) -> list[int]:
@@ -463,13 +465,23 @@ def ready(conn: psycopg.Connection) -> list[int]:
     return out
 
 
-def promote_judged(conn: psycopg.Connection, chat: judge.Chatty, lesson_id: int, *, model: str) -> str:
+def promote_judged(
+    conn: psycopg.Connection,
+    chat: judge.Chatty,
+    lesson_id: int,
+    *,
+    model: str,
+    observe: judge.Observer | None = None,
+) -> str:
     """Judge the lesson's unjudged evidence, then set it live if it still qualifies.
 
     Returns `promoted`, `held: <unmet parts>` or `skipped` (it changed while the judge ran). Errors from the judge
     are not caught here.
     """
-    judge.judge_lesson(conn, chat, lesson_id, model=model)
+    if observe is None:
+        judge.judge_lesson(conn, chat, lesson_id, model=model)
+    else:
+        judge.judge_lesson(conn, chat, lesson_id, model=model, observe=observe)
     with conn.transaction():
         now = _lock(conn, lesson_id)
         if now is None or now.status != 'candidate' or now.human_edited:

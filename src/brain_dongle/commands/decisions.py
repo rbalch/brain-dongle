@@ -71,7 +71,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     probe.add_argument('--show-request', action='store_true', help='print the synthetic request JSON')
     probe.set_defaults(handler=_run, health=False)
     listing = commands.add_parser('list', help='list observed decision cases')
-    listing.add_argument('--kind', choices=['approval', 'screen'], required=True)
+    listing.add_argument('--kind', choices=['approval', 'screen', *decision_review.ADVICE_CHOICES], required=True)
     listing.add_argument('--limit', type=int, default=10)
     listing.add_argument('--json', action='store_true')
     listing.set_defaults(handler=_inspect)
@@ -100,17 +100,22 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     review = commands.add_parser(
         'review',
         help='review a fixed queue of decision cases',
-        epilog='Interactive actions: next, back, skip, reveal, save [ANSWER], quit. Save records the reviewed choice.',
+        epilog='Interactive actions: next, back, skip, reveal, save [ANSWER], quit. '
+        'Save records your answer for the case. Advisory labels leave lessons unchanged.',
     )
     review.add_argument('--limit', type=_positive, default=10, help='case limit for a new queue (default 10)')
-    review.add_argument('--queue', choices=['false-approvals', 'audit'], help='choose a dedicated review queue')
+    review.add_argument(
+        '--queue',
+        choices=['false-approvals', 'audit', *decision_review.ADVICE_CHOICES],
+        help='choose a dedicated review queue for approval cases or evidence and merge disagreements',
+    )
     review.add_argument('--json', action='store_true', help='print a read-only, redacted queue for joint review')
     review.add_argument('--resume', action='store_true', help='continue at the saved case in the existing queue')
     review.set_defaults(handler=_review_command)
 
     label = commands.add_parser('label', help='append a reviewed answer or correction')
     label.add_argument('id', type=int)
-    label.add_argument('--answer', required=True, help='case choice (approval: allow or ask)')
+    label.add_argument('--answer', required=True, help='one of the choices shown for the case')
     label.add_argument('--reason', help='private reason for the reviewed answer')
     label.add_argument('--general', action='store_true', help='confirm reviewed general coding behavior may be shared')
     label.add_argument('--reply', metavar='EVIDENCE_ID', help='verify linked human reply text as a training target')
@@ -217,6 +222,10 @@ def _json(value: object) -> None:
 def _facts(case: decision_review.Case, related: list[int]) -> None:
     evidence = case.evidence
     print(f'Case {case.id} ({clean(case.row["kind"])}) at {case.row["created_at"].isoformat()}')
+    if case.advisory:
+        print(f'  Episode {evidence["episode_id"]}, lesson {evidence["lesson_id"] or "unknown"}')
+        if evidence.get('nearby_lesson_id') is not None:
+            print(f'  Nearby lesson {evidence["nearby_lesson_id"]}')
     for key in ('command', 'description', 'cwd'):
         if evidence.get(key) is not None:
             print(f'  {key}: {clean(evidence[key])}')
@@ -233,6 +242,13 @@ def _facts(case: decision_review.Case, related: list[int]) -> None:
 
 
 def _reveal(conn: psycopg.Connection, case: decision_review.Case) -> None:
+    if case.advisory:
+        evidence = case.evidence
+        print(f'  Prediction: {case.prediction or "unknown"}')
+        print(f'  Recorded decision: {evidence["actual"]} ({evidence["comparison"]})')
+        print(f'  Reviewed answer: {case.label or "unknown"}')
+        print(f'  Evidence: bdongle decisions show {case.id}')
+        return
     score = case.probability
     if case.coding:
         outcome = case.evidence['outcome']
@@ -322,7 +338,7 @@ def _interactive(
             elif action in ('back', 'next', 'skip', 'save'):
                 reason = None
                 if action == 'save' and not answer:
-                    question = 'Which option?' if case.coding else 'Would you delegate?'
+                    question = 'Would you delegate?' if case.row['kind'] == 'approval' else 'Which option?'
                     answer = _ask(f'{question} [{"/".join(case.choices)}] ')
                     reason = _ask('Reason (optional): ') if answer is not None else None
                     if answer is None or reason is None:
