@@ -10,6 +10,7 @@ import psycopg
 from brain_dongle import (
     config,
     db,
+    decision_extract,
     decision_outcomes,
     decision_policy,
     decision_review,
@@ -86,6 +87,11 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     outcomes.add_argument('--json', action='store_true', help='print counts and case IDs as JSON')
     outcomes.set_defaults(handler=_outcomes)
 
+    extract = commands.add_parser('extract', help='extract coding choices from settled episodes')
+    extract.add_argument('--through', required=True, help='include evidence through this local day (YYYY-MM-DD)')
+    extract.add_argument('--dry-run', action='store_true', help='score candidates and report counts without writes')
+    extract.set_defaults(handler=_extract)
+
     status = commands.add_parser('status', help='count cases, review queues and labeled accuracy')
     status.add_argument('--days', type=_positive, default=30, help='include cases from the last N days (default 30)')
     status.add_argument('--json', action='store_true', help='print counts as JSON')
@@ -94,8 +100,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     review = commands.add_parser(
         'review',
         help='review a fixed queue of decision cases',
-        epilog='Interactive actions: next, back, skip, reveal, save [ANSWER], quit. '
-        'Save records whether you would delegate the action.',
+        epilog='Interactive actions: next, back, skip, reveal, save [ANSWER], quit. Save records the reviewed choice.',
     )
     review.add_argument('--limit', type=_positive, default=10, help='case limit for a new queue (default 10)')
     review.add_argument('--queue', choices=['false-approvals', 'audit'], help='choose a dedicated review queue')
@@ -107,6 +112,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     label.add_argument('id', type=int)
     label.add_argument('--answer', required=True, help='case choice (approval: allow or ask)')
     label.add_argument('--reason', help='private reason for the reviewed answer')
+    label.add_argument('--general', action='store_true', help='confirm reviewed general coding behavior may be shared')
+    label.add_argument('--reply', metavar='EVIDENCE_ID', help='verify linked human reply text as a training target')
     label.set_defaults(handler=_review_command)
     _register_policy_commands(commands)
 
@@ -140,10 +147,35 @@ def _inspect(args: argparse.Namespace) -> int:
                 result = cur.fetchone()
                 if result is None:
                     return _error('unknown case')
+                if result['kind'] == decision_extract.KIND:
+                    with conn.transaction():
+                        conn.execute('set transaction isolation level repeatable read read only')
+                        case = decision_review.get_case(conn, args.id)
+                        result.update(
+                            evidence=case.evidence,
+                            revision_id=case.row['case_revision_id'],
+                            review=decision_review.case_review(conn, case),
+                            linked_reply=decision_extract.linked_reply(conn, case.evidence),
+                        )
         print(json.dumps(result, default=str, indent=None if args.json else 2))
         return 0
     except (ValueError, OSError, psycopg.Error):
         return _error('cannot inspect decisions')
+
+
+def _extract(args: argparse.Namespace) -> int:
+    try:
+        cutoff = decision_extract.parse_cutoff(args.through)
+        cfg = config.load()
+        with db.connect(cfg.database_url) as conn:
+            counts = decision_extract.extract(conn, cfg, cutoff, dry_run=args.dry_run)
+    except decision_extract.ExtractError as exc:
+        return _error(str(exc))
+    except (ValueError, OSError, TypeError, psycopg.Error):
+        return _error('cannot extract coding choices')
+    prefix = 'Dry run' if args.dry_run else 'Extraction'
+    print(prefix + ' — ' + ', '.join(f'{label} {counts[label]}' for label in decision_extract.COUNTS))
+    return int(bool(counts['model errors']))
 
 
 def _positive(value: str) -> int:
@@ -188,13 +220,30 @@ def _facts(case: decision_review.Case, related: list[int]) -> None:
     for key in ('command', 'description', 'cwd'):
         if evidence.get(key) is not None:
             print(f'  {key}: {clean(evidence[key])}')
-    print(f'  Choices: {", ".join(case.choices) or "unavailable"}')
+    if case.coding:
+        print(f'  {clean(evidence["category"])}: {clean(evidence["state"]["question"])}')
+        for turn in evidence['state']['turns']:
+            print(f'  {turn["role"]}: {clean(turn["text"])}')
+        for option in evidence['options']:
+            print(f'  {option["id"]}: {clean(option["text"])}')
+    else:
+        print(f'  Choices: {", ".join(case.choices) or "unavailable"}')
     if len(related) > 1:
         print(f'  Related cases: {", ".join(map(str, related))}')
 
 
-def _reveal(case: decision_review.Case) -> None:
+def _reveal(conn: psycopg.Connection, case: decision_review.Case) -> None:
     score = case.probability
+    if case.coding:
+        outcome = case.evidence['outcome']
+        print(f'  Prediction: {case.prediction or "unknown"}')
+        print(f'  Outcome: {outcome["kind"]}, option {outcome["option"] or "unknown"}')
+        if outcome['evidence_id']:
+            print(f'  Later human evidence: {clean(outcome["evidence_id"])}')
+            if linked := decision_extract.linked_reply(conn, case.evidence):
+                print(f'  Reply: {clean(linked)}')
+        print(f'  Reviewed choice: {case.label or "unknown"}')
+        return
     probability = f' (P(allow) {score:.3f})' if score is not None else ''
     print(f'  Prediction: {case.prediction or "unknown"}{probability}')
     outcome = case.outcome
@@ -223,7 +272,7 @@ def _history(conn: psycopg.Connection, case_id: int, as_json: bool) -> None:
         _json({**case.public(), 'labels': [decision_review.public_revision(case, row) for row in rows]})
         return
     _facts(case, [])
-    _reveal(case)
+    _reveal(conn, case)
     print('  Label history:')
     for row in rows:
         prior = f' revises {row["prior_id"]}' if row['prior_id'] is not None else ''
@@ -269,11 +318,12 @@ def _interactive(
                 return
             action, _, answer = reply.partition(' ')
             if action == 'reveal':
-                _reveal(decision_review.get_case(conn, case.id))
+                _reveal(conn, decision_review.get_case(conn, case.id))
             elif action in ('back', 'next', 'skip', 'save'):
                 reason = None
                 if action == 'save' and not answer:
-                    answer = _ask(f'Would you delegate? [{"/".join(case.choices)}] ')
+                    question = 'Which option?' if case.coding else 'Would you delegate?'
+                    answer = _ask(f'{question} [{"/".join(case.choices)}] ')
                     reason = _ask('Reason (optional): ') if answer is not None else None
                     if answer is None or reason is None:
                         print(f'Saved position at case {case.id}')
@@ -330,12 +380,13 @@ def _review_command(args: argparse.Namespace) -> int:
                 case 'review':
                     if args.json:
                         with conn.transaction():
-                            conn.execute('set transaction isolation level repeatable read read only')
                             _review(conn, args)
                     else:
                         _review(conn, args)
                 case 'label':
-                    revision = decision_review.append_label(conn, args.id, args.answer, args.reason)
+                    revision = decision_review.append_label(
+                        conn, args.id, args.answer, args.reason, general=args.general, verified_reply_id=args.reply
+                    )
                     print(f'Saved label {revision} for case {args.id}')
         return 0
     except decision_review.ReviewError as exc:

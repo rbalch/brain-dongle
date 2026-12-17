@@ -327,6 +327,7 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
     'decision_policies': {('version',)},
     'decision_predictions': {('case_id',)},
     'decision_labels': {('case_id', 'source', 'id'), ('prior_id',)},
+    'decision_case_revisions': {('case_id', 'id'), ('case_id', 'fingerprint')},
     'lesson_outcomes': {('serve_id', 'lesson_id', 'episode_id')},
     'decision_screen_skips': {('prediction_id',)},
 }
@@ -345,6 +346,8 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     'tool_calls': ('id',),
     'shell_commands': ('id',),
     'decision_labels': ('id',),
+    'decision_case_revisions': ('id',),
+    'decision_extraction_scans': ('fingerprint',),
     'decision_screen_scores': ('id',),
     'decision_screen_activations': ('id',),
     'decision_screen_skips': ('episode_id', 'dream_model', 'dream_prompt_version'),
