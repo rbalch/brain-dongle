@@ -9,13 +9,14 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from brain_dongle import approval_hosts as hosts
+from brain_dongle import approval_rules
 
 VERSION = 'codex-cli 0.178.0'
 LIVE = 'live'
 ROUTE = '/approval-evidence'
 KINDS = frozenset(('pre_tool_use', 'permission_request', 'tool_decision'))
 IDENTITY = ('project', 'git_common_dir', 'git_remote')
-SCOPE = ('session_id', 'turn_id', 'cwd', 'command', *IDENTITY)
+SCOPE = ('session_id', 'turn_id', 'cwd', 'command', *IDENTITY, 'permission_class')
 REQUIRED = frozenset(('kind', 'event_id', 'session_id', 'time', 'version'))
 FIELDS = REQUIRED | frozenset((*SCOPE, 'call_id', 'source', 'decision', 'single_use'))
 Event = dict[str, Any]
@@ -54,14 +55,25 @@ def record(
     conn: psycopg.Connection, host: str, event: Event, *, namespace: str = LIVE, source_proven: bool = False
 ) -> None:
     """Keep the first payload for an ID. Retries only update receipt metadata."""
-    conn.execute(
+    with conn.transaction():
+        enrolled = namespace == LIVE and approval_rules.lock_host(conn, host)
+        proven = _record(conn, host, event, namespace, source_proven)
+        if enrolled and (source_proven or proven):
+            approval_rules.reconcile(conn, host, votes(conn, host))
+
+
+def _record(conn: psycopg.Connection, host: str, event: Event, namespace: str, source_proven: bool) -> bool:
+    row = conn.execute(
         'insert into approval_click_events (namespace, host, kind, event_id, occurred_at, payload, source_proven) '
         'values (%s, %s, %s, %s, %s, %s, %s) '
         'on conflict (namespace, host, kind, event_id) do update '
         'set deliveries = approval_click_events.deliveries + 1, '
-        'conflicted = approval_click_events.conflicted or approval_click_events.payload <> excluded.payload',
+        'conflicted = approval_click_events.conflicted or approval_click_events.payload <> excluded.payload '
+        'returning source_proven',
         (namespace, host, event['kind'], event['event_id'], event['time'], Jsonb(event), source_proven),
-    )
+    ).fetchone()
+    assert row is not None
+    return bool(row[0])
 
 
 def authenticated_record(conn: psycopg.Connection, host: str, token: str, event: Event) -> bool:
@@ -125,6 +137,8 @@ def _decision_mismatch(pre: Event, decision: Event) -> str | None:
         return 'wrong_action'
     if any(pre.get(field) != decision.get(field) for field in IDENTITY):
         return 'wrong_identity'
+    if pre.get('permission_class') != decision.get('permission_class'):
+        return 'wrong_permission_class'
     return None
 
 
@@ -211,6 +225,7 @@ def _stream(conn: psycopg.Connection, host: str, namespace: str) -> tuple[list[E
                         'source': event['source'],
                         'decision': event['decision'],
                         'time': event['time'],
+                        'requested_at': pre['time'],
                         'evidence': [pre['event_id'], prompt[0]['event_id'], event['event_id']],
                     }
                 )

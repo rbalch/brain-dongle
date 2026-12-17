@@ -19,7 +19,7 @@ import httpx2
 import psycopg
 
 from brain_dongle import approval_hosts as hosts
-from brain_dongle import clicks, config, db
+from brain_dongle import approval_rules, clicks, config, db
 
 
 def _enroll(conn: psycopg.Connection, host: str, path: Path) -> None:
@@ -137,6 +137,8 @@ def _trust_or_observe(conn: psycopg.Connection, args: argparse.Namespace) -> int
             )
             if changed.rowcount != 1:
                 raise ValueError('trust this exact project before setting observe mode')
+    if args.action == 'trust':
+        print('A changed remote starts a new project trust and requires fresh rule evidence.')
     return 0
 
 
@@ -354,6 +356,92 @@ def _telemetry(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_rule(rule: approval_rules.Rule) -> None:
+    source = f' ({rule.grant_source})' if rule.grant_source else ''
+    suffix = '' if rule.current_trust else ' — project trust changed or was removed'
+    print(f'Rule {rule.id}: {rule.status}{source}, {len(rule.vote_ids)} votes, generation {rule.generation}{suffix}')
+    print(f'  Host {rule.host}, Git common directory {rule.common_dir!r}, remote {rule.remote!r}')
+    print(f'  relative cwd {rule.relative_cwd!r}, permission class {rule.permission_class!r}')
+    print(f'  Action: {shlex.join(rule.action)}')
+    print(f'  Worktrees: {", ".join(repr(root) for root in rule.worktrees)}')
+    print(f'  Verified votes: {", ".join(rule.vote_ids) or "none"}')
+    if rule.reason:
+        evidence = f' ({rule.evidence_id})' if rule.evidence_id else ''
+        print(f'  Reason: {rule.reason}{evidence}')
+
+
+def _rule_operator(args: argparse.Namespace) -> int:
+    try:
+        cfg = config.load()
+        with db.connect(cfg.database_url, connect_timeout=2) as conn:
+            if args.action == 'rules':
+                if not hosts.HOST.fullmatch(args.host):
+                    raise ValueError('invalid host name')
+                rows = approval_rules.listing(conn, args.host, args.project)
+                for rule in rows:
+                    _print_rule(rule)
+                if not rows:
+                    print('No matching rules. Live requests stay manual when permission scope or clicks are unproven.')
+                return 0
+            if args.action == 'grant':
+                preview = approval_rules.preview_grant(conn, args.case)
+                scope = preview.scope
+                print(
+                    f'Grant case {preview.case_id} on {preview.host}, worktree {scope.root!r}, '
+                    f'Git common directory {scope.common_dir!r}, remote {scope.remote!r}, '
+                    f'relative cwd {scope.relative_cwd!r}, permission class {approval_rules.LOCAL_BASH!r}.'
+                )
+                print(f'Action: {shlex.join(scope.action)}')
+                if not _confirmed():
+                    return 1
+                _print_rule(approval_rules.grant(conn, preview))
+                return 0
+            rule = approval_rules.get(conn, args.rule_id)
+            _print_rule(rule)
+            if args.action == 'revoke':
+                print(f'Revoke rule {rule.id} for this exact scope.')
+                if not _confirmed():
+                    return 1
+                _print_rule(approval_rules.revoke(conn, rule.id))
+            else:
+                print('Match uses this host, current Git trust, relative cwd, command arguments and permission class.')
+                for when, status, source, ids, reason, evidence, generation in approval_rules.history(conn, rule.id):
+                    details = ', '.join(str(value) for value in (source, reason, evidence) if value)
+                    print(f'  {when.isoformat()} {status}, generation {generation}, votes {ids!r} {details}'.rstrip())
+            return 0
+    except (psycopg.Error, OSError, TypeError):
+        print('bdongle approvals: could not access the private database', file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f'bdongle approvals: {exc}', file=sys.stderr)
+        return 1
+
+
+def _rule_id(value: str) -> int:
+    if not value.isascii() or not value.isdecimal() or len(value) > 19 or not 0 < int(value) <= 2**63 - 1:
+        raise argparse.ArgumentTypeError('expected a positive database ID')
+    return int(value)
+
+
+def _register_rules(actions: argparse._SubParsersAction) -> None:
+    help_by_action = {
+        'rules': 'list approval rules for a verified project',
+        'explain': 'show the scope and evidence for an approval rule',
+        'grant': 'confirm eligibility for the exact scope of a trusted case',
+        'revoke': 'confirm revocation of an approval rule',
+    }
+    for action, summary in help_by_action.items():
+        command = actions.add_parser(action, help=summary, description=f'{summary}. {approval_rules.HELP}')
+        command.set_defaults(handler=_rule_operator)
+        if action == 'rules':
+            command.add_argument('--host', required=True, help='name of the enrolled personal host')
+            command.add_argument('--project', required=True, help='canonical worktree path on that host')
+        elif action == 'grant':
+            command.add_argument('--case', required=True, type=_rule_id, help='trusted approval case ID')
+        else:
+            command.add_argument('rule_id', type=_rule_id, help='approval rule ID')
+
+
 def register(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser('approvals', help='enroll personal hosts and inspect approval observations')
     actions = parser.add_subparsers(dest='action', required=True)
@@ -393,6 +481,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             cmd.add_argument('observation_mode', choices=['observe'])
         if action == 'test':
             cmd.add_argument('--fixture', required=True, choices=['human-clicks'], help='synthetic fixture to run')
+    _register_rules(actions)
     hook = actions.add_parser('hook', help='send a private observation from a trusted user-level Codex hook')
     hook.set_defaults(handler=_hook)
 

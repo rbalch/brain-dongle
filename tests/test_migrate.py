@@ -303,6 +303,8 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
     'shell_commands': {('host', 'source_command_id')},
     'episodes': {('ask_turn_id',)},
     'approval_hosts': {('credential_hash',)},
+    'approval_projects': {('trust_id',)},
+    'approval_rules': {('trust_id', 'relative_cwd', 'action')},
     'decision_events': {('host', 'kind', 'source_id')},
     'decision_cases': {('event_id',)},
     'decision_policies': {('version',)},
@@ -669,3 +671,8 @@ def test_decision_runs_migrate_without_approval_host_or_rule_tables(
     assert one(fresh_db, 'select version from decision_policies where id = %s', (legacy_id,)) == ('approval-observe-1',)
     assert one(fresh_db, 'select count(*) from decision_runs') == (0,)
     assert one(fresh_db, "select to_regclass('approval_hosts')") == (None,)
+
+
+def test_approval_rule_scope_is_unique_and_history_has_a_rule(db: psycopg.Connection) -> None:
+    assert ('trust_id', 'relative_cwd', 'action') in key_columns(db, 'u')['approval_rules']
+    assert ('rule_id',) in key_columns(db, 'f')['approval_rule_history']
