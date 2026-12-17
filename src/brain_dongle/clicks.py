@@ -57,23 +57,27 @@ def record(
     """Keep the first payload for an ID. Retries only update receipt metadata."""
     with conn.transaction():
         enrolled = namespace == LIVE and approval_rules.lock_host(conn, host)
-        proven = _record(conn, host, event, namespace, source_proven)
+        proven, first = _record(conn, host, event, namespace, source_proven)
         if enrolled and (source_proven or proven):
+            if proven and first and event['kind'] == 'permission_request' and event['version'] == VERSION:
+                approval_rules.capture_github_scope(conn, host, event)
             approval_rules.reconcile(conn, host, votes(conn, host))
 
 
-def _record(conn: psycopg.Connection, host: str, event: Event, namespace: str, source_proven: bool) -> bool:
+def _record(
+    conn: psycopg.Connection, host: str, event: Event, namespace: str, source_proven: bool
+) -> tuple[bool, bool]:
     row = conn.execute(
         'insert into approval_click_events (namespace, host, kind, event_id, occurred_at, payload, source_proven) '
         'values (%s, %s, %s, %s, %s, %s, %s) '
         'on conflict (namespace, host, kind, event_id) do update '
         'set deliveries = approval_click_events.deliveries + 1, '
         'conflicted = approval_click_events.conflicted or approval_click_events.payload <> excluded.payload '
-        'returning source_proven',
+        'returning source_proven, deliveries = 1',
         (namespace, host, event['kind'], event['event_id'], event['time'], Jsonb(event), source_proven),
     ).fetchone()
     assert row is not None
-    return bool(row[0])
+    return bool(row[0]), bool(row[1])
 
 
 def authenticated_record(conn: psycopg.Connection, host: str, token: str, event: Event) -> bool:
