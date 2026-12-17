@@ -13,11 +13,13 @@ from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 import psycopg
 
-from brain_dongle import embed, lessons, llm, reflect, remember
+from brain_dongle import decision_advice, decision_night, decision_screen, embed, lessons, llm, reflect, remember
+from brain_dongle.config import Config
 
 LOCK_KEY_SQL = "hashtextextended('bdongle dream' || current_schema(), 0)"  # one run at a time per schema
 READY_AFTER = timedelta(hours=24)
@@ -57,6 +59,7 @@ class Result:
     remembered_failed: int = 0
     promoted: int = 0
     held: int = 0
+    screen_skipped: int = 0
 
 
 class Counting(llm.Chat):
@@ -80,6 +83,8 @@ class Counting(llm.Chat):
 _READY = (
     ' from episodes e where not exists (select 1 from reflections r where r.episode_id = e.id'
     ' and r.model = %s and r.prompt_version = %s)'
+    ' and not exists (select 1 from decision_screen_skips s where s.episode_id = e.id'
+    ' and s.dream_model = %s and s.dream_prompt_version = %s)'
     ' and not exists (select 1 from reflect_failures f where f.episode_id = e.id'
     ' and f.model = %s and f.prompt_version = %s and f.attempts >= %s)'
     ' and (exists (select 1 from episodes n where n.session_id = e.session_id and n.seq = e.seq + 1)'
@@ -89,7 +94,7 @@ _READY = (
 
 def _ready_params(model: str, now: datetime) -> tuple[Any, ...]:
     version = reflect.PROMPT_VERSION
-    return (model, version, model, version, reflect.MAX_ATTEMPTS, now - READY_AFTER)
+    return (model, version, model, version, model, version, reflect.MAX_ATTEMPTS, now - READY_AFTER)
 
 
 def ready_ids(conn: psycopg.Connection, model: str, now: datetime) -> list[int]:
@@ -133,8 +138,12 @@ class _Dream:
         result: Result,
         *,
         judge: bool = False,
+        screen: decision_screen.Screen | None = None,
+        advice: decision_advice.Advice | None = None,
     ) -> None:
         self.judge = judge
+        self.screen = screen
+        self.advice = advice
         self.conn = conn
         self.chat = chat
         self.embedder = embedder
@@ -175,6 +184,8 @@ class _Dream:
         self.streak = 0
         if applied is None:
             return
+        if self.advice is not None:
+            decision_advice.capture_merge(self.conn, self.advice, r, applied)
         res = self.result
         if applied.action == 'new':
             res.new += 1
@@ -251,7 +262,16 @@ class _Dream:
                 res.hit_until = True
                 return
             try:
-                outcome = lessons.promote_judged(self.conn, self.chat, lesson_id, model=self.chat.model)
+                if self.advice is None:
+                    outcome = lessons.promote_judged(self.conn, self.chat, lesson_id, model=self.chat.model)
+                else:
+                    outcome = lessons.promote_judged(
+                        self.conn,
+                        self.chat,
+                        lesson_id,
+                        model=self.chat.model,
+                        observe=partial(decision_advice.capture_judgment, self.conn, self.advice),
+                    )
             except (llm.LLMError, embed.EmbedError) as exc:
                 if isinstance(exc, llm.LLMError) and reflect.is_bad_reply(exc):
                     streak += 1
@@ -308,16 +328,18 @@ class _Dream:
         sleep: Callable[[float], None],
         until: datetime | None,
         clock: Callable[[], datetime],
+        *,
+        strict: bool = False,
     ) -> bool:
         """Wait while anyone else uses the server. False when the window closes while waiting."""
         while True:
             seen = busy()
-            if seen is None:
+            if seen is None and not strict:
                 if not self.noted:
                     print(NOT_YIELDING, file=sys.stderr)
                     self.noted = True
                 return True
-            if seen <= self.chat.open:
+            if seen is not None and seen <= self.chat.open:
                 return True
             sleep(YIELD_SECONDS)
             if until is not None and clock() >= until:
@@ -339,6 +361,9 @@ def run(
     sleep: Callable[[float], None],
     clock: Callable[[], datetime],
     judge: bool = False,
+    screen: decision_screen.Screen | None = None,
+    advice: decision_advice.Advice | None = None,
+    nightly: Config | None = None,
 ) -> Result:
     """Reflect the ready episodes. Raises AlreadyRunning, or DreamFailed once the run row is updated."""
     got = conn.execute(f'select pg_try_advisory_lock({LOCK_KEY_SQL})').fetchone()
@@ -346,7 +371,22 @@ def run(
         raise AlreadyRunning('another run is active')
     try:
         return _run(
-            conn, chat, embedder, embed_model, model, now, until, limit, concurrency, busy, sleep, clock, judge=judge
+            conn,
+            chat,
+            embedder,
+            embed_model,
+            model,
+            now,
+            until,
+            limit,
+            concurrency,
+            busy,
+            sleep,
+            clock,
+            judge=judge,
+            screen=screen,
+            advice=advice,
+            nightly=nightly,
         )
     finally:
         try:
@@ -370,6 +410,9 @@ def _run(
     clock: Callable[[], datetime],
     *,
     judge: bool = False,
+    screen: decision_screen.Screen | None = None,
+    advice: decision_advice.Advice | None = None,
+    nightly: Config | None = None,
 ) -> Result:
     conn.execute(
         "update dream_runs set status = 'failed', error = 'interrupted', finished_at = now() where status = 'running'"
@@ -380,7 +423,7 @@ def _run(
     ).fetchone()
     assert row is not None
     result = Result(run_id=row[0])
-    dream = _Dream(conn, Counting(chat), embedder, embed_model, result, judge=judge)
+    dream = _Dream(conn, Counting(chat), embedder, embed_model, result, judge=judge, screen=screen, advice=advice)
     limited = False
     try:
         dream.catch_up(model)
@@ -390,6 +433,22 @@ def _run(
             dream.promote_judged(busy, sleep, until, clock)
         if dream.failure is None and not result.hit_until:
             limited = _submit_all(dream, model, now, until, limit, concurrency, busy, sleep, clock)
+        if nightly is not None and dream.failure is None:
+            window = decision_night.Window(
+                now, until, limit, clock, lambda: dream.wait_for_others(busy, sleep, until, clock, strict=True)
+            )
+            stopped = decision_night.run(conn, result.run_id, nightly, advice, window)
+            result.hit_until = result.hit_until or stopped
+        elif advice is not None and dream.failure is None and not result.hit_until:
+            decision_advice.process(
+                conn,
+                advice,
+                can_start=lambda: (
+                    (until is None or clock() < until) and dream.wait_for_others(busy, sleep, until, clock)
+                ),
+                until=until,
+                clock=clock,
+            )
         result.left = ready_count(conn, model, now)
     except BaseException as exc:
         _store(conn, result, 'failed', type(exc).__name__)
@@ -433,6 +492,11 @@ def _submit_all(
                 if until is not None and clock() >= until:
                     result.hit_until = True
                     break
+                if dream.screen is not None and decision_screen.night_skip(conn, dream.screen, episode_id, model):
+                    result.screen_skipped += 1
+                    result.reflected += 1
+                    submitted += 1
+                    continue
                 ctx = reflect.load(conn, episode_id)
                 if ctx is None:
                     continue

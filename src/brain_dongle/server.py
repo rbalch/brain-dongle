@@ -1,8 +1,12 @@
 """The braindongle HTTP app: `/prime` for session hooks, and the MCP endpoint, behind one bearer token."""
 
+import hashlib
 import hmac
 import json
 from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import PurePosixPath
+from time import monotonic
 from typing import Any
 
 import psycopg
@@ -14,7 +18,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from brain_dongle import db, embed, mcptools, prime
+from brain_dongle import approval_gate, approval_hosts, approval_rules, clicks, db, decisions, embed, mcptools, prime
 from brain_dongle.config import Config
 
 TOOLS = ('claude', 'codex', 'pi')
@@ -111,7 +115,11 @@ class BearerAuth:
         return False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope['type'] == 'lifespan' or self._allowed(scope):
+        if (
+            scope['type'] == 'lifespan'
+            or (scope['type'] == 'http' and scope['path'] in ('/approve', clicks.ROUTE) and scope['method'] == 'POST')
+            or self._allowed(scope)
+        ):
             await self.app(scope, receive, send)
         elif scope['type'] == 'http':
             await PlainTextResponse('unauthorized', status_code=401)(scope, receive, send)
@@ -188,10 +196,142 @@ def build_mcp(cfg: Config) -> MCPServer:
     return mcp
 
 
+def _approval_host(cfg: Config, token: str) -> str | None:
+    with db.connect(cfg.database_url, connect_timeout=DB_TIMEOUT_S) as conn:
+        conn.execute(f'set statement_timeout = {DB_TIMEOUT_S * 1000}')
+        return approval_hosts.authenticate(conn, token)
+
+
+def _record_click(cfg: Config, host: str, token: str, event: dict[str, Any], source_proven: bool) -> bool:
+    with db.connect(cfg.database_url, connect_timeout=DB_TIMEOUT_S) as conn:
+        conn.execute(f'set statement_timeout = {DB_TIMEOUT_S * 1000}')
+        return clicks.authenticated_record(conn, host, token, event, source_proven=source_proven)
+
+
+def _approve_route(cfg: Config, master_token: Secret, *, evidence: bool = False) -> Any:
+    async def handler(request: Request) -> Response:
+        received_at = monotonic()
+        available = cfg.approval_click_evidence if evidence else bool(cfg.decision_url and cfg.decision_model)
+        if not cfg.approvals_enabled or not available:
+            return PlainTextResponse('not found', status_code=404)
+        peer = request.client
+        if request.scope['scheme'] == 'https':
+            transport = 'https'
+        elif peer is not None and approval_hosts.loopback(peer.host):
+            transport = 'loopback'
+        else:
+            return PlainTextResponse('untrusted transport', status_code=403)
+        authorization = request.headers.getlist('authorization')
+        if len(authorization) != 1 or not authorization[0].startswith('Bearer '):
+            return PlainTextResponse('unauthorized', status_code=401)
+        token = authorization[0][len('Bearer ') :]
+        if not approval_hosts.TOKEN.fullmatch(token) or hmac.compare_digest(
+            token.encode(), master_token.value.encode()
+        ):
+            return PlainTextResponse('unauthorized', status_code=401)
+        try:
+            host = await run_in_threadpool(_approval_host, cfg, token)
+        except psycopg.Error:
+            if cfg.approvals_live_enabled and not evidence:
+                return JSONResponse({})
+            return PlainTextResponse('database unavailable', status_code=503)
+        if host is None:
+            return PlainTextResponse('unauthorized', status_code=401)
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 65536:
+                return PlainTextResponse('too large', status_code=413)
+        try:
+            payload = json.loads(body.decode('utf-8'))
+        except (ValueError, RecursionError):
+            return PlainTextResponse('invalid request', status_code=400)
+        if not isinstance(payload, dict):
+            return PlainTextResponse('invalid request', status_code=400)
+        if (evidence or 'host' in payload) and payload.get('host') != host:
+            return PlainTextResponse('forbidden', status_code=403)
+        if evidence:
+            payload.pop('host')
+            event = clicks.parse(payload)
+            if (
+                event is None
+                or event['kind'] == 'permission_request'
+                or any(
+                    isinstance(value, str)
+                    and (not _storable(value) or token in value or (master_token.value and master_token.value in value))
+                    for value in event.values()
+                )
+            ):
+                return PlainTextResponse('invalid evidence', status_code=400)
+            try:
+                recorded = await run_in_threadpool(
+                    _record_click, cfg, host, token, event, approval_hosts.proven_click(event)
+                )
+            except psycopg.Error:
+                return PlainTextResponse('database unavailable', status_code=503)
+            return JSONResponse({}) if recorded else PlainTextResponse('unauthorized', status_code=401)
+        required = ('request_id', 'session_id', 'turn_id', 'cwd', 'command', 'time', 'tool')
+        project_fields = {'project', 'git_common_dir', 'git_remote'}
+        allowed = {*required, 'description', 'host', 'codex_version', 'reviewer', *project_fields}
+        if (
+            set(payload) - allowed
+            or any(type(payload.get(k)) is not str or not payload[k] for k in required)
+            or payload['tool'] != 'Bash'
+            or any(type(v) is not str or not _storable(v) for v in payload.values())
+            or any(token in v or (master_token.value and master_token.value in v) for v in payload.values())
+            or (bool(project_fields & payload.keys()) and approval_hosts.project_from_fields(payload) is None)
+            or ('codex_version' in payload and not approval_hosts.CODEX_VERSION.fullmatch(payload['codex_version']))
+        ):
+            return PlainTextResponse('invalid request', status_code=400)
+        try:
+            when = datetime.fromisoformat(payload['time'])
+            cwd = PurePosixPath(payload['cwd'])
+            if when.tzinfo is None or not cwd.is_absolute() or '..' in cwd.parts:
+                raise ValueError
+            if any(not payload[k].strip() for k in required) or any(
+                any(ord(c) < 32 for c in v) for k, v in payload.items() if k not in ('command', 'description')
+            ):
+                raise ValueError
+        except (ValueError, OverflowError):
+            return PlainTextResponse('invalid request', status_code=400)
+        if cfg.approval_click_evidence and 'codex_version' in payload:
+            proven = approval_gate.proven({**payload, 'transport': transport})
+            evidence_fields = {key: payload[key] for key in (*clicks.SCOPE, 'time') if key in payload}
+            event = {
+                **evidence_fields,
+                'kind': 'permission_request',
+                'event_id': hashlib.sha256(payload['request_id'].encode()).hexdigest(),
+                'version': payload['codex_version'],
+            }
+            if proven:
+                event['permission_class'] = approval_rules.LOCAL_BASH
+            try:
+                await run_in_threadpool(_record_click, cfg, host, token, event, proven)
+            except psycopg.Error:
+                # An evidence write failure must not prevent the private observation.
+                pass
+        try:
+            route = await run_in_threadpool(decisions.observe, cfg, payload, host, token, transport, received_at)
+        except psycopg.Error:
+            if cfg.approvals_live_enabled:
+                return JSONResponse({})
+            return PlainTextResponse('database unavailable', status_code=503)
+        if route == 'unauthorized':
+            return PlainTextResponse('unauthorized', status_code=401)
+        if route == 'conflict':
+            return PlainTextResponse('conflicting request', status_code=409)
+        return JSONResponse(approval_gate.ALLOW if route == 'allow' else {})
+
+    return handler
+
+
 def build_app(cfg: Config, token: str) -> Starlette:
     mcp = build_mcp(cfg)
     mcp.custom_route('/prime', methods=['POST'])(_prime_route(cfg))
+    secret = Secret(token)
+    mcp.custom_route('/approve', methods=['POST'])(_approve_route(cfg, secret))
+    mcp.custom_route(clicks.ROUTE, methods=['POST'])(_approve_route(cfg, secret, evidence=True))
     # The token is the guard, so the DNS-rebinding Host check is off: clients use brain-dongle:8765 over the tailnet.
     app = mcp.streamable_http_app(transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
-    app.add_middleware(BearerAuth, token=Secret(token))
+    app.add_middleware(BearerAuth, token=secret)
     return app

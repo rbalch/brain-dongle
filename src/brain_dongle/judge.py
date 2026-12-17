@@ -1,5 +1,6 @@
 """The evidence judge: does one episode show one lesson, and did the human say it applies everywhere?"""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -46,6 +47,20 @@ class Verdict:
     why: str
 
 
+@dataclass(frozen=True)
+class JudgedLesson:
+    id: int
+    rule: str
+    kind: str
+    scope_type: str
+    scope_value: str | None
+    status: str
+    human_edited: bool
+
+
+Observer = Callable[[JudgedLesson, reflect.Context, Verdict, str], None]
+
+
 @dataclass
 class JudgeScore:
     pairs: int
@@ -81,13 +96,22 @@ def ask(chat: Chatty, rule: str, ctx: reflect.Context) -> Verdict:
 
 
 def judge_lesson(
-    conn: psycopg.Connection, chat: Chatty, lesson_id: int, *, model: str, again: bool = False
+    conn: psycopg.Connection,
+    chat: Chatty,
+    lesson_id: int,
+    *,
+    model: str,
+    again: bool = False,
+    observe: Observer | None = None,
 ) -> list[tuple[int, Verdict]]:
     """Judge the lesson's support evidence (unjudged rows only unless `again`); commit each row."""
-    row = conn.execute('select rule from lessons where id = %s', (lesson_id,)).fetchone()
+    row = conn.execute(
+        'select id, rule, kind, scope_type, scope_value, status, human_edited from lessons where id = %s',
+        (lesson_id,),
+    ).fetchone()
     if row is None:
         raise LookupError(f'no lesson {lesson_id}')
-    rule = row[0]
+    lesson = JudgedLesson(*row)
     judged_filter = '' if again else ' and verdict is null'
     episode_ids = [
         r[0]
@@ -103,7 +127,7 @@ def judge_lesson(
         ctx = reflect.load(conn, episode_id)
         if ctx is None:
             continue
-        verdict = ask(chat, rule, ctx)
+        verdict = ask(chat, lesson.rule, ctx)
         conn.execute(
             'update lesson_evidence set verdict = %s, everywhere = %s, why = %s, judged_at = now(), judge_model = %s'
             ' where lesson_id = %s and episode_id = %s',
@@ -111,6 +135,8 @@ def judge_lesson(
         )
         conn.commit()
         done.append((episode_id, verdict))
+        if observe is not None:
+            observe(lesson, ctx, verdict, model)
     return done
 
 

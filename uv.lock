@@ -35,9 +35,10 @@ wheels = [
 
 [[package]]
 name = "brain-dongle"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx2" },
     { name = "mcp" },
     { name = "psycopg", extra = ["binary"] },
     { name = "slack-bolt" },
@@ -57,6 +58,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx2", specifier = ">=2.13.1,<3" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3" },
     { name = "slack-bolt", specifier = ">=1.30" },

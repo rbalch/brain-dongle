@@ -7,7 +7,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from brain_dongle import config, db, dream, embed, llm
+from brain_dongle import config, db, decision_advice, decision_screen, dream, embed, llm
 from brain_dongle.commands.embed import _positive
 from brain_dongle.commands.show import _non_negative
 
@@ -51,6 +51,8 @@ def _counts(r: dream.Result) -> str:
 
 def _report(r: dream.Result) -> None:
     print(_counts(r))
+    if r.screen_skipped:
+        print(f'System One screen: confident skips {r.screen_skipped}')
     if r.remembered_filed or r.remembered_failed:
         print(f'remembered: {r.remembered_filed} filed, {r.remembered_failed} failed')
     if r.promoted or r.held:
@@ -81,6 +83,9 @@ def run(args: argparse.Namespace) -> int:
                 sleep=lambda seconds: sleep(seconds),
                 clock=lambda: now(),
                 judge=cfg.judge,
+                screen=decision_screen.live(conn, cfg),
+                advice=decision_advice.live(conn, cfg),
+                nightly=cfg if cfg.decision_nightly else None,
             )
         except dream.AlreadyRunning as exc:
             print(f'bdongle dream: {exc}', file=sys.stderr)
@@ -98,7 +103,9 @@ def run(args: argparse.Namespace) -> int:
 def register(subparsers: Any) -> None:
     parser = subparsers.add_parser('dream', help='reflect every ready episode, yielding to other users of the Spark')
     parser.add_argument('--until', type=_hhmm, help='stop starting new episodes at this local time (HH:MM)')
-    parser.add_argument('--limit', type=_non_negative, help='most episodes to reflect')
+    parser.add_argument(
+        '--limit', type=_non_negative, help='most episodes to reflect and items per nightly decision stage'
+    )
     parser.add_argument(
         '--concurrency', type=_positive, default=DEFAULT_CONCURRENCY, help='requests at a time (default 8)'
     )

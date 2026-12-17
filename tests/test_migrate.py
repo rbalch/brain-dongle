@@ -9,11 +9,24 @@ from psycopg import errors
 
 from brain_dongle.db import default_migrations_dir, migrate
 from tests.conftest import assert_test_db, reset_schema
+from tests.test_lessons import mk_lesson
 
 TS = 'timestamp with time zone'
 
 # table -> {column: nullable}
 EXPECTED: dict[str, dict[str, bool]] = {
+    'decision_advice_inputs': {
+        'id': False,
+        'fingerprint': False,
+        'policy_id': False,
+        'model': False,
+        'episode_id': False,
+        'judge_key': True,
+        'verdict': True,
+        'judge_model': True,
+        'snapshot': False,
+        'completed_at': True,
+    },
     'raw_files': {'sha256': False, 'size': False, 'archive_path': False, 'first_seen': False},
     'file_versions': {
         'id': False,
@@ -171,7 +184,47 @@ def test_migrate_on_empty_db_returns_applied(fresh_db: psycopg.Connection) -> No
     assert migrate(fresh_db, default_migrations_dir()) == []
 
 
+def test_training_sets_migration(db: psycopg.Connection) -> None:
+    assert '0026_training_sets' in shipped_versions()
+    assert one(db, 'select count(*) from training_sets') == (0,)
+    assert one(db, 'select count(*) from training_examples') == (0,)
+
+
+def test_lesson_outcomes_migration_preserves_legacy_serves(fresh_db: psycopg.Connection, tmp_path: Path) -> None:
+    version = '0024_lesson_outcomes'
+    reset_schema(fresh_db)
+    for path in default_migrations_dir().glob('*.sql'):
+        if path.stem < version:
+            shutil.copy(path, tmp_path)
+    migrate(fresh_db, tmp_path)
+    lesson = mk_lesson(fresh_db, 'Use an index.')
+    serve = one(fresh_db, "insert into serves (tool, via, cwd) values ('cli', 'prime', '/tmp/demo') returning id")[0]
+    fresh_db.execute('insert into serve_lessons (serve_id, lesson_id, position) values (%s, %s, 1)', (serve, lesson))
+
+    assert version in migrate(fresh_db, default_migrations_dir())
+    assert migrate(fresh_db, default_migrations_dir()) == []
+    assert one(fresh_db, 'select serve_id, lesson_id, position, lesson_snapshot from serve_lessons') == (
+        serve,
+        lesson,
+        1,
+        None,
+    )
+    assert one(fresh_db, 'select count(*) from lesson_outcomes') == (0,)
+
+
 TYPES: dict[str, dict[str, str]] = {
+    'decision_advice_inputs': {
+        'id': 'bigint',
+        'fingerprint': 'text',
+        'policy_id': 'bigint',
+        'model': 'text',
+        'episode_id': 'bigint',
+        'judge_key': 'text',
+        'verdict': 'text',
+        'judge_model': 'text',
+        'snapshot': 'jsonb',
+        'completed_at': TS,
+    },
     'raw_files': {'sha256': 'text', 'size': 'bigint', 'archive_path': 'text', 'first_seen': TS},
     'file_versions': {
         'id': 'bigint',
@@ -248,6 +301,23 @@ TYPES: dict[str, dict[str, str]] = {
         'file_version_id': 'bigint',
         'line': 'integer',
     },
+    'decision_screen_scores': {
+        'id': 'bigint',
+        'cohort_id': 'bigint',
+        'policy_id': 'bigint',
+        'provider': 'text',
+        'model': 'text',
+        'questions': 'jsonb',
+        'valid_count': 'integer',
+        'created_at': TS,
+    },
+    'decision_screen_activations': {'id': 'bigint', 'score_id': 'bigint', 'created_at': TS},
+    'decision_screen_skips': {
+        'episode_id': 'bigint',
+        'dream_model': 'text',
+        'dream_prompt_version': 'text',
+        'prediction_id': 'bigint',
+    },
     'pull_attempts': {
         'id': 'bigint',
         'host': 'text',
@@ -273,15 +343,31 @@ TYPES: dict[str, dict[str, str]] = {
 }
 
 UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
+    'decision_advice_inputs': {('fingerprint',)},
     'file_versions': {('host', 'source', 'rel_path', 'sha256')},
     'sessions': {('source', 'source_session_id')},
     'turns': {('source', 'source_turn_id')},
     'tool_calls': {('source', 'source_call_id')},
     'shell_commands': {('host', 'source_command_id')},
     'episodes': {('ask_turn_id',)},
+    'approval_hosts': {('credential_hash',)},
+    'approval_projects': {('trust_id',)},
+    'approval_rules': {('trust_id', 'relative_cwd', 'action')},
+    'decision_events': {('host', 'kind', 'source_id')},
+    'decision_cases': {('event_id',)},
+    'decision_policies': {('version',)},
+    'decision_predictions': {('case_id',)},
+    'decision_labels': {('case_id', 'source', 'id'), ('prior_id',)},
+    'decision_case_revisions': {('case_id', 'id'), ('case_id', 'fingerprint')},
+    'training_sets': {('manifest_hash',)},
+    'lesson_outcomes': {('serve_id', 'lesson_id', 'episode_id')},
+    'decision_screen_skips': {('prediction_id',)},
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
+    'decision_advice_inputs': ('id',),
+    'approval_hosts': ('host',),
+    'approval_projects': ('host', 'common_dir'),
     'raw_files': ('sha256',),
     'file_versions': ('id',),
     'ships': ('host', 'shipped_at'),
@@ -292,6 +378,14 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     'turns': ('id',),
     'tool_calls': ('id',),
     'shell_commands': ('id',),
+    'decision_labels': ('id',),
+    'decision_case_revisions': ('id',),
+    'decision_extraction_scans': ('fingerprint',),
+    'training_sets': ('id',),
+    'training_examples': ('set_id', 'case_id'),
+    'decision_screen_scores': ('id',),
+    'decision_screen_activations': ('id',),
+    'decision_screen_skips': ('episode_id', 'dream_model', 'dream_prompt_version'),
 }
 
 
@@ -326,6 +420,10 @@ def test_primary_and_unique_keys(db: psycopg.Connection) -> None:
     unique = key_columns(db, 'u')
     for table in set(TYPES) | set(unique):
         assert unique.get(table, set()) == UNIQUE_KEYS.get(table, set()), table
+
+
+def test_click_events_use_host_and_namespace_in_deduplication_key(db: psycopg.Connection) -> None:
+    assert key_columns(db, 'p')['approval_click_events'] == {('namespace', 'host', 'kind', 'event_id')}
 
 
 def test_parent_session_fk_sets_null(db: psycopg.Connection) -> None:
@@ -572,3 +670,68 @@ def test_0012_pushback_follows_existing_labels_and_scores_get_zero(
     assert one(fresh_db, 'select pushback_tp, pushback_fp, pushback_fn from reflector_scores') == (0, 0, 0)
     with pytest.raises(errors.CheckViolation):
         fresh_db.execute('insert into gold_labels (episode_id, is_correction, pushback) values (3, false, true)')
+
+
+def test_decision_labels_keep_an_append_only_revision_chain(db: psycopg.Connection) -> None:
+    event_id = one(
+        db,
+        'insert into decision_events (host, kind, source_id, snapshot, fingerprint) '
+        "values ('demo', 'approval', 'synthetic', '{}', 'synthetic') returning id",
+    )[0]
+    case_id = one(
+        db,
+        "insert into decision_cases (event_id, kind) values (%s, 'approval') returning id",
+        (event_id,),
+    )[0]
+    first = one(
+        db,
+        "insert into decision_labels (case_id, source, answer) values (%s, 'review', 'allow') returning id",
+        (case_id,),
+    )[0]
+    correction = one(
+        db,
+        "insert into decision_labels (case_id, source, answer, prior_id) values (%s, 'review', 'ask', %s) returning id",
+        (case_id, first),
+    )[0]
+    assert db.execute('select id, answer from current_decision_labels').fetchall() == [(correction, 'ask')]
+    with pytest.raises(errors.UniqueViolation):
+        db.execute(
+            "insert into decision_labels (case_id, source, answer, prior_id) values (%s, 'review', 'allow', %s)",
+            (case_id, first),
+        )
+    with pytest.raises(errors.ForeignKeyViolation):
+        db.execute(
+            "insert into decision_labels (case_id, source, answer, prior_id) values (%s, 'inferred', 'no', %s)",
+            (case_id, correction),
+        )
+    with pytest.raises(errors.RaiseException, match='append-only'):
+        db.execute("update decision_labels set answer = 'ask' where id = %s", (first,))
+    with pytest.raises(errors.RaiseException, match='append-only'):
+        db.execute('delete from decision_labels where id = %s', (correction,))
+    assert db.execute('select id, answer from decision_labels order by id').fetchall() == [
+        (first, 'allow'),
+        (correction, 'ask'),
+    ]
+
+
+def test_decision_runs_migrate_without_approval_host_or_rule_tables(
+    fresh_db: psycopg.Connection, tmp_path: Path
+) -> None:
+    reset_schema(fresh_db)
+    for name in ('0018_decisions.sql', '0021_decision_labels.sql'):
+        shutil.copy(default_migrations_dir() / name, tmp_path / name)
+    assert migrate(fresh_db, tmp_path) == ['0018_decisions', '0021_decision_labels']
+    legacy_id = one(
+        fresh_db,
+        "insert into decision_policies (version, questions) values ('approval-observe-1', '{}') returning id",
+    )[0]
+    shutil.copy(default_migrations_dir() / '0023_decision_runs.sql', tmp_path / '0023_decision_runs.sql')
+    assert migrate(fresh_db, tmp_path) == ['0023_decision_runs']
+    assert one(fresh_db, 'select version from decision_policies where id = %s', (legacy_id,)) == ('approval-observe-1',)
+    assert one(fresh_db, 'select count(*) from decision_runs') == (0,)
+    assert one(fresh_db, "select to_regclass('approval_hosts')") == (None,)
+
+
+def test_approval_rule_scope_is_unique_and_history_has_a_rule(db: psycopg.Connection) -> None:
+    assert ('trust_id', 'relative_cwd', 'action') in key_columns(db, 'u')['approval_rules']
+    assert ('rule_id',) in key_columns(db, 'f')['approval_rule_history']

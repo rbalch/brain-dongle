@@ -67,6 +67,7 @@ review.json
 
 # agent worktrees — orchestrate creates these; they are checkouts, not content
 .claude/worktrees/
+/.worktrees/
 
 # task files — local working notes; the PR carries each shipped brief verbatim
 tasks/*

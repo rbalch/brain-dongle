@@ -54,6 +54,15 @@ disagreement.
   taste; only the articulable, recurring middle earns a control. A refusal to write a
   brittle rule is worth more than coverage.
 
+## Running the harness in Codex
+
+In Codex, start with [the Codex guide](docs/codex.md). Use `$planner`,
+`$orchestrate tasks/<slug>`, `$finding-triage` and `$ledger-ops`.
+The skills in `.agents/skills/` and roles in `.codex/agents/` read the workflows
+in `.claude/`. For Codex only, apply the guide's planning and dispatch steps
+and [review policy](docs/codex-review.md) in place of shared instructions on
+scores, repeat checks and fix rounds. Keep the PR feedback rules below.
+
 ## How work gets done here
 
 Two skills, in order. **`planner`** turns a conversation into a spec and task files.
@@ -229,13 +238,21 @@ abandoned 2023-2025 project; its history was wiped and nothing carries over.
 
 ## Working rules
 
-- **Decide unless torn.** Check the preferences first (`make preferences`, then read `build/preferences.md`); if one settles a choice,
-  take it and cite it. Ask the human only when two options are close and no preference
-  decides, or when the choice spends money, reaches people outside the team, or cannot be undone. Ask
-  as multiple choice: one question per fork, two to four options, each with a one-line
-  tradeoff, the recommended one first and labelled "(Recommended)", and say what makes it
-  close. In Claude Code that is the `AskUserQuestion` tool; batch every open fork in one
-  call.
+- **Drive the approved spec through to review.** Check `make preferences` and read
+  `build/preferences.md`. Make routine, reversible decisions even when two options are
+  close. Keep building and list those decisions in the PR and final recap. Ryan can
+  change them after review. A hypothetical concern alone does not warrant a stop.
+- **Interrupt only for a major decision.** Ask before changing the approved goal,
+  spending money, contacting outsiders or taking an irreversible action without
+  authorization. If a concrete risk of data loss or a security breach requires Ryan’s
+  judgment, show the evidence and likely impact. Hold only the affected work and
+  continue independent tasks. Keep required checks and human approvals.
+- **Use the interactive picker for every question to Ryan.** Ryan uses the arrow keys to
+  select an answer and Enter to submit it. Use `request_user_input` in Codex and
+  `AskUserQuestion` in Claude Code. Never ask in plain chat or repeat a pending question
+  in a recap. Ask one question per choice and batch related questions within the tool's
+  limits. Give two to four options with one line on each tradeoff. Explain what makes the
+  choice close and put the recommended option first with “(Recommended)”.
 - **Report every choice made alone.** The recap and the PR body each carry a *Choices
   made* list, one line per choice, citing the preference it followed if any. A preference
   that keeps producing choices the human reverses is wrong; rewrite it.
