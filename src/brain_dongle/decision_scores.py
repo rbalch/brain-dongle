@@ -411,3 +411,20 @@ def policy_comparison(conn: psycopg.Connection, left: int, right: int) -> dict[s
         a, b = (_find(conn, run_id=id_) for id_ in pair)
         assert a is not None and b is not None
         return _compare(conn, a, b)
+
+
+def choice_calibration(choices: list[tuple[float, bool]]) -> list[dict[str, Any]]:
+    """Group labeled top-choice confidence and correctness into five equal bands."""
+    buckets: list[list[tuple[float, bool]]] = [[] for _ in range(5)]
+    for confidence, correct in choices:
+        buckets[min(int(confidence * len(buckets)), len(buckets) - 1)].append((confidence, correct))
+    return [
+        {
+            'lower': index / len(buckets),
+            'upper': (index + 1) / len(buckets),
+            'count': len(bucket),
+            'mean_confidence': sum(confidence for confidence, _ in bucket) / len(bucket) if bucket else None,
+            'accuracy': sum(correct for _, correct in bucket) / len(bucket) if bucket else None,
+        }
+        for index, bucket in enumerate(buckets)
+    ]

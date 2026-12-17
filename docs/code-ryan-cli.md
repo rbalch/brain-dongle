@@ -200,9 +200,42 @@ with state, question, type, options, label and group. Use neutral chat turns for
 target response. A click alone supplies no text target. Keep automatic hypotheses separate. Never use
 the evaluation labels to retrieve similar examples, train or tune on the test set.
 
-Doctor reports memory, disk, current service load, base fingerprint, tooling and missing capabilities.
-It never stops a service. Score reports stock and available variants by task, and marks missing candidates
-as unavailable. No invented zeroes. Keep the final test separate from policy iteration.
+Score uses only the verified test split. The JSON report includes case IDs, retrieval IDs, the manifest
+hash, model IDs, the input policy version and metrics. Memory uses reviewed training cases from the
+same host and project and requires the same client scope. The case and its review must both predate
+the test decision. Approval metrics cover only ask-versus-act cases with an explicit ask and allow
+choice. Accuracy counts answered, labeled choices. Coverage shows the share of labeled choices the
+model answered. All results are simulated.
+
+Use revision-pinned IDs in `decision_model` and `code_ryan_model`. Set `code_ryan_url` and
+`code_ryan_model` together to compare a local candidate. Use numeric loopback with a trusted
+forward or HTTPS to the local model. Keep the test split out of checkpoint selection and prompt
+tuning. The endpoint confirms its configured model ID. Keep training provenance for that revision
+with the trial.
+
+Doctor runs one batch SSH probe against the configured Spark alias and reads local memory, working
+disk, service health, vLLM running and waiting request counts, base metadata, tool availability and
+the recovery unit. Use a host key you have verified. The Decision port must expose `/health`,
+`/v1/models` and `/metrics` on the Spark loopback. Add the loopback metrics ports of any other
+participating services to `workload_ports`. The probe needs Python 3 and a systemd host. Keep SSH
+credentials in your SSH setup.
+
+Set `[train_doctor]` to opt in. Provide `ssh_host`, absolute `work_dir` and `bf16_dir`,
+`bf16_fingerprint`, `decision_port`, `nvfp4_model`, the executable names `training_tool` and
+`converter`, and the active `recovery_unit`. Set measured trial minimums in bytes with
+`min_shared_memory_bytes` and `min_free_disk_bytes`. NixOS exposes the same settings under
+`services.bdongle-ingest.trainDoctor` in camel case.
+
+The base fingerprint is SHA-256 over the raw `config.json` bytes, followed by each safetensors shard
+in filename order. For each shard it includes a zero byte, the filename in UTF-8, a zero byte,
+the eight-byte little-endian header length and the raw header bytes. Pin it against the approved
+base. It identifies the configuration and shard layout. A full weight checksum belongs in the
+checkpoint provenance.
+
+Doctor exits 0 when the evidence meets both sets of prerequisites and 1 otherwise. Reports distinguish
+a healthy running NVFP4 service from readiness for a supervised trial. Tool discovery checks
+executables on PATH. Recovery discovery checks the configured systemd unit and the required commands.
+The supervised trial must prove conversion and recovery before any training or deployment automation.
 
 ### Inspect Postgres
 

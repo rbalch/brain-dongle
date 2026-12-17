@@ -8,7 +8,7 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import config, db, decision_extract, training_export, training_sets
+from brain_dongle import config, db, decision_extract, train_doctor, training_export, training_sets
 from brain_dongle.training_sets import TrainingError
 
 
@@ -30,10 +30,34 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     export.add_argument('--format', choices=['decision', 'chat'], required=True)
     export.add_argument('--out', type=Path, required=True, help='new directory outside Git checkouts')
     status = commands.add_parser('status', help='count saved and invalidated sets')
+    doctor = commands.add_parser('doctor', help='inspect Spark readiness without changing services')
+    doctor.add_argument('--host', choices=['dgx'], required=True, help='read-only probe target')
+    doctor.add_argument('--json', action='store_true', help='print structured JSON')
+    doctor.set_defaults(handler=_doctor)
     for command in (build, sets, show, status):
         command.add_argument('--json', action='store_true', help='print structured JSON')
     for command in (build, sets, show, verify, export, status):
         command.set_defaults(handler=_run)
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    try:
+        report = train_doctor.report(config.load().train_doctor)
+    except (OSError, ValueError, TypeError):
+        print('bdongle train doctor: cannot read probe settings', file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(report))
+    else:
+        print(f'Spark readiness · {report["host"]}')
+        print(f'BF16 training: {report["bf16_training"]}')
+        print(f'NVFP4 serving prerequisites: {report["nvfp4_serving"]}')
+        print(f'NVFP4 service: {report["nvfp4_service"]}')
+        for name, check in report['checks'].items():
+            label = 'BF16 base' if name == 'bf16_base' else name.replace('_', ' ')
+            value = f' · {check["value"]}' if check['value'] is not None else ''
+            print(f'  {label}: {check["status"]}{value}')
+    return int(report['bf16_training'] != 'ready' or report['nvfp4_serving'] != 'ready')
 
 
 def _print_manifest(result: dict) -> None:
