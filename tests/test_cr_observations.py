@@ -3,6 +3,7 @@
 import json
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -16,7 +17,6 @@ from tests.conftest import CliEnv, schema_url
 from tests.fakesystemone import FakeSystemOne
 
 TOKEN = 'synthetic-serve-token'
-AUTH = {'Authorization': f'Bearer {TOKEN}'}
 MARKER = 'synthetic-secret-value-12345'
 REQUEST = {
     'request_id': 'request-1',
@@ -40,15 +40,34 @@ def fake() -> Iterator[FakeSystemOne]:
         service.stop()
 
 
+def approval_config(url: str, model_url: str) -> Config:
+    settings: dict[str, Any] = {'approvals_enabled': True}
+    return Config(database_url=url, decision_url=model_url, decision_model='synthetic-model', **settings)
+
+
 @pytest.fixture
-def client(db: psycopg.Connection, test_schema: str, fake: FakeSystemOne) -> Iterator[TestClient]:
-    cfg = Config(database_url=schema_url(test_schema), decision_url=fake.url, decision_model='synthetic-model')
-    with TestClient(server.build_app(cfg, TOKEN)) as c:
+def credential(cli_env: CliEnv, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Path:
+    monkeypatch.setattr('builtins.input', lambda _: 'yes')
+    path = cli_env.root / 'credentials' / 'demo.token'
+    assert cli.main(['approvals', 'enroll', '--host', 'demo', '--credential-file', str(path)]) == 0
+    assert 'Enrolled demo' in capsys.readouterr().out
+    return path
+
+
+@pytest.fixture
+def auth(credential: Path) -> dict[str, str]:
+    return {'Authorization': f'Bearer {credential.read_text().strip()}'}
+
+
+@pytest.fixture
+def client(cli_env: CliEnv, fake: FakeSystemOne, auth: dict[str, str]) -> Iterator[TestClient]:
+    cfg = approval_config(cli_env.url, fake.url)
+    with TestClient(server.build_app(cfg, TOKEN), client=('127.0.0.1', 43210), headers=auth) as c:
         yield c
 
 
 def post(client: TestClient, payload: dict[str, Any] = REQUEST) -> Any:
-    return client.post('/approve', json=payload, headers=AUTH)
+    return client.post('/approve', json=payload)
 
 
 def counts(db: psycopg.Connection) -> tuple[int, int]:
@@ -114,6 +133,7 @@ def test_disabled(db: psycopg.Connection, test_schema: str) -> None:
 
 @pytest.mark.parametrize('headers', [{}, {'Authorization': 'Bearer wrong'}])
 def test_authentication(client: TestClient, headers: dict[str, str]) -> None:
+    del client.headers['authorization']
     assert client.post('/approve', json=REQUEST, headers=headers).status_code == 401
     assert client.post('/prime?tool=claude', json={'cwd': '/x'}, headers=headers).status_code == 401
     assert client.post('/mcp', json={}, headers=headers).status_code == 401
@@ -124,11 +144,11 @@ def test_spoofed_host(client: TestClient) -> None:
 
 
 def test_malformed_json(client: TestClient) -> None:
-    assert client.post('/approve', content=b'{', headers=AUTH).status_code == 400
+    assert client.post('/approve', content=b'{').status_code == 400
 
 
 def test_oversized(client: TestClient) -> None:
-    assert client.post('/approve', content=b' ' * 65537, headers=AUTH).status_code == 413
+    assert client.post('/approve', content=b' ' * 65537).status_code == 413
 
 
 def test_unsupported_tool(client: TestClient) -> None:
@@ -152,6 +172,7 @@ def test_full_observation_is_kept(
     capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
     command: str,
+    credential: Path,
 ) -> None:
     description = f'Synthetic description with {MARKER}\nand a tab\there'
     response = post(client, {**REQUEST, 'command': command, 'description': description})
@@ -159,11 +180,14 @@ def test_full_observation_is_kept(
     event = db.execute('select snapshot from decision_events').fetchone()
     case = db.execute('select evidence from decision_cases').fetchone()
     assert event is not None and case is not None
+    host_token = credential.read_text().strip()
     for snapshot in (event[0], case[0], fake.requests[0][2]['state']):
         assert snapshot['command'] == command and snapshot['description'] == description
         assert TOKEN not in json.dumps(snapshot)
+        assert host_token not in json.dumps(snapshot)
     captured = capsys.readouterr()
     assert TOKEN not in response.text + captured.out + captured.err + caplog.text
+    assert host_token not in response.text + captured.out + captured.err + caplog.text
     assert command not in response.text + captured.out + captured.err + caplog.text
     assert description not in response.text + captured.out + captured.err + caplog.text
 
