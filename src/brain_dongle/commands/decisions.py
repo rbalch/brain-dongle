@@ -7,7 +7,7 @@ from time import monotonic
 
 import psycopg
 
-from brain_dongle import config, db, decision_review, systemone
+from brain_dongle import config, db, decision_policy, decision_review, decision_scores, systemone
 from brain_dongle.commands.show import clean
 from brain_dongle.decisions import APPROVAL_QUESTIONS, APPROVAL_STATE
 
@@ -93,6 +93,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     label.add_argument('--answer', required=True, help='case choice (approval: allow or ask)')
     label.add_argument('--reason', help='private reason for the reviewed answer')
     label.set_defaults(handler=_review_command)
+    _register_policy_commands(commands)
 
 
 def _inspect(args: argparse.Namespace) -> int:
@@ -305,3 +306,178 @@ def _review_command(args: argparse.Namespace) -> int:
         return _error(str(exc))
     except (ValueError, OSError, TypeError, psycopg.Error):
         return _error('cannot read or update decision review')
+
+
+def _register_policy_commands(commands: argparse._SubParsersAction) -> None:
+    policy = commands.add_parser('policy', help='inspect, edit, and publish decision policy versions')
+    actions = policy.add_subparsers(dest='policy_action', required=True)
+    listing = actions.add_parser('list', help='list stock, draft and effective versions')
+    listing.add_argument('--json', action='store_true')
+    show = actions.add_parser('show', help='show the immutable draft and effective status')
+    show.add_argument('id', type=_positive)
+    show.add_argument('--json', action='store_true')
+    edit = actions.add_parser('edit', help='edit a private JSON draft using VISUAL or EDITOR')
+    edit.add_argument('--from', dest='from_id', type=_positive, required=True)
+    diff = actions.add_parser('diff', help='compare version text and comparable replay outcomes')
+    diff.add_argument('ids', nargs=2, type=_positive, metavar='ID')
+    for verb, description in (
+        ('activate', 'publish a scored version with an explicit threshold'),
+        ('rollback', 'restore a previously activated version'),
+    ):
+        action = actions.add_parser(verb, help=description)
+        action.add_argument('id', type=_positive)
+    policy.set_defaults(handler=_policy_cli)
+
+    replay = commands.add_parser('replay', help='simulate approval decisions on frozen validation cases')
+    replay.add_argument('--kind', choices=['approval'], required=True)
+    replay.add_argument('--policy', type=_positive, required=True, help='immutable policy version ID')
+    replay.add_argument('--set', choices=['validation'], required=True, help='reuse the frozen validation set')
+    replay.add_argument(
+        '--profile',
+        choices=decision_scores.PROFILES,
+        default='policy',
+        help='score the stock policy, the selected policy, or the selected policy with earlier memory',
+    )
+    replay.add_argument('--refresh', action='store_true', help='freeze a new cohort with current reviewed revisions')
+    replay.set_defaults(handler=_policy_cli)
+
+    compare = commands.add_parser('compare', help='compare simulated runs on the same frozen cohort')
+    compare.add_argument('--runs', nargs=2, type=_positive, required=True, metavar=('A', 'B'))
+    compare.add_argument('--json', action='store_true')
+    compare.set_defaults(handler=_policy_cli)
+
+    score = commands.add_parser('score', help='score the latest completed replay against frozen reviewed answers')
+    score.add_argument('--kind', choices=['approval'], required=True)
+    score.add_argument('--misses', action='store_true', help='include case IDs and reasons for misses and errors')
+    score.add_argument('--json', action='store_true')
+    score.set_defaults(handler=_policy_cli)
+
+
+def _policy_render(row: dict) -> None:
+    state = 'active' if row['active'] else 'replayed' if row['replayed'] else 'draft'
+    print(f'Policy {row["id"]}  {row["version"]}  {state}')
+
+
+def _print_score(report: dict) -> None:
+    accuracy = report['accuracy']
+    rate = f'{accuracy:.1%} ({report["correct"]}/{report["scored"]})' if accuracy is not None else 'unavailable'
+    print(
+        f'Simulated run {report["id"]}, policy {report["policy_id"]}, {report["profile"]}, '
+        f'{clean(report["model"])}, cohort {report["cohort_id"]}'
+    )
+    print(
+        f'{report["kind"]} sample {report["total"]}, labeled {report["labeled"]}, unknown {report["unknown"]}, '
+        f'stale label revisions {report["stale"]}'
+    )
+    print(
+        f'Known false approvals {report["false_allows"]}, simulated prompts saved {report["saved_prompts"]}, '
+        f'abstentions {report["abstentions"]}, conflicts {report["conflicts"]}, errors {report["errors"]}'
+    )
+    print(f'Delegation accuracy {rate}')
+    for band in report['calibration']:
+        if band['count']:
+            close = ']' if band['upper'] == 1 else ')'
+            print(
+                f'  P(yes) [{band["lower"]:.1f}, {band["upper"]:.1f}{close}, sample {band["count"]}, '
+                f'mean {band["mean_probability"]:.1%}, reviewed allow {band["reviewed_allow_rate"]:.1%}'
+            )
+    for row in report.get('misses', []):
+        error = f', {row["error"]}' if row['error'] else ''
+        print(f'  Case {row["case_id"]}, reviewed {row["reviewed"] or "unknown"}, simulated {row["route"]}{error}')
+
+
+def _print_comparison(report: dict) -> None:
+    _print_score(report['left'])
+    _print_score(report['right'])
+    print(f'Changed decisions {report["changed"]}')
+    for row in report['changes']:
+        print(f'  Case {row["case_id"]}, {row["before"]} → {row["after"]}')
+
+
+def _policy_action(conn: psycopg.Connection, args: argparse.Namespace) -> None:
+    match args.policy_action:
+        case 'list':
+            rows = decision_policy.listing(conn)
+            if args.json:
+                _json([{key: value for key, value in row.items() if key != 'draft'} for row in rows])
+            else:
+                for row in rows:
+                    _policy_render(row)
+        case 'show':
+            row = decision_policy.get(conn, args.id)
+            if args.json:
+                _json(row)
+            else:
+                _policy_render(row)
+                print(json.dumps(row['draft'], ensure_ascii=True, indent=2, sort_keys=True))
+        case 'edit':
+            new_id = decision_policy.edit(conn, args.from_id)
+            print('Edit canceled.' if new_id is None else f'Saved immutable policy {new_id}')
+        case 'diff':
+            first, second = (decision_policy.get(conn, id_) for id_ in args.ids)
+            print(decision_policy.diff(first, second))
+            report = decision_scores.policy_comparison(conn, *args.ids)
+            if report is None:
+                print('Changed decisions, conflicts and sample sizes unavailable without a shared scored cohort.')
+            else:
+                _print_comparison(report)
+        case 'activate' | 'rollback':
+            row = decision_policy.get(conn, args.id)
+            active = decision_policy.effective(conn)
+            previous = active['id'] if active else None
+            run_id = decision_policy.activation_run(conn, args.id, args.policy_action)
+            facts = conn.execute('select profile, model from decision_runs where id = %s', (run_id,)).fetchone()
+            assert facts is not None
+            profile, model = facts
+            draft = row['draft']
+            print(
+                f'{args.policy_action.capitalize()} policy {args.id} using replay {run_id} '
+                f'({profile}, {clean(model)}), '
+                f'replacing {previous if previous is not None else "no active policy"}. '
+                f'Delegate threshold {draft["thresholds"]["delegate"]}, '
+                f'deadline {draft["deadline_seconds"]} seconds, memory limit {draft["memory"]["limit"]}.'
+            )
+            if _ask('Type yes to confirm: ') != 'yes':
+                print('Change canceled.')
+                return
+            decision_policy.publish(
+                conn, args.id, args.policy_action, run_id, active['activation_id'] if active else None
+            )
+            print(f'Effective policy {args.id}')
+
+
+def _policy_cli(args: argparse.Namespace) -> int:
+    try:
+        cfg = config.load()
+        with db.connect(cfg.database_url) as conn:
+            match args.decisions_command:
+                case 'policy':
+                    _policy_action(conn, args)
+                case 'replay':
+                    run_id = decision_scores.replay(
+                        conn,
+                        cfg,
+                        policy_id=args.policy,
+                        kind=args.kind,
+                        name=args.set,
+                        profile=args.profile,
+                        refresh=args.refresh,
+                    )
+                    print(f'Simulated run {run_id}')
+                case 'compare':
+                    report = decision_scores.compare(conn, *args.runs)
+                    if args.json:
+                        print(json.dumps(report, ensure_ascii=True, default=str))
+                    else:
+                        _print_comparison(report)
+                case 'score':
+                    report = decision_scores.score(conn, args.kind, args.misses)
+                    if args.json:
+                        print(json.dumps(report, ensure_ascii=True, default=str))
+                    else:
+                        _print_score(report)
+        return 0
+    except decision_policy.PolicyError as exc:
+        return _error(str(exc))
+    except (ValueError, OSError, TypeError, psycopg.Error):
+        return _error('cannot read, score or update decision policies')

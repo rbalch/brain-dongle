@@ -623,3 +623,21 @@ def test_decision_labels_keep_an_append_only_revision_chain(db: psycopg.Connecti
         (first, 'allow'),
         (correction, 'ask'),
     ]
+
+
+def test_decision_runs_migrate_without_approval_host_or_rule_tables(
+    fresh_db: psycopg.Connection, tmp_path: Path
+) -> None:
+    reset_schema(fresh_db)
+    for name in ('0018_decisions.sql', '0021_decision_labels.sql'):
+        shutil.copy(default_migrations_dir() / name, tmp_path / name)
+    assert migrate(fresh_db, tmp_path) == ['0018_decisions', '0021_decision_labels']
+    legacy_id = one(
+        fresh_db,
+        "insert into decision_policies (version, questions) values ('approval-observe-1', '{}') returning id",
+    )[0]
+    shutil.copy(default_migrations_dir() / '0023_decision_runs.sql', tmp_path / '0023_decision_runs.sql')
+    assert migrate(fresh_db, tmp_path) == ['0023_decision_runs']
+    assert one(fresh_db, 'select version from decision_policies where id = %s', (legacy_id,)) == ('approval-observe-1',)
+    assert one(fresh_db, 'select count(*) from decision_runs') == (0,)
+    assert one(fresh_db, "select to_regclass('approval_hosts')") == (None,)
