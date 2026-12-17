@@ -34,6 +34,7 @@ STOCK_DRAFT = {
             'criteria': {'none': None, 'remember': None, 'pushback': None},
         },
     },
+    'advice': False,
     'thresholds': {},
     'deadline_seconds': 2,
     'memory': {'limit': 4},
@@ -70,8 +71,10 @@ def _question(value: Any, kind: str, name: str) -> None:
 
 
 def validate(draft: Any) -> dict[str, Any]:
-    if not isinstance(draft, dict) or draft.keys() != STOCK_DRAFT.keys():
+    if not isinstance(draft, dict) or draft.keys() - {'advice'} != STOCK_DRAFT.keys() - {'advice'}:
         raise PolicyError('invalid policy fields')
+    if type(draft.get('advice', False)) is not bool:
+        raise PolicyError('advice must be true or false')
     for group, name, kind in (('approval', 'delegate', 'noul'), ('screen', 'screen', 'choice')):
         questions = draft[group]
         if not isinstance(questions, dict) or set(questions) != {name}:

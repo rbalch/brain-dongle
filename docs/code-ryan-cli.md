@@ -139,6 +139,13 @@ bdongle decisions recap --preview
 bdongle decisions screen disable
 ```
 
+Set `"advice": true` in a new Decision policy draft, replay it and activate that version to enable
+nightly evidence and merge advice. This setting also works with the screen off. The review queues
+show disagreements. Use `decisions list --kind evidence` and `--kind merges` to include matches
+and unknowns. Open a numeric case ID with `decisions show ID` for the proposed rule and evidence IDs.
+Review labels record your judgment in the case history. The existing judge and merge still decide
+what happens to each lesson.
+
 Set the cutoff to a local date. Extract reads settled episodes only. A second pass over unchanged input
 adds no cases. Inspect every prediction with `decisions show`. Use `--refresh` to evaluate deliveries.
 The plain report reads existing results. Outcomes show opportunities, followed, missed, corrected,

@@ -13,11 +13,12 @@ from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 import psycopg
 
-from brain_dongle import decision_screen, embed, lessons, llm, reflect, remember
+from brain_dongle import decision_advice, decision_screen, embed, lessons, llm, reflect, remember
 
 LOCK_KEY_SQL = "hashtextextended('bdongle dream' || current_schema(), 0)"  # one run at a time per schema
 READY_AFTER = timedelta(hours=24)
@@ -137,9 +138,11 @@ class _Dream:
         *,
         judge: bool = False,
         screen: decision_screen.Screen | None = None,
+        advice: decision_advice.Advice | None = None,
     ) -> None:
         self.judge = judge
         self.screen = screen
+        self.advice = advice
         self.conn = conn
         self.chat = chat
         self.embedder = embedder
@@ -180,6 +183,8 @@ class _Dream:
         self.streak = 0
         if applied is None:
             return
+        if self.advice is not None:
+            decision_advice.capture_merge(self.conn, self.advice, r, applied)
         res = self.result
         if applied.action == 'new':
             res.new += 1
@@ -256,7 +261,16 @@ class _Dream:
                 res.hit_until = True
                 return
             try:
-                outcome = lessons.promote_judged(self.conn, self.chat, lesson_id, model=self.chat.model)
+                if self.advice is None:
+                    outcome = lessons.promote_judged(self.conn, self.chat, lesson_id, model=self.chat.model)
+                else:
+                    outcome = lessons.promote_judged(
+                        self.conn,
+                        self.chat,
+                        lesson_id,
+                        model=self.chat.model,
+                        observe=partial(decision_advice.capture_judgment, self.conn, self.advice),
+                    )
             except (llm.LLMError, embed.EmbedError) as exc:
                 if isinstance(exc, llm.LLMError) and reflect.is_bad_reply(exc):
                     streak += 1
@@ -345,6 +359,7 @@ def run(
     clock: Callable[[], datetime],
     judge: bool = False,
     screen: decision_screen.Screen | None = None,
+    advice: decision_advice.Advice | None = None,
 ) -> Result:
     """Reflect the ready episodes. Raises AlreadyRunning, or DreamFailed once the run row is updated."""
     got = conn.execute(f'select pg_try_advisory_lock({LOCK_KEY_SQL})').fetchone()
@@ -366,6 +381,7 @@ def run(
             clock,
             judge=judge,
             screen=screen,
+            advice=advice,
         )
     finally:
         try:
@@ -390,6 +406,7 @@ def _run(
     *,
     judge: bool = False,
     screen: decision_screen.Screen | None = None,
+    advice: decision_advice.Advice | None = None,
 ) -> Result:
     conn.execute(
         "update dream_runs set status = 'failed', error = 'interrupted', finished_at = now() where status = 'running'"
@@ -400,7 +417,7 @@ def _run(
     ).fetchone()
     assert row is not None
     result = Result(run_id=row[0])
-    dream = _Dream(conn, Counting(chat), embedder, embed_model, result, judge=judge, screen=screen)
+    dream = _Dream(conn, Counting(chat), embedder, embed_model, result, judge=judge, screen=screen, advice=advice)
     limited = False
     try:
         dream.catch_up(model)
@@ -410,6 +427,16 @@ def _run(
             dream.promote_judged(busy, sleep, until, clock)
         if dream.failure is None and not result.hit_until:
             limited = _submit_all(dream, model, now, until, limit, concurrency, busy, sleep, clock)
+        if advice is not None and dream.failure is None and not result.hit_until:
+            decision_advice.process(
+                conn,
+                advice,
+                can_start=lambda: (
+                    (until is None or clock() < until) and dream.wait_for_others(busy, sleep, until, clock)
+                ),
+                until=until,
+                clock=clock,
+            )
         result.left = ready_count(conn, model, now)
     except BaseException as exc:
         _store(conn, result, 'failed', type(exc).__name__)

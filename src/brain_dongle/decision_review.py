@@ -9,9 +9,21 @@ from uuid import UUID, uuid4
 from psycopg import Connection
 from psycopg.rows import dict_row
 
-from brain_dongle import approval_rules, decision_extract
+from brain_dongle import approval_rules, decision_advice, decision_extract
 
 DELEGATION_CHOICES = ('allow', 'ask')
+ADVICE_CHOICES = {'evidence': decision_advice.EVIDENCE_CHOICES, 'merges': tuple(decision_advice.RELATIONSHIPS)}
+ADVICE_FIELDS = (
+    'episode_id',
+    'lesson_id',
+    'result_lesson_id',
+    'nearby_lesson_id',
+    'nearby_lesson_ids',
+    'unavailable_nearby',
+    'actual',
+    'prediction',
+    'comparison',
+)
 AUDIT_CONFIDENCE = 0.95
 CLICK_ANSWERS = ('yes', 'no')
 ROUTES = ('allow', 'ask', 'abstain', 'error')
@@ -58,7 +70,12 @@ class Case:
     def choices(self) -> tuple[str, ...]:
         if self.coding:
             return tuple(option['id'] for option in self.evidence.get('options', []))
-        return DELEGATION_CHOICES if self.row['kind'] == 'approval' else ()
+        kind = self.row['kind']
+        return DELEGATION_CHOICES if kind == 'approval' else ADVICE_CHOICES.get(kind, ())
+
+    @property
+    def advisory(self) -> bool:
+        return self.row['kind'] in ADVICE_CHOICES
 
     @property
     def coding(self) -> bool:
@@ -83,6 +100,9 @@ class Case:
         if self.coding:
             choice = (self.row['probabilities'] or {}).get('choice', {}).get('choice')
             return choice if choice in self.choices else None
+        if self.advisory:
+            answer = self.evidence.get('prediction')
+            return answer if answer in self.choices else None
         score = self.probability
         if score is None or score == 0.5 or not self.choices:
             return None
@@ -104,6 +124,8 @@ class Case:
 
     @property
     def queue(self) -> str | None:
+        if self.advisory:
+            return self.row['kind'] if self.evidence.get('comparison') == 'disagreement' else None
         if not self.choices:
             return None
         outcome = self.outcome
@@ -126,6 +148,18 @@ class Case:
         return self.id
 
     def public(self) -> dict[str, Any]:
+        if self.advisory:
+            return {
+                'id': self.id,
+                'kind': self.row['kind'],
+                'created_at': self.row['created_at'].isoformat(),
+                'choices': self.choices,
+                'label': self.label,
+                'model': self.row['model'],
+                'policy_version': self.row['policy_version'],
+                'error': self.row['error'] is not None,
+                **{key: self.evidence[key] for key in ADVICE_FIELDS if key in self.evidence},
+            }
         command = self.evidence.get('command')
         # Joint review exposes only the presence of command text and whether it spans lines.
         command_summary = None
@@ -172,6 +206,8 @@ def select_queue(items: list[Case], queue: str | None, limit: int) -> list[Case]
         if (name := case.queue) is not None:
             groups.setdefault(name, []).append(case)
     audit = groups.get('audit', [])
+    if queue in ADVICE_CHOICES:
+        return groups.get(queue, [])[:limit]
     if queue == 'audit':
         return random.sample(audit, min(limit, len(audit)))
     ordered: list[Case] = []
@@ -186,7 +222,7 @@ def select_queue(items: list[Case], queue: str | None, limit: int) -> list[Case]
 
 def status(items: list[Case], days: int) -> dict[str, Any]:
     labeled = [case for case in items if case.label is not None]
-    scored = [case for case in labeled if case.prediction is not None]
+    scored = [case for case in labeled if not case.advisory and case.prediction is not None]
     correct = sum(case.label == case.prediction for case in scored)
     queues = Counter(case.queue for case in items)
     return {
@@ -200,7 +236,9 @@ def status(items: list[Case], days: int) -> dict[str, Any]:
         'accuracy': correct / len(scored) if scored else None,
         'excluded': len(labeled) - len(scored),
         'errors': sum(case.row['error'] is not None for case in items),
-        'queues': {queue: queues[queue] for queue in ('false-approvals', 'disputes', 'uncertain', 'audit')},
+        'queues': {
+            queue: queues[queue] for queue in ('false-approvals', 'disputes', 'uncertain', 'audit', *ADVICE_CHOICES)
+        },
     }
 
 
