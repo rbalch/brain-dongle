@@ -172,6 +172,12 @@ def test_migrate_on_empty_db_returns_applied(fresh_db: psycopg.Connection) -> No
     assert migrate(fresh_db, default_migrations_dir()) == []
 
 
+def test_training_sets_migration(db: psycopg.Connection) -> None:
+    assert '0026_training_sets' in shipped_versions()
+    assert one(db, 'select count(*) from training_sets') == (0,)
+    assert one(db, 'select count(*) from training_examples') == (0,)
+
+
 def test_lesson_outcomes_migration_preserves_legacy_serves(fresh_db: psycopg.Connection, tmp_path: Path) -> None:
     version = '0024_lesson_outcomes'
     reset_schema(fresh_db)
@@ -328,6 +334,7 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
     'decision_predictions': {('case_id',)},
     'decision_labels': {('case_id', 'source', 'id'), ('prior_id',)},
     'decision_case_revisions': {('case_id', 'id'), ('case_id', 'fingerprint')},
+    'training_sets': {('manifest_hash',)},
     'lesson_outcomes': {('serve_id', 'lesson_id', 'episode_id')},
     'decision_screen_skips': {('prediction_id',)},
 }
@@ -348,6 +355,8 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     'decision_labels': ('id',),
     'decision_case_revisions': ('id',),
     'decision_extraction_scans': ('fingerprint',),
+    'training_sets': ('id',),
+    'training_examples': ('set_id', 'case_id'),
     'decision_screen_scores': ('id',),
     'decision_screen_activations': ('id',),
     'decision_screen_skips': ('episode_id', 'dream_model', 'dream_prompt_version'),
