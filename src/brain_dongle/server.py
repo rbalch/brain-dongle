@@ -3,6 +3,8 @@
 import hmac
 import json
 from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Any
 
 import psycopg
@@ -14,7 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from brain_dongle import db, embed, mcptools, prime
+from brain_dongle import db, decisions, embed, mcptools, prime
 from brain_dongle.config import Config
 
 TOOLS = ('claude', 'codex', 'pi')
@@ -188,9 +190,58 @@ def build_mcp(cfg: Config) -> MCPServer:
     return mcp
 
 
+def _approve_route(cfg: Config) -> Any:
+    async def handler(request: Request) -> Response:
+        if not cfg.decision_url or not cfg.decision_model:
+            return PlainTextResponse('not found', status_code=404)
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 65536:
+                return PlainTextResponse('too large', status_code=413)
+        try:
+            payload = json.loads(body.decode('utf-8'))
+        except (ValueError, RecursionError):
+            return PlainTextResponse('invalid request', status_code=400)
+        if not isinstance(payload, dict):
+            return PlainTextResponse('invalid request', status_code=400)
+        if 'host' in payload and payload['host'] != decisions.HOST:
+            return PlainTextResponse('forbidden', status_code=403)
+        required = ('request_id', 'session_id', 'turn_id', 'cwd', 'command', 'time', 'tool')
+        allowed = {*required, 'description', 'host'}
+        if (
+            set(payload) - allowed
+            or any(type(payload.get(k)) is not str or not payload[k] for k in required)
+            or payload['tool'] != 'Bash'
+            or any(type(v) is not str or not _storable(v) for v in payload.values())
+        ):
+            return PlainTextResponse('invalid request', status_code=400)
+        try:
+            when = datetime.fromisoformat(payload['time'])
+            cwd = PurePosixPath(payload['cwd'])
+            if when.tzinfo is None or not cwd.is_absolute() or '..' in cwd.parts:
+                raise ValueError
+            if any(not v.strip() for v in payload.values()) or any(
+                any(ord(c) < 32 for c in v) for k, v in payload.items() if k not in ('command', 'description')
+            ):
+                raise ValueError
+        except (ValueError, OverflowError):
+            return PlainTextResponse('invalid request', status_code=400)
+        try:
+            accepted = await run_in_threadpool(decisions.observe, cfg, payload)
+        except psycopg.Error:
+            return PlainTextResponse('database unavailable', status_code=503)
+        if not accepted:
+            return PlainTextResponse('conflicting request', status_code=409)
+        return JSONResponse({})
+
+    return handler
+
+
 def build_app(cfg: Config, token: str) -> Starlette:
     mcp = build_mcp(cfg)
     mcp.custom_route('/prime', methods=['POST'])(_prime_route(cfg))
+    mcp.custom_route('/approve', methods=['POST'])(_approve_route(cfg))
     # The token is the guard, so the DNS-rebinding Host check is off: clients use brain-dongle:8765 over the tailnet.
     app = mcp.streamable_http_app(transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
     app.add_middleware(BearerAuth, token=Secret(token))
