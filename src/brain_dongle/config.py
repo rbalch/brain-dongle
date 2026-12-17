@@ -63,6 +63,7 @@ class Config:
     serve_host: str = '127.0.0.1'
     serve_port: int = 8765
     hosts: dict[str, HostConfig] = field(default_factory=dict)
+    approvals_enabled: bool = False
     decision_url: str | None = None
     decision_model: str | None = None
 
@@ -170,6 +171,7 @@ def load(path: Path | None = None) -> Config:
             'embed_model',
             'llm_url',
             'llm_model',
+            'approvals_enabled',
             'decision_url',
             'decision_model',
             'judge',
@@ -212,6 +214,9 @@ def load(path: Path | None = None) -> Config:
     if llm_url and not llm_url.endswith('/'):
         llm_url += '/'
     decision_url, decision_model = _decision_config(data)
+    approvals_enabled = data.get('approvals_enabled', False)
+    if type(approvals_enabled) is not bool:
+        raise ValueError('config key approvals_enabled must be true or false')
     judge = data.get('judge', defaults.judge)
     if type(judge) is not bool:
         raise ValueError(f'config key judge must be true or false, got {judge!r}')
@@ -234,6 +239,7 @@ def load(path: Path | None = None) -> Config:
         embed_model=embed_model or None,
         llm_url=llm_url or None,
         llm_model=llm_model or None,
+        approvals_enabled=approvals_enabled,
         decision_url=decision_url,
         decision_model=decision_model,
         judge=judge,

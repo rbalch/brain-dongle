@@ -16,7 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from brain_dongle import db, decisions, embed, mcptools, prime
+from brain_dongle import approval_hosts, db, decisions, embed, mcptools, prime
 from brain_dongle.config import Config
 
 TOOLS = ('claude', 'codex', 'pi')
@@ -113,7 +113,11 @@ class BearerAuth:
         return False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope['type'] == 'lifespan' or self._allowed(scope):
+        if (
+            scope['type'] == 'lifespan'
+            or (scope['type'] == 'http' and scope['path'] == '/approve' and scope['method'] == 'POST')
+            or self._allowed(scope)
+        ):
             await self.app(scope, receive, send)
         elif scope['type'] == 'http':
             await PlainTextResponse('unauthorized', status_code=401)(scope, receive, send)
@@ -190,10 +194,37 @@ def build_mcp(cfg: Config) -> MCPServer:
     return mcp
 
 
-def _approve_route(cfg: Config) -> Any:
+def _approval_host(cfg: Config, token: str) -> str | None:
+    with db.connect(cfg.database_url, connect_timeout=DB_TIMEOUT_S) as conn:
+        conn.execute(f'set statement_timeout = {DB_TIMEOUT_S * 1000}')
+        return approval_hosts.authenticate(conn, token)
+
+
+def _approve_route(cfg: Config, master_token: Secret) -> Any:
     async def handler(request: Request) -> Response:
-        if not cfg.decision_url or not cfg.decision_model:
+        if not cfg.approvals_enabled or not cfg.decision_url or not cfg.decision_model:
             return PlainTextResponse('not found', status_code=404)
+        peer = request.client
+        if request.scope['scheme'] == 'https':
+            transport = 'https'
+        elif peer is not None and approval_hosts.loopback(peer.host):
+            transport = 'loopback'
+        else:
+            return PlainTextResponse('untrusted transport', status_code=403)
+        authorization = request.headers.getlist('authorization')
+        if len(authorization) != 1 or not authorization[0].startswith('Bearer '):
+            return PlainTextResponse('unauthorized', status_code=401)
+        token = authorization[0][len('Bearer ') :]
+        if not approval_hosts.TOKEN.fullmatch(token) or hmac.compare_digest(
+            token.encode(), master_token.value.encode()
+        ):
+            return PlainTextResponse('unauthorized', status_code=401)
+        try:
+            host = await run_in_threadpool(_approval_host, cfg, token)
+        except psycopg.Error:
+            return PlainTextResponse('database unavailable', status_code=503)
+        if host is None:
+            return PlainTextResponse('unauthorized', status_code=401)
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
@@ -205,15 +236,19 @@ def _approve_route(cfg: Config) -> Any:
             return PlainTextResponse('invalid request', status_code=400)
         if not isinstance(payload, dict):
             return PlainTextResponse('invalid request', status_code=400)
-        if 'host' in payload and payload['host'] != decisions.HOST:
+        if 'host' in payload and payload['host'] != host:
             return PlainTextResponse('forbidden', status_code=403)
         required = ('request_id', 'session_id', 'turn_id', 'cwd', 'command', 'time', 'tool')
-        allowed = {*required, 'description', 'host'}
+        project_fields = {'project', 'git_common_dir', 'git_remote'}
+        allowed = {*required, 'description', 'host', 'codex_version', *project_fields}
         if (
             set(payload) - allowed
             or any(type(payload.get(k)) is not str or not payload[k] for k in required)
             or payload['tool'] != 'Bash'
             or any(type(v) is not str or not _storable(v) for v in payload.values())
+            or any(token in v or (master_token.value and master_token.value in v) for v in payload.values())
+            or (bool(project_fields & payload.keys()) and approval_hosts.project_from_fields(payload) is None)
+            or ('codex_version' in payload and not approval_hosts.CODEX_VERSION.fullmatch(payload['codex_version']))
         ):
             return PlainTextResponse('invalid request', status_code=400)
         try:
@@ -221,16 +256,18 @@ def _approve_route(cfg: Config) -> Any:
             cwd = PurePosixPath(payload['cwd'])
             if when.tzinfo is None or not cwd.is_absolute() or '..' in cwd.parts:
                 raise ValueError
-            if any(not v.strip() for v in payload.values()) or any(
+            if any(not payload[k].strip() for k in required) or any(
                 any(ord(c) < 32 for c in v) for k, v in payload.items() if k not in ('command', 'description')
             ):
                 raise ValueError
         except (ValueError, OverflowError):
             return PlainTextResponse('invalid request', status_code=400)
         try:
-            accepted = await run_in_threadpool(decisions.observe, cfg, payload)
+            accepted = await run_in_threadpool(decisions.observe, cfg, payload, host, token, transport)
         except psycopg.Error:
             return PlainTextResponse('database unavailable', status_code=503)
+        if accepted is None:
+            return PlainTextResponse('unauthorized', status_code=401)
         if not accepted:
             return PlainTextResponse('conflicting request', status_code=409)
         return JSONResponse({})
@@ -241,8 +278,9 @@ def _approve_route(cfg: Config) -> Any:
 def build_app(cfg: Config, token: str) -> Starlette:
     mcp = build_mcp(cfg)
     mcp.custom_route('/prime', methods=['POST'])(_prime_route(cfg))
-    mcp.custom_route('/approve', methods=['POST'])(_approve_route(cfg))
+    secret = Secret(token)
+    mcp.custom_route('/approve', methods=['POST'])(_approve_route(cfg, secret))
     # The token is the guard, so the DNS-rebinding Host check is off: clients use brain-dongle:8765 over the tailnet.
     app = mcp.streamable_http_app(transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False))
-    app.add_middleware(BearerAuth, token=Secret(token))
+    app.add_middleware(BearerAuth, token=secret)
     return app

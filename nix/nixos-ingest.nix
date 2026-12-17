@@ -72,6 +72,9 @@ let
     decision_url = ${q cfg.decisionUrl}
     decision_model = ${q cfg.decisionModel}
   ''
+  + lib.optionalString cfg.approvals ''
+    approvals_enabled = true
+  ''
   + lib.optionalString cfg.judge ''
     judge = true
   ''
@@ -117,6 +120,7 @@ in
       default = null;
       description = "Model name sent to the LLM server. Set together with llmUrl.";
     };
+    approvals = lib.mkEnableOption "observation-only approval requests from separately enrolled personal hosts";
     decisionUrl = lib.mkOption {
       type = lib.types.nullOr decisionOrigin;
       default = null;

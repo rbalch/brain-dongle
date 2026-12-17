@@ -6,10 +6,9 @@ import pytest
 from starlette.testclient import TestClient
 
 from brain_dongle import cli, server
-from brain_dongle.config import Config
 from tests.conftest import CliEnv
 from tests.fakesystemone import FakeSystemOne
-from tests.test_cr_observations import AUTH, MARKER, REQUEST, post
+from tests.test_cr_observations import MARKER, REQUEST, TOKEN, approval_config, post
 
 pytest_plugins = ('tests.test_cr_observations',)
 
@@ -27,10 +26,10 @@ def test_list_and_show_have_prediction(client: TestClient, cli_env: CliEnv, caps
         assert row['questions'] and row['probabilities'] and row['evidence'] and row['policy_version']
 
 
-def test_database_failure_is_unavailable(fake: FakeSystemOne) -> None:
-    cfg = Config(database_url='postgresql://localhost:1/x', decision_url=fake.url, decision_model='synthetic-model')
-    with TestClient(server.build_app(cfg, 'synthetic-serve-token')) as client:
-        response = client.post('/approve', json=REQUEST, headers=AUTH)
+def test_database_failure_is_unavailable(fake: FakeSystemOne, auth: dict[str, str]) -> None:
+    cfg = approval_config('postgresql://localhost:1/x', fake.url)
+    with TestClient(server.build_app(cfg, TOKEN), client=('127.0.0.1', 43210)) as client:
+        response = client.post('/approve', json=REQUEST, headers=auth)
     assert response.status_code == 503
     assert not fake.requests
 

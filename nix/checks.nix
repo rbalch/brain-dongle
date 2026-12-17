@@ -78,6 +78,12 @@ let
     decisionModel = "synthetic-model";
   };
   decisionTop = lib.head (lib.splitString "[hosts." decision.environment.etc."bdongle/config.toml".text);
+  approvals = decisionConfig {
+    approvals = true;
+    decisionUrl = "http://127.0.0.1:8082";
+    decisionModel = "synthetic-model";
+  };
+  approvalsText = approvals.environment.etc."bdongle/config.toml".text;
   nixosEmbedTime = nixosEmbed.extendModules {
     modules = [{ services.bdongle-ingest.embedTime = "05:30"; }];
   };
@@ -315,6 +321,10 @@ in
     (t "decision keys rendered before host tables" (
       has "decision_url = \"http://decision.invalid:8082/\"" decisionTop
       && has "decision_model = \"synthetic-model\"" decisionTop && failing decision == [ ]))
+    (t "approvals off by default" (!has "approvals_enabled" configText))
+    (t "approvals enabled without credential material in public config" (
+      has "approvals_enabled = true" approvalsText
+      && !has "approval_token" approvalsText && !has "serve_token" approvalsText))
     (t "decision keys omitted when unset" (!has "decision_url" configText && !has "decision_model" configText))
     (t "decision config rejects partial or malformed values" (
       let invalid = attrs:
