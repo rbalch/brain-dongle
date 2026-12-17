@@ -11,3 +11,5 @@
 - [ADR-0004](0004-code-ryan.md) — Learn coding decisions locally and keep NVFP4 serving
 
 - [ADR-0005](0005-approval-transport.md) — Let the owner choose the approval model connection
+
+- [ADR-0006](0006-observe-before-delegating.md) — Learn when to ask while Codex handles approvals

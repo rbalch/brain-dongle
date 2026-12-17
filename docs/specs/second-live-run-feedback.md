@@ -4,7 +4,9 @@
 
 Ryan can judge a saved request with one key, see whether his answers
 reach the database and check what Codex delivers under Auto-review.
-He can review a few different actions without working through every repeat.
+The goal is to interrupt Ryan only when he wants to decide. Start by
+finding cases where a small change in context changes his answer, then
+test a revised instruction overnight without changing permissions.
 
 ## Approach
 
@@ -58,6 +60,74 @@ Include failed predictions when space remains. Freeze the IDs for resume.
 Save only the case Ryan answered. This sample favors difficult decisions
 and cannot measure overall accuracy.
 
+### Learn when to ask
+
+Codex runs commands its sandbox and rules permit. For ordinary shell
+requests that need approval, [Codex 0.178.0 calls the hook first](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/core/src/tools/approvals.rs#L600-L629).
+If it abstains, [the configured reviewer decides](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/core/src/tools/approvals.rs#L689-L707).
+Keep Auto-review for routine work per [ADR-0006](../adr/0006-observe-before-delegating.md). A denial stops the action. The hook
+cannot serve as a second opinion after a denial.
+
+The first observation policy classifies the action without predicting
+delegation. Add the stock delegation question in the same model call.
+Keep abstaining. A good prediction alone gives no authority to run a
+command. Keep old scores intact and label missing predictions unknown.
+
+Check the optional local telemetry filter separately. When a unique
+request match exists, show the reported reviewer decision on reveal.
+A reported user event can come from a cache. Never count it as a verified
+vote. Rank disagreements ahead of uncertain requests while keeping a
+random check on confident predictions. A confident prediction can still
+deserve review when the hook abstained. Keep a useful queue when evidence
+is missing. Codex and brain-dongle can disagree without either being wrong
+because a safety decision and Ryan’s preference answer different questions.
+
+### What Ryan teaches us
+
+Show disagreements first, including requests the automatic reviewer
+declined. Also sample automatic approvals even when both models agree.
+Hide both answers until Ryan decides or asks to reveal them. If the
+source is unknown, say so. The same two keys work in all four cases.
+
+| Reported by Codex | Ryan would delegate | Ryan wants a prompt |
+| --- | --- | --- |
+| Approved | Keep a positive example | Learn where automation went too far |
+| Denied | Learn where Ryan would accept the action | Keep an example that needs review |
+
+Ryan's answer teaches a preference for delegation. It cannot reverse a
+denial. Wanting a prompt leaves the final yes or no open. Skips provide
+no target. Preserve both agreements and disagreements for local learning.
+
+The coding dataset currently selects coding cases only. Keep a separate
+private approval dataset with both answers, revision history and links to
+the original evidence. Keep reviewer outcomes out of the model input.
+Group sessions and repeated actions together. Reserve later independent
+groups for evaluation and flag corrected examples. Restrict use to the
+original scope. No sharing of commands or export into general training.
+
+### What changes overnight
+
+For example, Ryan might delegate a test run but want to see a release
+request. Draft one narrow instruction from earlier reviews and their
+reasons. Use only one trusted project and client at a time. Test stock
+and revised questions against identical later requests. Hold out answers,
+related sessions and duplicates. Reserve final tests for later evaluation.
+If no independent examples exist, show what is missing. A fresh correction
+may need more than one night before a comparison is possible.
+
+Show the cases where the answer changes. Report simulated prompts saved
+alongside false approvals, abstentions, coverage and errors. Keep the
+trial separate from live rules. Ryan can use the existing policy editor,
+replay and activation steps after review. This teaches brain-dongle from
+Ryan's judgments. It does not update Codex's own reviewer.
+
+Use the existing nightly switch and budget. See pending
+P-1217-test-approval-changes-before-publishing and
+P-1203-nightly-gpu-jobs-yield-to-ryan. Keep the original M5 conditions
+for eventual delegation. The user fallback only becomes useful when
+verified scope, fresh clicks or explicit grants, and a tested policy can
+handle familiar requests. Check those separately before changing modes.
+
 ## Decisions
 
 - Ryan chose Enter to save Allow and advance. See pending
@@ -79,16 +149,25 @@ and cannot measure overall accuracy.
 | SR-02 | — | Compare request, score, label and vote counts. |
 | SR-03 | — | Check delivery under a requested reviewer in one session. |
 | SR-04 | — | Judge five different actions and resume a saved sample. |
+| SR-05 | — | Reveal a delegation prediction while the hook abstains. |
+| SR-06 | — | Check reported reviewer outcomes through the local filter. |
+| SR-07 | 04 | Judge disagreements and uncertain cases first. |
+| SR-08 | — | Inspect a private proposal based on earlier reviews. |
+| SR-09 | 08 | Compare stock and revised instructions on later cases. |
+| SR-10 | 09 | See the last nightly trial and its result in status. |
+| SR-11 | 09 | Check private training examples for both allow and ask. |
 
-Build SR-01 alongside SR-02, then SR-03 alongside SR-04. Order work on
-each shared CLI file to avoid conflicts. Coordinate SR-02 and SR-03 with
-FL-07 and FL-08 if either still edits setup. These are file overlaps only.
+Pair SR-01 with SR-02, SR-05 with SR-03, then SR-04 with SR-06.
+Coordinate the approval CLI and onboarding edits with FL-07 and FL-08
+if either still edits setup. These are file overlaps only.
+Serialize edits to commands/decisions.py across SR-01, 04, 05, 07 and
+08–11. SR-07 uses the existing event schema even without SR-06.
 
 ## Out of scope
 
-No client patch, telemetry installation, reconstructed clicks, rule
-changes, live grants, deployment, model training or change to the
-scorer. Codex 0.178.0 lacks a verified click adapter here. This plan
+No client patch, automatic telemetry installation, reconstructed clicks,
+rule changes, live grants, deployment, weight updates or automatic policy
+activation. Codex 0.178.0 lacks a verified click adapter here. This plan
 makes that gap visible and gives Ryan a way to supply labels now.
 
 ## Open questions
