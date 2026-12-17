@@ -14,10 +14,11 @@ From the personal Git checkout, run:
 bdongle approvals setup
 ```
 
-Setup previews the changes, installs or reuses the hooks and credential, guides a
-fresh Codex permission test, and checks the scored case. Confirm the reviewer,
-project trust and observation when asked. A pending result exits nonzero; rerun
-setup after the request arrives. Keep existing hooks, including SessionStart.
+Setup works from any directory, installs or reuses the hooks and credential,
+and finishes after installation. Use `bdongle approvals setup --status` after a
+normal request to check delivery and scoring. To run a guided project test,
+use `bdongle approvals setup --verify` from a checkout with an origin. Keep
+existing hooks, including SessionStart.
 The [onboarding guide](onboarding.md) covers the full local path, diagnosis,
 safe retry and undo. Click proof and live approval remain unavailable.
 
@@ -63,7 +64,7 @@ it does not prove the reviewer or permission path. Preview makes no edits. Use e
 Health checks `/health`, sends the same synthetic request as probe and verifies the model. It displays
 the fixed deployment limits, endpoint status and elapsed time. Probe prints the request and full
 answer. Local setup previews changes, asks for confirmation, creates or reuses a private credential,
-and merges the user hooks. It offers the global reviewer setting separately. Private backups sit beside
+and merges the user hooks. Guided verification offers the global reviewer setting separately. Private backups sit beside
 the changed files; inspect them and rerun setup after a partial failure. A concurrent edit detected before
 replacement stops the install. An unrelated writer can still change a file between the final check and
 replacement, so avoid editing these settings during setup. Use `--print-only` for the scripted instructions,

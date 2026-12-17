@@ -238,6 +238,17 @@ def _local_setup(args: argparse.Namespace) -> int:
     path = args.credential_file or hosts.credential_path(host)
     if not hosts.HOST.fullmatch(host) or not path.is_absolute() or not hosts.trusted_origin(args.url):
         raise ValueError('invalid host, credential path or receiver URL')
+    codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+    if args.status:
+        if args.click_evidence or args.client:
+            raise ValueError('incompatible status options')
+        approval_verify.global_status(config.load(), host, path, args.url, codex, initialize=False)
+        return 0
+    if args.verify and hosts.discover_project(str(Path.cwd())) is None:
+        print(
+            'Guided verification requires a Git checkout with an origin. Run approvals setup for global installation.'
+        )
+        return 1
     checks: dict[str, bool] = {}
     terminal = sys.stdout.isatty()
 
@@ -256,18 +267,13 @@ def _local_setup(args: argparse.Namespace) -> int:
             approval_setup.status('Ready', 'receiver responded')
         if checks.get('model'):
             approval_setup.status('Ready', 'model responded')
-    blocked = [name for name in ('receiver', 'model', 'enabled', 'project') if not checks.get(name)]
+    blocked = [name for name in ('receiver', 'model', 'enabled') if not checks.get(name)]
     if blocked:
         approval_setup.status('Blocked', ', '.join(blocked))
         count = len(blocked)
         print(f'{count} check{"s" if count != 1 else ""} need{"s" if count == 1 else ""} action.')
-    elif checks.get('installed') and checks.get('credential'):
-        approval_setup.status('Needs action', '1 verification check remains')
-    else:
-        choices = 1 if checks.get('override') else 2
-        approval_setup.status(
-            'Needs action', f'{choices} installation choice{"s" if choices != 1 else ""} before verification'
-        )
+    elif not (checks.get('installed') and checks.get('credential')):
+        approval_setup.status('Needs action', 'installation confirmation required')
     print(report.getvalue(), end='')
     if not sys.stdin.isatty():
         print('Interactive confirmation requires a terminal; no changes made.')
@@ -276,7 +282,7 @@ def _local_setup(args: argparse.Namespace) -> int:
     receiver_ok = checks.get('receiver', False)
     model_ok = checks.get('model', False)
     project = hosts.discover_project(str(Path.cwd()))
-    if not receiver_ok or not model_ok or not cfg.approvals_enabled or project is None:
+    if not receiver_ok or not model_ok or not cfg.approvals_enabled:
         approval_setup.status('Blocked', 'Setup cannot continue until the failed check is fixed.')
         if not receiver_ok:
             print('Next action: check the receiver URL and service, then retry setup.')
@@ -287,23 +293,61 @@ def _local_setup(args: argparse.Namespace) -> int:
         else:
             print('Next action: run setup from the intended Git checkout.')
         return 1
-    codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
-    protected = (Path(project.root).resolve(), Path(project.common_dir).resolve())
+    # Git path protection must work even when origin is absent or unusable.
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    try:
+        roots = subprocess.check_output(
+            ['git', 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            encoding='utf-8',
+            timeout=0.25,
+        ).splitlines()
+        protected = tuple(Path(root).resolve() for root in roots)
+    except (OSError, subprocess.SubprocessError):
+        protected = ()
+        if any((parent / '.git').exists() for parent in (Path.cwd(), *Path.cwd().parents)):
+            raise ValueError('cannot verify project paths') from None
     candidates = (path.resolve(), codex.resolve(), Path(os.path.abspath(path)), Path(os.path.abspath(codex)))
-    if any(candidate.is_relative_to(root) for candidate in candidates for root in protected):
+    if any(candidate.is_relative_to(root) for candidate in candidates for root in protected) or any(
+        part.name == '.git' or (part / '.git').exists() or (part / '.git').is_symlink()
+        for candidate in candidates
+        for part in (candidate, *candidate.parents)
+    ):
         raise ValueError('unsafe credential or Codex home inside project')
+    for candidate in (path.resolve(), codex.resolve()):
+        existing = candidate
+        while not existing.exists():
+            existing = existing.parent
+        if not existing.is_dir():
+            existing = existing.parent
+        try:
+            result = subprocess.run(
+                ['git', '-C', str(existing), 'rev-parse', '--git-dir'],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=0.25,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError('cannot verify destination paths') from exc
+        if result.returncode == 0:
+            raise ValueError('unsafe credential or Codex home inside project')
     if not codex.is_absolute():
         raise ValueError('unsafe Codex home path')
-    project_config = Path(project.root) / '.codex' / 'config.toml'
-    project_data, _ = codex_setup.read_file(project_config)
     project_override = False
-    if project_data is not None:
-        project_override = tomllib.loads(project_data.decode('utf-8')).get('approvals_reviewer') == 'auto_review'
+    if project is not None:
+        project_data, _ = codex_setup.read_file(Path(project.root) / '.codex' / 'config.toml')
+        if project_data is not None:
+            project_override = tomllib.loads(project_data.decode('utf-8')).get('approvals_reviewer') == 'auto_review'
     user_config, _ = codex_setup.read_file(codex / 'config.toml')
     if user_config is not None:
         user_data = tomllib.loads(user_config.decode('utf-8'))
         projects = user_data.get('projects', {})
-        selected = projects.get(project.root, {}) if isinstance(projects, dict) else {}
+        selected = projects.get(project.root, {}) if project and isinstance(projects, dict) else {}
         if isinstance(selected, dict) and selected.get('approvals_reviewer') == 'auto_review':
             project_override = True
     # Resume without repeating an install confirmation when both hooks and enrollment already match.
@@ -316,20 +360,27 @@ def _local_setup(args: argparse.Namespace) -> int:
         except (OSError, ValueError, UnicodeError):
             enrolled = False
         if enrolled:
-            print('Codex hooks and enrollment already match; resuming verification.')
-            return approval_verify.verify(cfg, host, path, args.url, codex, project)
+            print('Codex hooks and enrollment already match; installation unchanged.')
+            approval_verify.global_status(cfg, host, path, args.url, codex, initialize=True)
+            if args.verify:
+                if project is None:
+                    print('Guided verification requires a checkout with an origin.')
+                    return 1
+                return approval_verify.verify(cfg, host, path, args.url, codex, project)
+            return 0
     approval_setup.heading('Proposed changes')
-    print('Install user-wide hooks and enroll this host; setup will then verify delivery.')
+    print('Install user-wide hooks and enroll this host. The next request can check delivery.')
     print('Commands and descriptions go to the receiver and model and can contain secrets.')
     print('Capture may start before project trust. User settings apply globally.')
     print('Next action: confirm installation in this terminal.')
     if not _confirmed():
         return 1
-    reviewer = False
     if project_override:
         print('Project auto_review overrides the user setting. Use a session override to select user review.')
     else:
-        print('The user-wide reviewer setting requests manual review; setup will check the result.')
+        print('Manual review is not confirmed. Select the user reviewer in Codex if needed.')
+    reviewer = False
+    if args.verify and not project_override:
         print('Set the global approvals reviewer to user?')
         reviewer = _confirmed()
     changes = codex_setup.prepare(codex, host, path, args.url, reviewer)
@@ -361,9 +412,19 @@ def _local_setup(args: argparse.Namespace) -> int:
                 if written:
                     path.unlink()
                 raise
+    if any(change.path == codex / 'hooks.json' and change.before != change.after for change in changes):
+        approval_verify.invalidate_global(path)
     count = codex_setup.apply(changes)
-    print(f'{count} Codex files changed. Verification pending; review and trust hooks with /hooks in Codex.')
-    return approval_verify.verify(cfg, host, path, args.url, codex, project)
+    if any(change.before != change.after for change in codex_setup.prepare(codex, host, path, args.url, False)):
+        raise ValueError('hook installation did not match')
+    print(f'{count} Codex files changed. Installation complete.')
+    approval_verify.global_status(cfg, host, path, args.url, codex, initialize=True)
+    if args.verify:
+        if project is None:
+            print('Guided verification requires a checkout with an origin.')
+            return 1
+        return approval_verify.verify(cfg, host, path, args.url, codex, project)
+    return 0
 
 
 def _operator(args: argparse.Namespace) -> int:
@@ -383,7 +444,7 @@ def _operator(args: argparse.Namespace) -> int:
         return approval_setup.preview(
             host, args.credential_file or hosts.credential_path(host), args.url, _installed_version()
         )
-    if args.action == 'setup' and not args.host:
+    if args.action == 'setup' and (not args.host or args.status):
         try:
             return _local_setup(args)
         except (OSError, ValueError, TypeError, psycopg.Error):
@@ -802,8 +863,15 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             )
         if action == 'setup':
             cmd.add_argument('--client', choices=['codex'])
-            cmd.add_argument('--preview', action='store_true', help='inspect checks and proposed hooks without edits')
-            cmd.add_argument('--print-only', action='store_true', help='print scripted hook settings without edits')
+            setup_mode = cmd.add_mutually_exclusive_group()
+            setup_mode.add_argument('--verify', action='store_true', help='run the guided project verification')
+            setup_mode.add_argument('--status', action='store_true', help='read installation and delivery status')
+            setup_mode.add_argument(
+                '--preview', action='store_true', help='inspect checks and proposed hooks without edits'
+            )
+            setup_mode.add_argument(
+                '--print-only', action='store_true', help='print scripted hook settings without edits'
+            )
             cmd.add_argument(
                 '--click-evidence', action='store_true', help='enable PreToolUse delivery in the printed settings'
             )

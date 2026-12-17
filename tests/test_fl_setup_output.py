@@ -38,10 +38,13 @@ def test_walkthrough(
     )
     monkeypatch.setattr('socket.gethostname', lambda: 'demo')
     monkeypatch.setattr('sys.stdin.isatty', lambda: True)
-    monkeypatch.setattr('builtins.input', lambda prompt='': 'user' if 'who' in prompt.lower() else 'yes')
+    monkeypatch.setattr(
+        'builtins.input',
+        lambda prompt='': 'no' if 'wait' in prompt.lower() else ('user' if 'who' in prompt.lower() else 'yes'),
+    )
     credential = cli_env.root / 'credentials' / 'demo.token'
     args = ['approvals', 'setup', '--credential-file', str(credential), '--url', live_receiver.url]
-    assert cli.main(args) != 0
+    assert cli.main([*args, '--verify']) != 0
     first = capsys.readouterr().out
     with capsys.disabled():
         print(first)
@@ -60,7 +63,7 @@ def test_walkthrough(
         prompt,
     )
     assert credential.read_text().strip() not in first
-    assert cli.main(args) != 0
+    assert cli.main([*args, '--verify']) != 0
     rerun = capsys.readouterr().out
     with capsys.disabled():
         print(rerun)
@@ -86,7 +89,7 @@ def test_walkthrough(
         deadline = time.monotonic() + 5
         while not any(method == 'POST' for method, _, _ in fake.requests) and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert cli.main(args) != 0
+        assert cli.main([*args, '--verify']) != 0
         delayed_output = capsys.readouterr().out
         with capsys.disabled():
             print(delayed_output)
@@ -94,7 +97,7 @@ def test_walkthrough(
     finally:
         fake.release.set()
         worker.join(timeout=15)
-    assert cli.main(args) == 0
+    assert cli.main([*args, '--verify']) == 0
     completed = capsys.readouterr().out
     with capsys.disabled():
         print(completed)
