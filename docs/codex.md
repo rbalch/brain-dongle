@@ -35,6 +35,28 @@ credentials out of git.
 
 ## Planning and dispatch
 
+### Keep an approved build moving
+
+In Codex, these steps replace routine stops in the shared orchestrate skill’s
+task review and fix loop. Apply the interruption guidance in `AGENTS.md`.
+
+- Resolve routine task ambiguities from the spec, code and preferences. Record the
+  decision in the brief and PR. Recheck the brief and continue. A worker asking
+  for help sends the issue to the orchestrator, who decides whether Ryan needs to act.
+- If a test has a mechanical fault, keep the original proof. Commit the correction
+  alone and verify the corrected test against the pre-change code. Have the reviewer
+  check both proofs. Preserve the acceptance criteria. A change to the agreed
+  behavior still needs Ryan’s direction.
+- Follow up on an incomplete worker report, retry failed checks and use the model
+  escalation rules below. Keep independent work moving if one task needs Ryan.
+  Report routine calls together at the end.
+- When Ryan asks for PRs as work proceeds, open a draft landing from the epic
+  once the first reviewed change merges and the epic passes its checks. Keep the
+  draft current as work lands. Follow section 9 for premerges, live checks, readiness
+  and Ryan’s merge. A draft does not freeze the epic.
+
+### Planning and workers
+
 Resolve design choices with Ryan before writing the final spec. Follow the
 planner’s path `docs/specs/<slug>.md`. Use existing ADRs as the format if
 `creating-adrs` is absent. Once Ryan agrees on the design, draft the spec and

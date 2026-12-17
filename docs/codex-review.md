@@ -25,6 +25,14 @@ check. Report unresolved checks as `not_run`, with what would settle them.
 
 ## Who runs each check
 
+For Codex, this exception replaces the shared reviewer’s automatic block on
+edits after the red commit. A mechanical test correction may proceed under
+[the build guidance](codex.md#keep-an-approved-build-moving). The reviewer
+must verify the original proof, inspect the tests-only correction, reproduce
+the corrected failure on the pre-change code and confirm the same corrected
+tests pass at HEAD. Record both proofs. Block any change that weakens the
+criterion or lacks proof. A change to the agreed behavior needs Ryan’s decision.
+
 - The builder commits the acceptance tests alone and runs them and Try it red
   before implementation. Then run Try it green and `make check` on the clean
   final commit. Save actual logs for the reviewer.
