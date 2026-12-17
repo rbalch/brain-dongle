@@ -283,6 +283,7 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
     'decision_cases': {('event_id',)},
     'decision_policies': {('version',)},
     'decision_predictions': {('case_id',)},
+    'decision_labels': {('case_id', 'source', 'id'), ('prior_id',)},
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
@@ -296,6 +297,7 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     'turns': ('id',),
     'tool_calls': ('id',),
     'shell_commands': ('id',),
+    'decision_labels': ('id',),
 }
 
 
@@ -576,3 +578,45 @@ def test_0012_pushback_follows_existing_labels_and_scores_get_zero(
     assert one(fresh_db, 'select pushback_tp, pushback_fp, pushback_fn from reflector_scores') == (0, 0, 0)
     with pytest.raises(errors.CheckViolation):
         fresh_db.execute('insert into gold_labels (episode_id, is_correction, pushback) values (3, false, true)')
+
+
+def test_decision_labels_keep_an_append_only_revision_chain(db: psycopg.Connection) -> None:
+    event_id = one(
+        db,
+        'insert into decision_events (host, kind, source_id, snapshot, fingerprint) '
+        "values ('demo', 'approval', 'synthetic', '{}', 'synthetic') returning id",
+    )[0]
+    case_id = one(
+        db,
+        "insert into decision_cases (event_id, kind) values (%s, 'approval') returning id",
+        (event_id,),
+    )[0]
+    first = one(
+        db,
+        "insert into decision_labels (case_id, source, answer) values (%s, 'review', 'allow') returning id",
+        (case_id,),
+    )[0]
+    correction = one(
+        db,
+        "insert into decision_labels (case_id, source, answer, prior_id) values (%s, 'review', 'ask', %s) returning id",
+        (case_id, first),
+    )[0]
+    assert db.execute('select id, answer from current_decision_labels').fetchall() == [(correction, 'ask')]
+    with pytest.raises(errors.UniqueViolation):
+        db.execute(
+            "insert into decision_labels (case_id, source, answer, prior_id) values (%s, 'review', 'allow', %s)",
+            (case_id, first),
+        )
+    with pytest.raises(errors.ForeignKeyViolation):
+        db.execute(
+            "insert into decision_labels (case_id, source, answer, prior_id) values (%s, 'inferred', 'no', %s)",
+            (case_id, correction),
+        )
+    with pytest.raises(errors.RaiseException, match='append-only'):
+        db.execute("update decision_labels set answer = 'ask' where id = %s", (first,))
+    with pytest.raises(errors.RaiseException, match='append-only'):
+        db.execute('delete from decision_labels where id = %s', (correction,))
+    assert db.execute('select id, answer from decision_labels order by id').fetchall() == [
+        (first, 'allow'),
+        (correction, 'ask'),
+    ]
