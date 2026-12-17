@@ -1,0 +1,273 @@
+"""Local decision review, separate from execution, votes and grants."""
+
+import random
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID, uuid4
+
+from psycopg import Connection
+from psycopg.rows import dict_row
+
+DELEGATION_CHOICES = ('allow', 'ask')
+AUDIT_CONFIDENCE = 0.95
+CLICK_ANSWERS = ('yes', 'no')
+ROUTES = ('allow', 'ask', 'abstain', 'error')
+SOURCES = ('review', 'human_click', 'inferred')
+
+_CASES = """
+    select c.id, c.kind, c.created_at, c.evidence, e.host, e.id as event_id,
+           p.id as prediction_id, p.model, p.probabilities, p.route, p.error, v.version as policy_version,
+           (select l.answer from current_decision_labels l where l.case_id = c.id and l.source = 'review') as label,
+           (select l.answer from current_decision_labels l where l.case_id = c.id and l.source = 'human_click') as click,
+           (select l.answer from current_decision_labels l where l.case_id = c.id and l.source = 'inferred') as inferred
+    from decision_cases c join decision_events e on e.id = c.event_id
+    left join decision_predictions p on p.case_id = c.id
+    left join decision_policies v on v.id = p.policy_id
+    where (%s::bigint[] is null or c.id = any(%s::bigint[]))
+      and (%s::bigint is null or c.created_at >= now() - %s * interval '1 day')
+    order by c.id
+"""
+
+
+class ReviewError(ValueError):
+    """An expected review or label error safe to report on the CLI."""
+
+
+@dataclass(frozen=True)
+class Case:
+    row: dict[str, Any]
+
+    @property
+    def id(self) -> int:
+        return self.row['id']
+
+    @property
+    def evidence(self) -> dict[str, Any]:
+        evidence = self.row['evidence']
+        return evidence if isinstance(evidence, dict) else {}
+
+    @property
+    def choices(self) -> tuple[str, ...]:
+        return DELEGATION_CHOICES if self.row['kind'] == 'approval' else ()
+
+    @property
+    def probability(self) -> float | None:
+        probabilities = self.row['probabilities']
+        if self.row['error'] or not isinstance(probabilities, dict):
+            return None
+        delegate = probabilities.get('delegate')
+        score = delegate.get('noul') if isinstance(delegate, dict) else None
+        return (
+            float(score) if isinstance(score, int | float) and not isinstance(score, bool) and 0 <= score <= 1 else None
+        )
+
+    @property
+    def prediction(self) -> str | None:
+        score = self.probability
+        if score is None or score == 0.5 or not self.choices:
+            return None
+        return 'allow' if score > 0.5 else 'ask'
+
+    @property
+    def label(self) -> str | None:
+        answer = self.row['label']
+        return answer if answer in self.choices else None
+
+    @property
+    def outcome(self) -> dict[str, str | None]:
+        click, inferred = self.row['click'], self.row['inferred']
+        return {
+            'automatic': 'allow' if self.row['route'] == 'allow' else None,
+            'human': click if click in CLICK_ANSWERS else None,
+            'inferred': inferred if inferred in CLICK_ANSWERS else None,
+        }
+
+    @property
+    def queue(self) -> str | None:
+        if not self.choices:
+            return None
+        outcome = self.outcome
+        if outcome['automatic'] and (self.label == 'ask' or outcome['human'] == 'no'):
+            return 'false-approvals'
+        if self.label and self.prediction and self.label != self.prediction:
+            return 'disputes'
+        if self.label:
+            return None
+        score = self.probability
+        if outcome['automatic'] and not outcome['human'] and score is not None and score >= AUDIT_CONFIDENCE:
+            return 'audit'
+        return 'uncertain'
+
+    @property
+    def group_key(self) -> tuple[str, str, str, str] | int:
+        command, cwd = self.evidence.get('command'), self.evidence.get('cwd')
+        if isinstance(command, str) and command and isinstance(cwd, str) and cwd:
+            return self.row['host'], self.row['kind'], cwd, command
+        return self.id
+
+    def public(self) -> dict[str, Any]:
+        command = self.evidence.get('command')
+        # Joint review exposes only the presence of command text and whether it spans lines.
+        command_summary = None
+        if isinstance(command, str):
+            command_summary = '[redacted]\n[redacted]' if '\n' in command else '[redacted]'
+        route = self.row['route']
+        return {
+            'id': self.id,
+            'kind': self.row['kind'] if self.choices else 'other',
+            'created_at': self.row['created_at'].isoformat(),
+            'command': command_summary,
+            'choices': self.choices,
+            'label': self.label,
+            'prediction': self.prediction,
+            'probability': self.probability,
+            'route': route if route in ROUTES else None,
+            'outcome': self.outcome,
+            'error': self.row['error'] is not None,
+        }
+
+
+def cases(conn: Connection, *, ids: list[int] | None = None, days: int | None = None) -> list[Case]:
+    with conn.cursor(row_factory=dict_row) as cur:
+        return [Case(row) for row in cur.execute(_CASES, (ids, ids, days, days)).fetchall()]
+
+
+def get_case(conn: Connection, case_id: int) -> Case:
+    found = cases(conn, ids=[case_id])
+    if not found:
+        raise ReviewError('unknown case')
+    return found[0]
+
+
+def group_ids(items: list[Case]) -> dict[tuple[str, str, str, str] | int, list[int]]:
+    groups: dict[tuple[str, str, str, str] | int, list[int]] = {}
+    for case in items:
+        groups.setdefault(case.group_key, []).append(case.id)
+    return groups
+
+
+def select_queue(items: list[Case], queue: str | None, limit: int) -> list[Case]:
+    groups: dict[str, list[Case]] = {}
+    for case in items:
+        if (name := case.queue) is not None:
+            groups.setdefault(name, []).append(case)
+    audit = groups.get('audit', [])
+    if queue == 'audit':
+        return random.sample(audit, min(limit, len(audit)))
+    ordered: list[Case] = []
+    for name in ('false-approvals',) if queue else ('false-approvals', 'disputes', 'uncertain'):
+        entries = groups.get(name, [])
+        related = group_ids(entries)
+        ordered.extend(sorted(entries, key=lambda case: related[case.group_key][0]))
+    if queue is None and len(ordered) < limit and audit:
+        ordered.extend(random.sample(audit, 1))
+    return ordered[:limit]
+
+
+def status(items: list[Case], days: int) -> dict[str, Any]:
+    labeled = [case for case in items if case.label is not None]
+    scored = [case for case in labeled if case.prediction is not None]
+    correct = sum(case.label == case.prediction for case in scored)
+    queues = Counter(case.queue for case in items)
+    return {
+        'days': days,
+        'total': len(items),
+        'by_kind': dict(Counter(case.row['kind'] if case.choices else 'other' for case in items)),
+        'labeled': len(labeled),
+        'unknown': len(items) - len(labeled),
+        'scored': len(scored),
+        'correct': correct,
+        'accuracy': correct / len(scored) if scored else None,
+        'excluded': len(labeled) - len(scored),
+        'errors': sum(case.row['error'] is not None for case in items),
+        'queues': {queue: queues[queue] for queue in ('false-approvals', 'disputes', 'uncertain', 'audit')},
+    }
+
+
+def history(conn: Connection, case_id: int) -> list[dict[str, Any]]:
+    with conn.cursor(row_factory=dict_row) as cur:
+        return cur.execute(
+            """
+            select l.id, l.source, l.answer, l.reason, l.created_at, l.prior_id,
+                   exists (select 1 from decision_labels next where next.prior_id = l.id) as superseded
+            from decision_labels l where l.case_id = %s order by l.id
+            """,
+            (case_id,),
+        ).fetchall()
+
+
+def public_revision(case: Case, revision: dict[str, Any]) -> dict[str, Any]:
+    source, answer = revision['source'], revision['answer']
+    choices = case.choices if source == 'review' else CLICK_ANSWERS
+    return {
+        'id': revision['id'],
+        'source': source if source in SOURCES else None,
+        'answer': answer if answer in choices else None,
+        'has_reason': revision['reason'] is not None,
+        'created_at': revision['created_at'].isoformat(),
+        'prior_id': revision['prior_id'],
+        'superseded': revision['superseded'],
+    }
+
+
+def append_label(conn: Connection, case_id: int, answer: str, reason: str | None = None) -> int:
+    with conn.transaction():
+        # Serialize corrections, including concurrent attempts to add the first revision.
+        if conn.execute('select id from decision_cases where id = %s for update', (case_id,)).fetchone() is None:
+            raise ReviewError('unknown case')
+        case = get_case(conn, case_id)
+        if answer not in case.choices:
+            raise ReviewError('invalid answer; choose ' + (' or '.join(case.choices) or 'a case with review choices'))
+        latest = conn.execute(
+            "select id, answer, reason from current_decision_labels where case_id = %s and source = 'review'",
+            (case_id,),
+        ).fetchone()
+        if latest is not None and latest[1:] == (answer, reason):
+            return latest[0]
+        row = conn.execute(
+            """
+            insert into decision_labels (case_id, source, answer, reason, prior_id)
+            values (%s, 'review', %s, %s, %s) returning id
+            """,
+            (case_id, answer, reason, latest[0] if latest else None),
+        ).fetchone()
+        assert row is not None
+        return row[0]
+
+
+@dataclass(frozen=True)
+class Review:
+    id: UUID
+    case_ids: list[int]
+    next_id: int | None
+
+
+def start_review(conn: Connection, items: list[Case]) -> Review:
+    ids = [case.id for case in items]
+    review = Review(uuid4(), ids, ids[0] if ids else None)
+    conn.execute(
+        """
+        insert into decision_review_state (review_id, case_ids, next_case_id) values (%s, %s, %s)
+        on conflict (singleton) do update set review_id = excluded.review_id,
+            case_ids = excluded.case_ids, next_case_id = excluded.next_case_id
+        """,
+        (review.id, review.case_ids, review.next_id),
+    )
+    return review
+
+
+def resume_review(conn: Connection) -> Review:
+    row = conn.execute('select review_id, case_ids, next_case_id from decision_review_state').fetchone()
+    if row is None:
+        raise ReviewError('no saved review')
+    return Review(*row)
+
+
+def advance(conn: Connection, review: Review, current: int, following: int | None) -> None:
+    result = conn.execute(
+        'update decision_review_state set next_case_id = %s where review_id = %s and next_case_id = %s',
+        (following, review.id, current),
+    )
+    if result.rowcount != 1:
+        raise ReviewError('review changed in another session; use --resume')
