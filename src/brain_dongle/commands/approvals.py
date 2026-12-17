@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tomllib
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -19,7 +20,7 @@ from uuid import uuid4
 import httpx2
 import psycopg
 
-from brain_dongle import approval_gate, approval_rules, approval_setup, clicks, config, db, systemone
+from brain_dongle import approval_gate, approval_rules, approval_setup, clicks, codex_setup, config, db, systemone
 from brain_dongle import approval_hosts as hosts
 
 
@@ -220,7 +221,93 @@ def _disable_all(args: argparse.Namespace) -> int:
     return 0
 
 
+def _local_setup(args: argparse.Namespace) -> int:
+    host = args.host or socket.gethostname()
+    path = args.credential_file or hosts.credential_path(host)
+    if not hosts.HOST.fullmatch(host) or not path.is_absolute() or not hosts.trusted_origin(args.url):
+        raise ValueError('invalid host, credential path or receiver URL')
+    approval_setup.preview(host, path, args.url, _installed_version())
+    if not sys.stdin.isatty():
+        print('Interactive confirmation requires a terminal; no changes made.')
+        return 1
+    cfg = config.load()
+    receiver_ok = approval_setup._receiver(args.url, cfg.approvals_enabled)
+    model_ok = approval_setup._model(cfg)
+    project = hosts.discover_project(str(Path.cwd()))
+    if not receiver_ok or not model_ok or not cfg.approvals_enabled or project is None:
+        print('Setup blocked by service checks or project identity.')
+        return 1
+    codex = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+    protected = (Path(project.root).resolve(), Path(project.common_dir).resolve())
+    candidates = (path.resolve(), codex.resolve(), Path(os.path.abspath(path)), Path(os.path.abspath(codex)))
+    if any(candidate.is_relative_to(root) for candidate in candidates for root in protected):
+        raise ValueError('unsafe credential or Codex home inside project')
+    if not codex.is_absolute():
+        raise ValueError('unsafe Codex home path')
+    project_config = Path(project.root) / '.codex' / 'config.toml'
+    project_data, _ = codex_setup.read_file(project_config)
+    project_override = False
+    if project_data is not None:
+        project_override = tomllib.loads(project_data.decode('utf-8')).get('approvals_reviewer') == 'auto_review'
+    user_config, _ = codex_setup.read_file(codex / 'config.toml')
+    if user_config is not None:
+        user_data = tomllib.loads(user_config.decode('utf-8'))
+        projects = user_data.get('projects', {})
+        selected = projects.get(project.root, {}) if isinstance(projects, dict) else {}
+        if isinstance(selected, dict) and selected.get('approvals_reviewer') == 'auto_review':
+            project_override = True
+    print('Capture may include sensitive commands before Codex trusts the hooks. User settings apply globally.')
+    if not _confirmed():
+        return 1
+    reviewer = False
+    if project_override:
+        print('Project auto_review overrides the user setting. Use a session override to select user review.')
+    else:
+        print('Set the global approvals reviewer to user?')
+        reviewer = _confirmed()
+    changes = codex_setup.prepare(codex, host, path, args.url, reviewer)
+    with db.connect(cfg.database_url, connect_timeout=2) as conn:
+        row = conn.execute('select credential_hash from approval_hosts where host = %s', (host,)).fetchone()
+        exists = path.exists() or path.is_symlink()
+        if row:
+            try:
+                token = hosts.read_credential(path)
+            except (OSError, ValueError, UnicodeError) as exc:
+                raise ValueError('enrolled host has missing or unsafe credential') from exc
+            if hosts.digest(token) != row[0]:
+                raise ValueError('credential mismatch; enrollment needs repair')
+        elif exists:
+            raise ValueError('credential exists without enrollment; repair before setup')
+        else:
+            token = secrets.token_urlsafe(32)
+            written = False
+            try:
+                with conn.transaction():
+                    conn.execute(
+                        'insert into approval_hosts (host, credential_hash) values (%s, %s)',
+                        (host, hosts.digest(token)),
+                    )
+                    hosts.write_credential(path, token)
+                    written = True
+                conn.commit()
+            except (OSError, psycopg.Error):
+                if written:
+                    path.unlink()
+                raise
+    count = codex_setup.apply(changes)
+    print(f'{count} Codex files changed. Verification pending; review and trust hooks with /hooks in Codex.')
+    return 0
+
+
 def _operator(args: argparse.Namespace) -> int:
+    if args.action == 'setup' and args.print_only:
+        try:
+            host = args.host or socket.gethostname()
+            _setup(host, args.credential_file or hosts.credential_path(host), args.url, args.click_evidence)
+        except (OSError, ValueError):
+            print('bdongle approvals: invalid print-only setup options', file=sys.stderr)
+            return 1
+        return 0
     if args.action == 'setup' and args.preview:
         host = args.host or socket.gethostname()
         if not hosts.HOST.fullmatch(host):
@@ -229,6 +316,15 @@ def _operator(args: argparse.Namespace) -> int:
         return approval_setup.preview(
             host, args.credential_file or hosts.credential_path(host), args.url, _installed_version()
         )
+    if args.action == 'setup' and not args.host:
+        try:
+            return _local_setup(args)
+        except (OSError, ValueError, TypeError, psycopg.Error):
+            print(
+                'bdongle approvals: invalid or unsafe config, credential, enrollment, or concurrent edit; inspect private backups and retry',
+                file=sys.stderr,
+            )
+            return 1
     if not args.host:
         print('bdongle approvals: --host is required', file=sys.stderr)
         return 1
@@ -640,6 +736,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         if action == 'setup':
             cmd.add_argument('--client', choices=['codex'])
             cmd.add_argument('--preview', action='store_true', help='inspect local setup without edits')
+            cmd.add_argument('--print-only', action='store_true', help='print scripted hook settings without edits')
             cmd.add_argument(
                 '--click-evidence', action='store_true', help='enable PreToolUse delivery in the printed settings'
             )
