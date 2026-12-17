@@ -1,4 +1,4 @@
-"""Local decision review, separate from execution, votes and grants."""
+"""Local decision review and append-only labels."""
 
 import random
 from collections import Counter
@@ -8,6 +8,8 @@ from uuid import UUID, uuid4
 
 from psycopg import Connection
 from psycopg.rows import dict_row
+
+from brain_dongle import approval_rules
 
 DELEGATION_CHOICES = ('allow', 'ask')
 AUDIT_CONFIDENCE = 0.95
@@ -233,6 +235,9 @@ def append_label(conn: Connection, case_id: int, answer: str, reason: str | None
             (case_id, answer, reason, latest[0] if latest else None),
         ).fetchone()
         assert row is not None
+        prior_answer = latest[1] if latest else case.outcome['automatic']
+        if answer == 'ask' and prior_answer == 'allow':
+            approval_rules.correct(conn, case_id, row[0])
         return row[0]
 
 

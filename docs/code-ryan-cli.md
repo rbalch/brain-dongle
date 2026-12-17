@@ -98,6 +98,19 @@ arguments, host, project, worktrees, target, supporting case IDs and suspension 
 the same scope. A refusal resets the count. Three fresh clicks can restore eligibility. A revoke wins
 over future automatic learning until an explicit new grant.
 
+Build and test rules cover `make build`, `make check`, `make lint`, `make test` and
+`uv run pytest` with literal paths under `tests/` and the flags listed by
+`bdongle approvals grant --help`. Rules keep each argument list and relative working directory
+separate. Linked worktrees share a rule only under the same host and Git trust. Changing the trusted
+remote or removing enrollment requires fresh evidence. `rules` and `explain` show eligible scope,
+vote IDs, direct grants and the reasons for suspensions and revokes.
+
+The eligibility check needs a verified local Bash permission class. A trusted adapter must establish
+that class from the execution scope. A command string, a description and a review answer cannot
+supply that proof. Codex 0.178.0 observations lack this proof, so grant reports an unsupported or
+unproven class and the service continues to observe. The CR-06 walkthrough supplies synthetic
+verified scope and click events.
+
 The fourth-request fixture varies PR numbers and worktrees. Show three prompts and a fourth eligible
 request. Repeat with a different repo, a different operation, a protected target, a refusal and a
 revoked rule. Each must defer. Verify an unavailable server also leaves the normal prompt intact.
