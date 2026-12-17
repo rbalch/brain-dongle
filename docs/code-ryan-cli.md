@@ -287,3 +287,14 @@ after the synthetic trial. Start each candidate from the pinned BF16 base. Keep 
 checkpoints and hashes on the DGX, backed up on the NAS. Track run, dataset, base, settings, metrics
 and active version in Postgres. Only promote an NVFP4 artifact Ryan has evaluated in its served form.
 Keep a tested rollback. A schedule comes after proof of safe interruption, recovery and explicit approval.
+
+### Verify an approval model's Tailscale peer
+
+On the receiver, inspect `tailscale status --json` and find the intended node's
+`ID` and `DNSName` in `Peer`. Set `approvalTailscalePeer` to that stable `ID`
+in the NixOS module, or `approval_tailscale_peer` in TOML, and set the model URL
+to the node's verified DNS name. A short name works when it matches that peer.
+The receiver checks the peer ID, address and route and binds the connection to
+`tailscale0`. Doctor reports a blocked route when verification fails. Other
+transports continue to work without this setting. Live approval still needs its
+separate proof and remains unavailable in this step.
