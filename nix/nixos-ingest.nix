@@ -78,6 +78,9 @@ let
   + lib.optionalString (cfg.approvals && cfg.approvalClickEvidence) ''
     approval_click_evidence = true
   ''
+  + lib.optionalString cfg.decisionScreen ''
+    decision_screen = true
+  ''
   + lib.optionalString cfg.judge ''
     judge = true
   ''
@@ -136,6 +139,7 @@ in
       default = null;
       description = "Model name sent to System One. Set together with decisionUrl.";
     };
+    decisionScreen = lib.mkEnableOption "System One screening in bdongle dream. Score a policy and run bdongle decisions screen enable to start skipping confident none answers";
     judge = lib.mkEnableOption "the evidence judge: the dream and `bdongle lessons requalify` judge a lesson's evidence before it goes live. Turn it on only after reading `bdongle judge score`; needs llmUrl and llmModel";
     dreamTime = lib.mkOption {
       type = hhmm;
@@ -265,6 +269,10 @@ in
       {
         assertion = cfg.llmUrl == null || cfg.embedUrl != null;
         message = "services.bdongle-ingest.llmUrl needs embedUrl set: dreaming embeds lessons.";
+      }
+      {
+        assertion = !cfg.decisionScreen || (cfg.decisionUrl != null && cfg.decisionModel != null);
+        message = "services.bdongle-ingest.decisionScreen needs decisionUrl and decisionModel.";
       }
       {
         assertion = !cfg.judge || (cfg.llmUrl != null && cfg.llmModel != null);

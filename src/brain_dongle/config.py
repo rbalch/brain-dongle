@@ -67,6 +67,7 @@ class Config:
     approval_click_evidence: bool = False
     decision_url: str | None = None
     decision_model: str | None = None
+    decision_screen: bool = False
 
 
 def _reject_unknown(table: dict[str, Any], allowed: set[str], where: str) -> None:
@@ -176,6 +177,7 @@ def load(path: Path | None = None) -> Config:
             'approval_click_evidence',
             'decision_url',
             'decision_model',
+            'decision_screen',
             'judge',
             'serve_host',
             'serve_port',
@@ -216,6 +218,11 @@ def load(path: Path | None = None) -> Config:
     if llm_url and not llm_url.endswith('/'):
         llm_url += '/'
     decision_url, decision_model = _decision_config(data)
+    decision_screen = data.get('decision_screen', False)
+    if type(decision_screen) is not bool:
+        raise ValueError('config key decision_screen must be true or false')
+    if decision_screen and decision_url is None:
+        raise ValueError('decision_screen needs decision_url and decision_model')
     approvals_enabled = data.get('approvals_enabled', False)
     if type(approvals_enabled) is not bool:
         raise ValueError('config key approvals_enabled must be true or false')
@@ -248,6 +255,7 @@ def load(path: Path | None = None) -> Config:
         approval_click_evidence=approval_click_evidence,
         decision_url=decision_url,
         decision_model=decision_model,
+        decision_screen=decision_screen,
         judge=judge,
         serve_host=serve_host,
         serve_port=serve_port,

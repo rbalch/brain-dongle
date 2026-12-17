@@ -77,6 +77,12 @@ let
     decisionUrl = "http://decision.invalid:8082/";
     decisionModel = "synthetic-model";
   };
+  screening = decisionConfig {
+    decisionUrl = "http://127.0.0.1:8082";
+    decisionModel = "synthetic-model";
+    decisionScreen = true;
+  };
+  screeningTop = lib.head (lib.splitString "[hosts." screening.environment.etc."bdongle/config.toml".text);
   decisionTop = lib.head (lib.splitString "[hosts." decision.environment.etc."bdongle/config.toml".text);
   approvals = decisionConfig {
     approvals = true;
@@ -338,6 +344,11 @@ in
       has "approval_click_evidence = true" clickEvidenceText
       && !has "approval_token" clickEvidenceText && !has "serve_token" clickEvidenceText
       && !lib.any (name: has "telemetry" name) (builtins.attrNames clickEvidence.systemd.services)))
+    (t "decision screening opts in before host tables" (
+      has "decision_screen = true" screeningTop && failing screening == [ ]))
+    (t "decision screening omitted by default" (!has "decision_screen" decisionTop))
+    (t "decision screening needs System One configuration" (
+      lib.any (a: has "decisionScreen" a.message) (failing (decisionConfig { decisionScreen = true; }))))
     (t "decision keys omitted when unset" (!has "decision_url" configText && !has "decision_model" configText))
     (t "decision config rejects partial or malformed values" (
       let invalid = attrs:

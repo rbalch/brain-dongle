@@ -17,7 +17,7 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import embed, lessons, llm, reflect, remember
+from brain_dongle import decision_screen, embed, lessons, llm, reflect, remember
 
 LOCK_KEY_SQL = "hashtextextended('bdongle dream' || current_schema(), 0)"  # one run at a time per schema
 READY_AFTER = timedelta(hours=24)
@@ -57,6 +57,7 @@ class Result:
     remembered_failed: int = 0
     promoted: int = 0
     held: int = 0
+    screen_skipped: int = 0
 
 
 class Counting(llm.Chat):
@@ -80,6 +81,8 @@ class Counting(llm.Chat):
 _READY = (
     ' from episodes e where not exists (select 1 from reflections r where r.episode_id = e.id'
     ' and r.model = %s and r.prompt_version = %s)'
+    ' and not exists (select 1 from decision_screen_skips s where s.episode_id = e.id'
+    ' and s.dream_model = %s and s.dream_prompt_version = %s)'
     ' and not exists (select 1 from reflect_failures f where f.episode_id = e.id'
     ' and f.model = %s and f.prompt_version = %s and f.attempts >= %s)'
     ' and (exists (select 1 from episodes n where n.session_id = e.session_id and n.seq = e.seq + 1)'
@@ -89,7 +92,7 @@ _READY = (
 
 def _ready_params(model: str, now: datetime) -> tuple[Any, ...]:
     version = reflect.PROMPT_VERSION
-    return (model, version, model, version, reflect.MAX_ATTEMPTS, now - READY_AFTER)
+    return (model, version, model, version, model, version, reflect.MAX_ATTEMPTS, now - READY_AFTER)
 
 
 def ready_ids(conn: psycopg.Connection, model: str, now: datetime) -> list[int]:
@@ -133,8 +136,10 @@ class _Dream:
         result: Result,
         *,
         judge: bool = False,
+        screen: decision_screen.Screen | None = None,
     ) -> None:
         self.judge = judge
+        self.screen = screen
         self.conn = conn
         self.chat = chat
         self.embedder = embedder
@@ -339,6 +344,7 @@ def run(
     sleep: Callable[[float], None],
     clock: Callable[[], datetime],
     judge: bool = False,
+    screen: decision_screen.Screen | None = None,
 ) -> Result:
     """Reflect the ready episodes. Raises AlreadyRunning, or DreamFailed once the run row is updated."""
     got = conn.execute(f'select pg_try_advisory_lock({LOCK_KEY_SQL})').fetchone()
@@ -346,7 +352,20 @@ def run(
         raise AlreadyRunning('another run is active')
     try:
         return _run(
-            conn, chat, embedder, embed_model, model, now, until, limit, concurrency, busy, sleep, clock, judge=judge
+            conn,
+            chat,
+            embedder,
+            embed_model,
+            model,
+            now,
+            until,
+            limit,
+            concurrency,
+            busy,
+            sleep,
+            clock,
+            judge=judge,
+            screen=screen,
         )
     finally:
         try:
@@ -370,6 +389,7 @@ def _run(
     clock: Callable[[], datetime],
     *,
     judge: bool = False,
+    screen: decision_screen.Screen | None = None,
 ) -> Result:
     conn.execute(
         "update dream_runs set status = 'failed', error = 'interrupted', finished_at = now() where status = 'running'"
@@ -380,7 +400,7 @@ def _run(
     ).fetchone()
     assert row is not None
     result = Result(run_id=row[0])
-    dream = _Dream(conn, Counting(chat), embedder, embed_model, result, judge=judge)
+    dream = _Dream(conn, Counting(chat), embedder, embed_model, result, judge=judge, screen=screen)
     limited = False
     try:
         dream.catch_up(model)
@@ -433,6 +453,11 @@ def _submit_all(
                 if until is not None and clock() >= until:
                     result.hit_until = True
                     break
+                if dream.screen is not None and decision_screen.night_skip(conn, dream.screen, episode_id, model):
+                    result.screen_skipped += 1
+                    result.reflected += 1
+                    submitted += 1
+                    continue
                 ctx = reflect.load(conn, episode_id)
                 if ctx is None:
                     continue
