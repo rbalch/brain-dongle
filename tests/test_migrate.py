@@ -818,3 +818,44 @@ def test_decision_runs_migrate_without_approval_host_or_rule_tables(
 def test_approval_rule_scope_is_unique_and_history_has_a_rule(db: psycopg.Connection) -> None:
     assert ('trust_id', 'relative_cwd', 'action') in key_columns(db, 'u')['approval_rules']
     assert ('rule_id',) in key_columns(db, 'f')['approval_rule_history']
+
+
+def test_practice_feed_batch_migration_preserves_existing_review(fresh_db: psycopg.Connection, tmp_path: Path) -> None:
+    reset_schema(fresh_db)
+    for path in default_migrations_dir().glob('*.sql'):
+        if path.stem < '0036_practice_feed_batch':
+            shutil.copy(path, tmp_path)
+    migrate(fresh_db, tmp_path)
+    fresh_db.execute(
+        'insert into practice_cases (id,origin,host,source,native_session,native_id,evidence,fingerprint) '
+        "values ('synthetic','archive','demo','codex','s','c','{}','f')"
+    )
+    fresh_db.execute("insert into practice_tags (case_id, revision, answer) values ('synthetic',1,'ask')")
+    fresh_db.execute(
+        'insert into practice_tag_state (batch_id, case_ids, position, skipped) '
+        "values ('00000000-0000-0000-0000-000000000001', array['synthetic'], 0, array['synthetic'])"
+    )
+    shutil.copy(default_migrations_dir() / '0036_practice_feed_batch.sql', tmp_path)
+    assert migrate(fresh_db, tmp_path) == ['0036_practice_feed_batch']
+    assert migrate(fresh_db, tmp_path) == []
+    assert one(fresh_db, 'select case_ids, position, skipped from practice_tag_state') == (
+        ['synthetic'],
+        0,
+        ['synthetic'],
+    )
+    assert one(fresh_db, 'select case_id, revision, answer from practice_tags') == ('synthetic', 1, 'ask')
+    fresh_db.execute(
+        'insert into practice_feed_batch_tags values '
+        "('00000000-0000-0000-0000-000000000001','synthetic',1,"
+        "'00000000-0000-0000-0000-000000000002',true)"
+    )
+    with pytest.raises(errors.RaiseException, match='append-only'):
+        fresh_db.execute('update practice_feed_batch_tags set was_skipped=false')
+    with pytest.raises(errors.RaiseException, match='append-only'):
+        fresh_db.execute('delete from practice_feed_batch_tags')
+    with pytest.raises(errors.ForeignKeyViolation):
+        fresh_db.execute(
+            'insert into practice_feed_batch_tags values '
+            "('00000000-0000-0000-0000-000000000001','synthetic',2,"
+            "'00000000-0000-0000-0000-000000000002',true)"
+        )

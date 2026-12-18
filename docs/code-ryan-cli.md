@@ -351,9 +351,19 @@ screen with `make demo-review`, `make demo-coverage`, `make demo-compare`, or
 add its synthetic data and rendering to `scripts/demo.py`, then add it to the
 screen navigation and tests.
 
+### Switch private views
+
+The interactive `lab tag`, `coverage`, `compare` and `watch` commands open their
+own view. Press `1`–`4` to switch, or `v` to open the menu and use arrows and
+Enter. Esc closes the current dialog, then returns to Tag. Notes keep typed keys
+as text. Switching only reads saved data; it does not collect, predict or run a
+comparison. A missing view shows the command needed to create its data. Help uses
+left and right for topics and up and down to scroll; `r`, `x` and `c` explain
+those actions without running them. `q` quits.
+
 ### Tag saved requests
 
-After migration 0033, run `bdongle lab tag` in a terminal to review up to five
+After migration 0036, run `bdongle lab tag` in a terminal to review up to five
 untagged requests. The default sample groups exact repeats when their scope is
 known, may pair two recorded commands that differ by one flag, and draws one
 remaining case at random. It fills other slots across tool and host groups,
@@ -449,7 +459,7 @@ select a saved prompt. The feed reads the 20 most recent cases every five
 seconds. Transcripts appear after ingest and `bdongle lab collect`; press `c`
 to collect saved observations on demand. Collection does not run on a timer.
 
-Use arrows to select, Enter for details, `g` to predict one selected case,
+Use arrows to select, Enter to review the focused case, `g` to predict one selected case,
 `a` or `p` to tag Allow or Ask, `s` to skip, `e` to add a reason, and `u` to
 undo. Press `n` for new arrivals, `?` for help and `q` to quit. Predictions
 and tags are private practice and do not change live permissions. Prediction

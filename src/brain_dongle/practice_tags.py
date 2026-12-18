@@ -199,49 +199,7 @@ class Batch:
     def _case(
         self, case_id: str, prediction: str | Prediction | None
     ) -> tuple[review_menu.Context, review_menu.CaseDisplay]:
-        row = self.conn.execute(
-            'select origin, host, source, native_session, native_id, evidence from practice_cases where id=%s',
-            (case_id,),
-        ).fetchone()
-        if row is None:
-            raise TagError('a saved practice case is missing')
-        origin, host, source, session, native_id, evidence = row
-        request = evidence.get('input', {}) if origin == 'archive' else evidence
-        scope = evidence.get('scope', {})
-        display = evidence.get('display', {})
-        report = practice_cases.linked_report(self.conn, host, source, session, native_id, evidence)
-        reported = report['reported_decision'] if report else None
-        report_text = 'Unknown'
-        if isinstance(reported, dict):
-            report_text = f'{clean(reported.get("decision"))} · {clean(reported.get("source"))}'
-        prior = tuple(
-            (clean(item.get('command'), full=True) or 'unknown', clean(item.get('result'), full=True) or 'unknown')
-            for item in display.get('previous', ())
-        )
-        context = review_menu.Context(
-            client={'codex': 'Codex', 'claude': 'Claude Code', 'pi': 'Pi', 'approval': 'Approval'}.get(
-                source, clean(source) or 'unknown'
-            ),
-            host=clean(host) or 'unknown',
-            repo=clean(report['project'] if report else request.get('project')) or 'unknown',
-            branch=clean(scope.get('branch') or request.get('branch')) or 'unknown',
-            cwd=clean(request.get('cwd'), full=True) or 'unknown',
-            time=clean(request.get('time') or request.get('timestamp')) or 'unknown',
-            task=clean(display.get('task'), full=True) or 'unknown',
-            history=prior,
-            effect=clean(display.get('effect'), full=True),
-        )
-        if isinstance(prediction, str):
-            prediction = Prediction(prediction)
-        model, score = (prediction or Prediction('unknown')).display()
-        return context, review_menu.CaseDisplay(
-            case_id,
-            clean(request.get('description'), full=True),
-            clean(request.get('command'), full=True) or 'unknown',
-            report_text,
-            model,
-            score,
-        )
+        return case_display(self.conn, case_id, prediction)
 
     def saved_predictions(self, model: str) -> dict[str, Prediction]:
         predictions = {}
@@ -269,6 +227,21 @@ class Batch:
         if self.position >= len(self.ids):
             print('No saved practice cases left to tag.')
             return
+        data, answers, notes, skipped = self.review_data(predictions)
+        review_menu.run_saved(
+            data,
+            start=self.position,
+            answers=answers,
+            notes=notes,
+            skipped=skipped,
+            save=self.save,
+            move=self.move,
+            undo=self.undo,
+            practice_batch=self,
+            predictions=predictions,
+        )
+
+    def review_data(self, predictions: Mapping[str, str | Prediction]):
         entries = [self._case(case_id, predictions.get(case_id)) for case_id in self.ids]
         contexts, displays = zip(*entries, strict=True)
         answers = {
@@ -293,15 +266,53 @@ class Batch:
         eligible = practice_sample.candidates(self.conn)
         names = {f'{clean(case.tool) or "unknown"} / {clean(case.host)}' for case in eligible}
         summary = f'{len(self.ids)} selected; eligible ' + ', '.join(sorted(names))
-        review_menu.run_saved(
-            review_menu.SavedData(
-                displays, contexts, highlights=highlights, highlight_spans=highlight_spans, sample_summary=summary
-            ),
-            start=self.position,
-            answers=answers,
-            notes=notes,
-            skipped=skipped,
-            save=self.save,
-            move=self.move,
-            undo=self.undo,
+        data = review_menu.SavedData(
+            displays, contexts, highlights=highlights, highlight_spans=highlight_spans, sample_summary=summary
         )
+        return data, answers, notes, skipped
+
+
+def case_display(conn: Connection, case_id: str, prediction: str | Prediction | None):
+    row = conn.execute(
+        'select origin, host, source, native_session, native_id, evidence from practice_cases where id=%s',
+        (case_id,),
+    ).fetchone()
+    if row is None:
+        raise TagError('a saved practice case is missing')
+    origin, host, source, session, native_id, evidence = row
+    request = evidence.get('input', {}) if origin == 'archive' else evidence
+    scope = evidence.get('scope', {})
+    display = evidence.get('display', {})
+    report = practice_cases.linked_report(conn, host, source, session, native_id, evidence)
+    reported = report['reported_decision'] if report else None
+    report_text = 'Unknown'
+    if isinstance(reported, dict):
+        report_text = f'{clean(reported.get("decision"))} · {clean(reported.get("source"))}'
+    prior = tuple(
+        (clean(item.get('command'), full=True) or 'unknown', clean(item.get('result'), full=True) or 'unknown')
+        for item in display.get('previous', ())
+    )
+    context = review_menu.Context(
+        client={'codex': 'Codex', 'claude': 'Claude Code', 'pi': 'Pi', 'approval': 'Approval'}.get(
+            source, clean(source) or 'unknown'
+        ),
+        host=clean(host) or 'unknown',
+        repo=clean(report['project'] if report else request.get('project')) or 'unknown',
+        branch=clean(scope.get('branch') or request.get('branch')) or 'unknown',
+        cwd=clean(request.get('cwd'), full=True) or 'unknown',
+        time=clean(request.get('time') or request.get('timestamp')) or 'unknown',
+        task=clean(display.get('task'), full=True) or 'unknown',
+        history=prior,
+        effect=clean(display.get('effect'), full=True),
+    )
+    if isinstance(prediction, str):
+        prediction = Prediction(prediction)
+    model, score = (prediction or Prediction('unknown')).display()
+    return context, review_menu.CaseDisplay(
+        case_id,
+        clean(request.get('description'), full=True),
+        clean(request.get('command'), full=True) or 'unknown',
+        report_text,
+        model,
+        score,
+    )
