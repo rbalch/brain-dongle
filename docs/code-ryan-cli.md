@@ -425,3 +425,19 @@ predictions. Missing, stale, abstaining and failed results are not answers.
 For aggregate inspection, use `select count(*) from practice_prompts;` and
 `select count(*) from practice_predictions;`. These tables are separate from
 live policies and grants.
+
+Compare two saved versions on the latest current tags, or reopen a saved run:
+
+```sh
+bdongle lab compare OLD_VERSION NEW_VERSION --limit 20
+bdongle lab compare --show RUN_ID
+```
+
+The run freezes its tags and evidence before calling the model. Reopening it
+makes no model calls. A stale mark means the current tag or evidence changed;
+the saved counts still use the original snapshot. The table starts with changed
+answers. Press `d` for all cases, use arrows to select a row, Enter for details,
+`?` for help, Escape to go back and `q` to quit. Redirected output gives a text
+report. Both error counts use cases where both versions answered. Errors, skipped inputs and abstentions appear separately. A `!` marks a new
+unwanted allow, and `*` marks a stale case. This selected practice sample may include cases
+used to edit the prompt and cannot measure general accuracy.

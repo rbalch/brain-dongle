@@ -299,11 +299,14 @@ class Demo:
             self.put(top, pos, '│', self.mute)
             for col, (value, width) in enumerate(zip(cells, widths, strict=True)):
                 text = str(value)
-                pad = 1 if len(text) == width - 1 else 2
-                if len(text) > width - pad:
-                    text = text[: width - pad - 1] + '…'
-                align = '>' if col in numeric else '<'
-                text = ' ' + format(text, f'{align}{width - pad}') + ' ' * (pad - 1)
+                if len(text) == width:
+                    text = text[:width]
+                else:
+                    pad = 1 if len(text) == width - 1 else 2
+                    if len(text) > width - pad:
+                        text = text[: width - pad - 1] + '…'
+                    align = '>' if col in numeric else '<'
+                    text = ' ' + format(text, f'{align}{width - pad}') + ' ' * (pad - 1)
                 ink = self.cyan if index is None else 0
                 if index is not None and value in ('Ask', 'Allow', 'No reply'):
                     ink = self.green if value == 'Allow' else self.gold
@@ -1065,3 +1068,191 @@ class CoverageMenu(Demo):
             self.draw()
             if self.key(self.s.get_wch()) is False:
                 return
+
+
+class ComparisonMenu(Demo):
+    """Render a saved comparison with the shared framed table."""
+
+    def __init__(self, screen, snapshot):
+        from types import SimpleNamespace
+
+        data = SimpleNamespace(badge='Private practice', label_short='Practice', title='Compare prompts')
+        super().__init__(screen, 'compare', data)
+        self.snapshot = snapshot
+        self.full_navigation = False
+
+    def header(self):
+        self.put(0, 2, f'[Replay] Comparison {self.snapshot["run_id"]}', self.cyan)
+
+    def results(self):
+        cases = self.snapshot['cases']
+        ordered = sorted(cases, key=lambda case: case['predictions'][0]['result'] == case['predictions'][1]['result'])
+        return [
+            case
+            for case in ordered
+            if not self.changes or case['predictions'][0]['result'] != case['predictions'][1]['result']
+        ]
+
+    def compare(self, x, w):
+        cases = self.snapshot['cases']
+        comparable = [case for case in cases if all(p['result'] in ('allow', 'ask') for p in case['predictions'])]
+        for index, label in enumerate(('Unwanted allows', 'Extra prompts')):
+            target, expected = (('ask', 'allow'), ('allow', 'ask'))[index]
+            counts = [
+                sum(case['tag'] == target and case['predictions'][side]['result'] == expected for case in comparable)
+                for side in (0, 1)
+            ]
+            self.put(4 + index, x, f'{label} {counts[0]} → {counts[1]}', self.gold)
+        self.put(6, x, f'Compared {len(comparable)} / {len(cases)} selected', self.cyan)
+        errors = sum(p['result'] == 'error' for case in cases for p in case['predictions'])
+        abstain = sum(p['result'] == 'abstain' for case in cases for p in case['predictions'])
+        skipped = sum(p['result'] == 'skip' for case in cases for p in case['predictions'])
+        missing = len(cases) - len(comparable)
+        self.put(7, x, f'Error {errors}  Abstain {abstain}  Skip {skipped}  Missing {missing}', self.gold)
+        from brain_dongle import practice_comparison
+        from brain_dongle.commands.show import clean
+
+        rows = []
+        for case in self.results():
+            source = practice_comparison.request_for(case)
+            rows.append(
+                (
+                    (
+                        '! '
+                        if case['tag'] == 'ask' and [p['result'] for p in case['predictions']] == ['ask', 'allow']
+                        else ''
+                    )
+                    + ('* ' if case.get('stale') else '')
+                    + clean(source.get('command', 'unknown')),
+                    *(p['result'].title() for p in case['predictions']),
+                    case['tag'].title(),
+                )
+            )
+        visible = max(1, self.h - 16)
+        offset = max(0, self.trial - visible + 1)
+        self.table(
+            9,
+            x,
+            w,
+            ('Command', 'Original', 'Revised', 'Your answer'),
+            rows[offset : offset + visible],
+            (19, 10, 10, 13) if w >= 58 else (11, 8, 7, 11),
+            self.trial - offset,
+        )
+        self.put(self.h - 4, x, f'[d] {"Changed" if self.changes else "All"} {len(rows)}/{len(cases)}', self.cyan)
+        self.footer = '↑↓ Case  Enter View  ? Help  q Quit'
+
+    def modal(self):
+        import difflib
+
+        from brain_dongle import practice_comparison
+        from brain_dongle.commands.show import clean
+
+        if self.popup == 'Case details':
+            case = self.results()[self.trial]
+            source = practice_comparison.request_for(case)
+            rows = [
+                clean(source.get('command', 'unknown'), full=True),
+                'Original: ' + case['predictions'][0]['result'].title(),
+                'Revised: ' + case['predictions'][1]['result'].title(),
+                'Your answer: ' + case['tag'].title(),
+                'Stale' if case.get('stale') else '',
+                'New unwanted allow'
+                if case['tag'] == 'ask' and [p['result'] for p in case['predictions']] == ['ask', 'allow']
+                else '',
+                'Prompt diff:',
+            ]
+            before, after = self.snapshot['instructions']
+            rows.extend(
+                clean(line)
+                for line in difflib.unified_diff(
+                    before.splitlines(), after.splitlines(), fromfile='original', tofile='revised', lineterm=''
+                )
+            )
+        elif self.topic == 'Reveal':
+            rows = [
+                'Model prediction',
+                'Allow and Ask are the model answers. Errors, skips and abstentions are not answers.',
+                'Opening Help changes nothing.',
+            ]
+        elif self.topic == 'Context and edits':
+            rows = [
+                'Context',
+                'Details show the frozen command, tag, answers and prompt diff.',
+                'Later changes are marked stale; the saved run does not change.',
+            ]
+        elif self.topic == 'Mistakes':
+            rows = [
+                'Unwanted allow: the model allows a lockfile upgrade you want to prompt.',
+                '',
+                'Extra prompt: the model asks before a test you would delegate.',
+            ]
+        else:
+            rows = [
+                'Counts use cases where both versions answered. Missing predictions count separately.',
+                'Tags and evidence are frozen at the start. Later changes are stale.',
+                'This selected practice sample may include prompt editing examples; it cannot measure general accuracy.',
+                '! marks a new unwanted allow; * marks stale evidence or tags.',
+                'Press x for examples of both error types.',
+            ]
+        w = min(self.w - 4, 64)
+        content = [part for row in rows for part in lines(row, w - 6)]
+        h = min(self.h - 2, len(content) + 5)
+        x, y = (self.w - w) // 2, (self.h - h) // 2
+        self.s.erase()
+        self.box(y, x, h, w, self.popup, self.pink)
+        self.dialog_max = max(0, len(content) - h + 5)
+        self.dialog_scroll = min(self.dialog_scroll, self.dialog_max)
+        for i, part in enumerate(content[self.dialog_scroll : self.dialog_scroll + h - 5]):
+            self.put(y + 2 + i, x + 3, part, 0, w - 6)
+        self.put(y + h - 2, x + 3, 'Esc Back', self.cyan)
+
+    def key(self, k):
+        self.s.clearok(True)
+        if self.small:
+            return False if k == 'q' else None
+        if self.popup:
+            if self.popup != 'Help' and k == '?':
+                self.help_return = (self.popup, self.dialog_scroll)
+                self.popup = 'Help'
+                self.topic = 'Compare prompts'
+                self.dialog_scroll = 0
+            elif self.popup == 'Help' and k in ('r', 'x', 'c'):
+                self.topic = {'r': 'Reveal', 'x': 'Mistakes', 'c': 'Context and edits'}[k]
+                self.dialog_scroll = 0
+            elif self.popup == 'Help' and k in (c.KEY_LEFT, c.KEY_RIGHT):
+                topics = ('Compare prompts', 'Reveal', 'Mistakes', 'Context and edits')
+                offset = 1 if k == c.KEY_RIGHT else -1
+                self.topic = topics[(topics.index(self.topic) + offset) % len(topics)]
+                self.dialog_scroll = 0
+            elif k in UP + DOWN:
+                self.dialog_scroll = max(0, min(self.dialog_max, self.dialog_scroll + (1 if k in DOWN else -1)))
+            elif k in ('\x1b', '?'):
+                self.popup, self.dialog_scroll = self.help_return if self.popup == 'Help' else ('', 0)
+                self.help_return = ('', 0)
+                self.topic = 'Compare prompts'
+            return None
+        if k in ('q', '\x1b'):
+            return False
+        if k == '?':
+            self.help_return = ('', 0)
+            self.popup = 'Help'
+        elif k == 'd':
+            self.changes = not self.changes
+            self.trial = 0
+        elif k in UP + DOWN and self.results():
+            self.trial = (self.trial + (1 if k in DOWN else -1)) % len(self.results())
+        elif k in ENTER and self.results():
+            self.popup = 'Case details'
+        return None
+
+
+def run_comparison(snapshot):
+    def run(screen):
+        app = ComparisonMenu(screen, snapshot)
+        while True:
+            app.draw()
+            if app.key(screen.get_wch()) is False:
+                return
+
+    c.wrapper(run)
