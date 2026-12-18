@@ -15,6 +15,9 @@ def lines(s, width):
 
 
 class Demo:
+    coverage_footer = '↑↓ Pick  Enter View  Esc [1]  ? Help  q Quit'
+    help_footer = '←→ Topics   Esc Back'
+
     def __init__(self, screen, start, data):
         self.data = data
         self.s = screen
@@ -281,11 +284,16 @@ class Demo:
 
     def coverage(self, x, w):
         wide = w >= 64
-        calls = sum(row[2] for row in self.data.coverage if row[3] is not None)
-        known = sum(row[3] or 0 for row in self.data.coverage)
-        total = f'{calls} tool calls   ·   {known} reviewer reports' if wide else f'{calls} calls · {known} known'
-        self.put(4, x, 'Collection  ·  24h', B)
+        items = self.data.coverage
+        calls = sum(row[2] or 0 for row in items if row[1].lower() != 'atuin')
+        known = sum(row[3] or 0 for row in items)
+        title = getattr(self.data, 'coverage_title', 'Collection  ·  24h')
+        total = f'{calls} tool calls   ·   {known} known decisions' if wide else f'{calls} calls · {known} known'
+        self.put(4, x, title, B)
         self.put(4, x + w - len(total), total, self.cyan)
+        if not items:
+            self.put(6, x, 'No configured or observed hosts.', self.mute)
+            return
         headers = (
             ('Host', 'Source', 'Tool calls', 'Known decisions', 'Last seen')
             if wide
@@ -295,20 +303,23 @@ class Demo:
             (
                 host,
                 tool,
-                calls if known is not None else '—',
-                known if known is not None else '—',
+                count if count is not None and tool.lower() != 'atuin' else '—',
+                decisions if decisions is not None else '—',
                 last if wide else last.removesuffix(' ago'),
             )
-            for host, tool, calls, known, last, _ in self.data.coverage
+            for host, tool, count, decisions, last, _ in items
         ]
+        top = 6 if self.h >= 23 else 5
+        visible = self.h - top - 7
+        offset = max(0, self.source - visible + 1)
         bottom = self.table(
-            6 if self.h >= 23 else 5,
+            top,
             x,
             w,
             headers,
-            rows,
-            (10, 10, 12, 17, 11) if wide else (9, 8, 7, 7, 6),
-            self.source,
+            rows[offset : offset + visible],
+            (10, 13, 12, 17, 15) if w >= 73 else (10, 10, 12, 17, 11) if wide else (9, 8, 7, 7, 6),
+            self.source - offset,
             numeric=(2, 3, 4),
         )
         if bottom < self.h - 5:
@@ -318,10 +329,9 @@ class Demo:
                 'Known decisions count reviewer reports.' if wide else 'Known = reviewer reports',
                 self.mute,
             )
-        _, _, calls, known, _, detail = self.data.coverage[self.source]
-        hint = f'{calls} shell entries · no approval data' if known is None else detail
-        self.put(self.h - 4, x, hint, self.gold)
-        self.footer = '↑↓ Pick  Enter View  Esc [1]  ? Help  q Quit'
+        detail = items[self.source][-1]
+        self.put(self.h - 4, x, detail.splitlines()[0], self.gold)
+        self.footer = self.coverage_footer
 
     def results(self):
         return [r for r in self.data.trials if not self.changes or r[2][0] != r[2][self.variant]]
@@ -501,7 +511,7 @@ class Demo:
             foot = 'x  Mistakes   3  Replay   Esc  Back'
         elif name == 'Help':
             rows = self.data.help[self.topic]
-            foot = '←→ Topics   Esc Back'
+            foot = self.help_footer
         content = [part for row in rows for part in lines(row, w - 6)]
         h = min(len(content) + 5, self.h - 2)
         x, y = (self.w - w) // 2, (self.h - h) // 2
@@ -514,7 +524,8 @@ class Demo:
         self.dialog_max = max(0, len(content) - h + 5)
         self.dialog_scroll = min(self.dialog_scroll, self.dialog_max)
         if name == 'Help' and self.dialog_max:
-            foot = f'←→ Topics  ↑↓ Scroll {self.dialog_scroll + 1}/{self.dialog_max + 1}  Esc Back'
+            page = f'↑↓ Scroll {self.dialog_scroll + 1}/{self.dialog_max + 1}'
+            foot = self.help_footer.replace('Esc Back', f'{page}  Esc Back')
         for i, part in enumerate(content[self.dialog_scroll : self.dialog_scroll + h - 5]):
             style = B if i == 0 else 0
             if name == 'Help' and part.startswith('['):
@@ -715,3 +726,42 @@ class Demo:
                 self.tag(selected, pick)
                 self.feed = min(len(self.data.cases) - 1, self.feed + 1)
                 return ('tag', selected, pick)
+
+
+class CoverageMenu(Demo):
+    """Use the shared table and dialogs at the standalone coverage entry point."""
+
+    def header(self):
+        if self.data.coverage:
+            super().header()
+
+    def navigation(self, x, w):
+        self.put(2, x, 'Check sources', B)
+
+    def key(self, k):
+        if k in (*ENTER, '?', '\x1b'):
+            self.s.clear()
+        if self.small or self.popup:
+            if k in ('v', '0', '1', '2', '3', '4', 'r', 'x', 'c', c.KEY_LEFT, c.KEY_RIGHT):
+                return
+            return super().key(k)
+        if k in ('q', '\x1b'):
+            return False
+        if k in UP + DOWN and self.data.coverage:
+            step = 1 if k in DOWN else -1
+            self.source = (self.source + step) % len(self.data.coverage)
+        elif k in ENTER and self.data.coverage:
+            self.popup = 'Evidence'
+            self.dialog_scroll = 0
+        elif k == '?':
+            return super().key(k)
+
+    coverage_footer = '↑↓ Pick  Enter View  ? Help  q Quit'
+    help_footer = 'Esc Back'
+
+    def run(self):
+        self.footer = self.coverage_footer
+        while True:
+            self.draw()
+            if self.key(self.s.get_wch()) is False:
+                return
