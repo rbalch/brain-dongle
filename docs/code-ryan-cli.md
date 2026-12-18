@@ -328,3 +328,11 @@ The receiver checks the peer ID, address and route and binds the connection to
 `tailscale0`. Doctor reports a blocked route when verification fails. Other
 transports continue to work without this setting. Live approval still needs project trust, click evidence, a supported client and an active policy.
 The current Codex adapter does not provide the required proof, so requests stay manual.
+
+### Synthetic terminal demo
+
+Run `make demo` to try all four screens without live data. Start on a specific
+screen with `make demo-review`, `make demo-coverage`, `make demo-compare`, or
+`make demo-feed`. The examples and answers stay in memory. To add a scene,
+add its synthetic data and rendering to `scripts/demo.py`, then add it to the
+screen navigation and tests.
