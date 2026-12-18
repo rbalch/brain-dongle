@@ -7,3 +7,8 @@ date: '2026-12-17'
   Keep the demo runnable with a short make command so he can try later
   changes the same way. Ryan asked for this during the second live run
   on 2026-12-17.
+  After trying the demo on 2026-12-18, Ryan wanted a visible hotkey
+  legend and help that explains what each action means with examples.
+  Leave space between fields. Use borders and aligned columns for tables.
+  Show which host, branch and folder a request came from before asking
+  him to judge it.
