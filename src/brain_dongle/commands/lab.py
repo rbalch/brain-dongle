@@ -17,6 +17,7 @@ from brain_dongle import (
     practice_coverage,
     practice_prompts,
     practice_tags,
+    practice_watch,
     review_menu,
 )
 from brain_dongle.commands.show import clean
@@ -79,6 +80,9 @@ def show(args: argparse.Namespace) -> int:
 def register(subparsers: Any) -> None:
     parser = subparsers.add_parser('lab', help='private practice and evidence coverage')
     commands = parser.add_subparsers(dest='lab_command')
+    watch_parser = commands.add_parser('watch', help='follow practice cases')
+    watch_parser.add_argument('--prompt', type=int)
+    watch_parser.set_defaults(handler=watch)
     collect_parser = commands.add_parser('collect', help='collect saved requests')
     collect_parser.add_argument('--dry-run', action='store_true')
     collect_parser.set_defaults(handler=collect)
@@ -201,3 +205,26 @@ def comparison_report(run, snapshot):
         print(
             f'{clean(case["id"])} {clean(source.get("command", "unknown"))} | {answers[0]} | {answers[1]} | {case["tag"]}{flags}'
         )
+
+
+def watch(args: argparse.Namespace) -> int:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print('bdongle lab watch needs an interactive terminal', file=sys.stderr)
+        return 1
+    cfg = config.load()
+    try:
+        with db.connect(cfg.database_url, connect_timeout=2) as conn:
+            row = conn.execute(
+                'select id from practice_prompts where (%s::integer is null or id=%s) order by id desc limit 1',
+                (args.prompt, args.prompt),
+            ).fetchone()
+        if row is None:
+            print('No saved practice prompt; start with bdongle lab prompt.', file=sys.stderr)
+            return 1
+        practice_watch.run(cfg, row[0])
+    except KeyboardInterrupt:
+        return 130
+    except (psycopg.Error, curses.error, OSError, ValueError) as exc:
+        print(f'bdongle lab watch: {exc}', file=sys.stderr)
+        return 1
+    return 0

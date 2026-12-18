@@ -87,13 +87,14 @@ def show(conn: Connection, edit: bool = False) -> bool:
     return True
 
 
-def predict(conn: Connection, cfg, case_id: str, prompt_id: int, retry: bool) -> bool:
+def predict(conn: Connection, cfg, case_id: str, prompt_id: int, retry: bool, *, quiet: bool = False) -> bool:
     case = conn.execute(
         'select origin, host, evidence, fingerprint from practice_cases where id=%s', (case_id,)
     ).fetchone()
     prompt = conn.execute('select instruction from practice_prompts where id=%s', (prompt_id,)).fetchone()
     if case is None or prompt is None:
-        print('Unknown case or prompt')
+        if not quiet:
+            print('Unknown case or prompt')
         return False
     fingerprint = case[3]
     previous = conn.execute(
@@ -102,10 +103,12 @@ def predict(conn: Connection, cfg, case_id: str, prompt_id: int, retry: bool) ->
         (case_id, fingerprint, cfg.decision_model, prompt_id),
     ).fetchone()
     if previous and not (previous[0] == 'error' and retry):
-        print(f'Version {prompt_id} {previous[0]} P(Allow) {previous[1]} latency {previous[2]:.0f}ms')
+        if not quiet:
+            print(f'Version {prompt_id} {previous[0]} P(Allow) {previous[1]} latency {previous[2]:.0f}ms')
         return previous[0] != 'error'
     result, probability, latency = infer_frozen(conn, cfg, case_id, prompt_id, prompt[0], case)
-    print(f'Version {prompt_id} {result} P(Allow) {probability} latency {latency:.0f}ms')
+    if not quiet:
+        print(f'Version {prompt_id} {result} P(Allow) {probability} latency {latency:.0f}ms')
     return result != 'error'
 
 
@@ -116,7 +119,11 @@ def infer_frozen(conn, cfg, case_id, prompt_id, instruction, case):
     from brain_dongle import approval_gate, decision_scores, systemone
 
     origin, host, evidence, fingerprint = case
+    if not isinstance(evidence, dict):
+        evidence = {}
     request = evidence.get('input', {}) if origin == 'archive' else evidence
+    if not isinstance(request, dict):
+        request = {}
     fields = {
         key: request[key]
         for key in ('command', 'description', 'cwd', 'time', 'tool', 'project', 'branch')

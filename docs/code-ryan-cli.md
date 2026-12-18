@@ -441,3 +441,16 @@ answers. Press `d` for all cases, use arrows to select a row, Enter for details,
 report. Both error counts use cases where both versions answered. Errors, skipped inputs and abstentions appear separately. A `!` marks a new
 unwanted allow, and `*` marks a stale case. This selected practice sample may include cases
 used to edit the prompt and cannot measure general accuracy.
+
+### Follow practice requests
+
+Run `bdongle lab watch` in a separate terminal, or add `--prompt VERSION` to
+select a saved prompt. The feed reads the 20 most recent cases every five
+seconds. Transcripts appear after ingest and `bdongle lab collect`; press `c`
+to collect saved observations on demand. Collection does not run on a timer.
+
+Use arrows to select, Enter for details, `g` to predict one selected case,
+`a` or `p` to tag Allow or Ask, `s` to skip, `e` to add a reason, and `u` to
+undo. Press `n` for new arrivals, `?` for help and `q` to quit. Predictions
+and tags are private practice and do not change live permissions. Prediction
+and collection can take time; the feed remains usable while they run.
