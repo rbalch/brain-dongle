@@ -17,8 +17,7 @@ from brain_dongle import (
     practice_coverage,
     practice_prompts,
     practice_tags,
-    practice_watch,
-    review_menu,
+    practice_views,
 )
 from brain_dongle.commands.show import clean
 
@@ -168,7 +167,7 @@ def compare(args: argparse.Namespace) -> int:
             for case in snapshot['cases']:
                 case['stale'] = practice_comparison.stale(conn, case)
         if sys.stdin.isatty() and sys.stdout.isatty():
-            review_menu.run_comparison(snapshot)
+            practice_views.run(cfg, 2, snapshot=snapshot)
         else:
             comparison_report(run, snapshot)
     except ValueError as exc:
@@ -218,10 +217,10 @@ def watch(args: argparse.Namespace) -> int:
                 'select id from practice_prompts where (%s::integer is null or id=%s) order by id desc limit 1',
                 (args.prompt, args.prompt),
             ).fetchone()
-        if row is None:
-            print('No saved practice prompt; start with bdongle lab prompt.', file=sys.stderr)
+        if row is None and args.prompt is not None:
+            print('Unknown practice prompt.', file=sys.stderr)
             return 1
-        practice_watch.run(cfg, row[0])
+        practice_views.run(cfg, 3, prompt_id=row[0] if row else None)
     except KeyboardInterrupt:
         return 130
     except (psycopg.Error, curses.error, OSError, ValueError) as exc:

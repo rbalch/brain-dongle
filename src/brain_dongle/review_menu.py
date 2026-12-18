@@ -1020,7 +1020,15 @@ def run_saved(
     save: Callable[[int, int, str | None, int], None],
     move: Callable[[int], bool | None],
     undo: Callable[[], tuple[int, int | None, str | None] | None] | None = None,
+    practice_batch=None,
+    predictions=None,
 ) -> None:
+    if practice_batch is not None:
+        from brain_dongle import config, practice_views
+
+        practice_views.run(config.load(), 0, batch=practice_batch, predictions=predictions)
+        return
+
     def run(screen):
         app = SavedReview(screen, data, start, answers, notes, skipped, save, move, undo)
         while True:
@@ -1045,6 +1053,8 @@ class CoverageMenu(Demo):
         if k in (*ENTER, '?', '\x1b'):
             self.s.clear()
         if self.small or self.popup:
+            if self.popup == 'Help':
+                return super().key(k)
             if k in ('v', '0', '1', '2', '3', '4', 'r', 'x', 'c', c.KEY_LEFT, c.KEY_RIGHT):
                 return
             return super().key(k)
@@ -1060,7 +1070,7 @@ class CoverageMenu(Demo):
             return super().key(k)
 
     coverage_footer = '↑↓ Pick  Enter View  ? Help  q Quit'
-    help_footer = 'Esc Back'
+    help_footer = '←→ Topics   Esc Back'
 
     def run(self):
         self.footer = self.coverage_footer

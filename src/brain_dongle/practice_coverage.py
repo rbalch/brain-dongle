@@ -1,7 +1,6 @@
 """Read-only coverage of the archive and approval feeds."""
 
 import argparse
-import curses
 import json
 import os
 import sys
@@ -13,7 +12,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from brain_dongle import alert, clicks, config, db
-from brain_dongle.review_menu import CoverageMenu
+from brain_dongle.review_menu import PRACTICE_HELP, CoverageMenu
 
 SOURCES = {'claude': 'Claude Code', 'codex': 'Codex', 'pi': 'Pi', 'atuin': 'atuin'}
 OUTCOMES = ('ok', 'error', 'denied', 'interrupted', 'unknown')
@@ -361,7 +360,7 @@ def render(value: dict[str, Any]) -> list[str]:
     return out
 
 
-def _tty(screen, value: dict) -> None:
+def menu_data(value: dict) -> SimpleNamespace:
     rows = []
     for host in value['hosts']:
         attempt = (host['last_attempt'] or {}).get('status', 'unknown')
@@ -403,14 +402,20 @@ def _tty(screen, value: dict) -> None:
         'Shell history counts atuin entries. It cannot tell you whether anyone approved a call.',
         'Pick a row with the arrows. Enter opens evidence. Esc returns to the table.',
     ]
-    data = SimpleNamespace(
+    return SimpleNamespace(
         coverage=rows,
         badge='LAB',
         label_short='LAB',
         coverage_title=f'Window · {value["days"]}d',
-        help={'Check sources': help_lines},
+        help={
+            'Check sources': help_lines,
+            **{key: PRACTICE_HELP[key] for key in ('Reveal', 'Mistakes', 'Context and edits')},
+        },
     )
-    CoverageMenu(screen, 'coverage', data).run()
+
+
+def _tty(screen, value: dict) -> None:
+    CoverageMenu(screen, 'coverage', menu_data(value)).run()
 
 
 def run(args: argparse.Namespace) -> int:
@@ -420,7 +425,9 @@ def run(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(value, sort_keys=True))
     elif sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get('TERM', 'dumb') != 'dumb':
-        curses.wrapper(_tty, value)
+        from brain_dongle import practice_views
+
+        practice_views.run(cfg, 1, days=args.days)
     else:
         print('\n'.join(render(value)))
     return 0
