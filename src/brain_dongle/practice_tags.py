@@ -1,5 +1,6 @@
 """Store private delegation tags and their frozen review position."""
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -8,7 +9,7 @@ from uuid import uuid4
 from psycopg import Connection
 from psycopg.rows import dict_row
 
-from brain_dongle import practice_cases, review_menu
+from brain_dongle import practice_cases, practice_sample, review_menu
 from brain_dongle.commands.show import clean
 
 ANSWERS = ('allow', 'ask')
@@ -61,7 +62,7 @@ def _latest(conn: Connection, case_id: str) -> Revision:
 
 
 class Batch:
-    def __init__(self, conn: Connection, *, resume: bool, limit: int):
+    def __init__(self, conn: Connection, *, resume: bool, limit: int, sample: str = 'varied'):
         self.conn = conn
         if resume:
             row = conn.execute(
@@ -72,18 +73,21 @@ class Batch:
             self.id, self.ids, self.position, self.generation, skipped = row
         else:
             self.id = uuid4()
-            self.ids = [
-                row[0]
-                for row in conn.execute(
-                    """
-                    select c.id from practice_cases c
-                    where (select t.answer from practice_tags t where t.case_id=c.id
-                           order by t.revision desc limit 1) is null
-                    order by c.created_at desc, c.id limit %s
-                    """,
-                    (limit,),
-                )
-            ]
+            if sample == 'recent':
+                self.ids = [
+                    row[0]
+                    for row in conn.execute(
+                        """
+                        select c.id from practice_cases c
+                        where (select t.answer from practice_tags t where t.case_id=c.id
+                               order by t.revision desc limit 1) is null
+                        order by c.created_at desc, c.id limit %s
+                        """,
+                        (limit,),
+                    )
+                ]
+            else:
+                self.ids = practice_sample.select(conn, limit)
             self.position = self.generation = 0
             skipped = []
             conn.execute(
@@ -245,8 +249,27 @@ class Batch:
         }
         notes = {i: revision.reason for i, revision in enumerate(self.revisions) if revision.reason is not None}
         skipped = {i for i, case_id in enumerate(self.ids) if case_id in self.skipped}
+        highlights = {}
+        highlight_spans = {}
+        saved = {case.id: case for case in practice_sample.candidates(self.conn, eligible=False, deduplicate=False)}
+        if len(self.ids) > 1 and self.ids[0] in saved and self.ids[1] in saved:
+            first, second = saved[self.ids[0]], saved[self.ids[1]]
+            if first.scope is not None and first.scope == second.scope:
+                flag = practice_sample.changed_flag(first.command, second.command)
+                if flag:
+                    highlights[1] = flag
+                    left = list(re.finditer(r'\S+', first.command))
+                    right = list(re.finditer(r'\S+', second.command))
+                    highlight_spans[1] = next(
+                        b.span() for a, b in zip(left, right, strict=True) if a.group() != b.group()
+                    )
+        eligible = practice_sample.candidates(self.conn)
+        names = {f'{clean(case.tool) or "unknown"} / {clean(case.host)}' for case in eligible}
+        summary = f'{len(self.ids)} selected; eligible ' + ', '.join(sorted(names))
         review_menu.run_saved(
-            review_menu.SavedData(displays, contexts),
+            review_menu.SavedData(
+                displays, contexts, highlights=highlights, highlight_spans=highlight_spans, sample_summary=summary
+            ),
             start=self.position,
             answers=answers,
             notes=notes,

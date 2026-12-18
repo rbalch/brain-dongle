@@ -291,7 +291,7 @@ def test_help_note_back_and_no_leak(cli_env: CliEnv) -> None:
 
 def test_resume_keeps_frozen_batch(cli_env: CliEnv) -> None:
     seed(cli_env)
-    first = Terminal(cli_env, '--limit', '2')
+    first = Terminal(cli_env, '--sample', 'recent', '--limit', '2')
     try:
         assert 'synthetic-0' in first.read()
         first.step(b'a', 'synthetic-1')
@@ -350,7 +350,7 @@ def test_predictions_and_history(cli_env: CliEnv, capsys) -> None:
 def test_skip_excludes_an_existing_tag_until_retag(cli_env: CliEnv, resume: bool) -> None:
     seed(cli_env)
     predictions = json.dumps({'case-0': 'allow'})
-    terminal = Terminal(cli_env, '--limit', '2', predictions=predictions)
+    terminal = Terminal(cli_env, '--sample', 'recent', '--limit', '2', predictions=predictions)
     try:
         assert 'synthetic-0' in terminal.read()
         terminal.step(b'p', 'synthetic-1')
@@ -384,7 +384,7 @@ def test_stale_and_failed_save_leave_no_partial_changes(cli_env: CliEnv, fresh_s
     cli_env = replace(cli_env, url=schema_url(fresh_schema))
     monkeypatch.setenv('BDONGLE_DATABASE_URL', cli_env.url)
     seed(cli_env)
-    terminal = Terminal(cli_env, '--limit', '2', width=48)
+    terminal = Terminal(cli_env, '--sample', 'recent', '--limit', '2', width=48)
     try:
         initial = terminal.read()
         assert 'synthetic-0' in initial and 'Hotkeys' in initial
