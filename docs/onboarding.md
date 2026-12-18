@@ -1,39 +1,30 @@
 # Observe Codex command approvals
 
-Start from the personal Git checkout you want to use. You still decide each
-permission request. The hook cannot prove who clicked, so click proof and live
-approval remain unavailable.
-
-Run:
+Run this from any directory:
 
 ```sh
 bdongle approvals setup
 ```
 
-Review the host, Git directory, remote, model and proposed edits. The hook can
-capture commands before project trust; commands and descriptions go to the
-receiver and model and may contain secrets. Confirm the changes. Setup keeps
-other hooks, including SessionStart, and creates private backups when needed.
+Review the proposed changes and confirm them. The user-wide hooks send commands
+and descriptions to the receiver and model; these may contain secrets and may
+come from any project, before project trust. Setup keeps other hooks, including
+SessionStart, and makes private backups when needed. It leaves the reviewer
+setting and project trust unchanged. Use `/hooks` in Codex to review and trust
+the hooks.
 
-When prompted, open a fresh Codex session in the same checkout using the
-one-session reviewer override if policy allows:
+Installation finishes without a test. After your next normal permission
+request, run `bdongle approvals setup --status` to check delivery and scoring.
+The status view works outside Git and does not print the captured request.
+A score does not prove that a human approved it.
 
-```sh
-codex -c 'approvals_reviewer="user"'
-```
-
-Use `/hooks` to review and trust both approval hooks. Give Codex the exact
-synthetic prompt shown by setup. It asks for an elevated permission without a
-first sandbox run. Check the UI yourself: report `user` only if you received
-the permission prompt. Report `auto_review` or `unknown` otherwise. A report
-is not proof of a click.
-
-Return to setup and confirm the exact Git scope and observation separately.
-Setup reports capture, the scored case, reviewer and observation readiness.
-A pending result exits nonzero. It keeps private probe state so a retry can
-match the same request. Run `bdongle approvals setup` again after the request
-arrives. A changed enrollment, Git identity or settings starts a new probe.
-Setup does not change an existing live mode.
+To test now, enter a personal Git checkout with an origin and run
+`bdongle approvals setup --verify`. Follow the instructions, one at a time.
+When asked, start a fresh Codex session and use `/hooks`. Give Codex the shown
+synthetic prompt. Setup waits for delivery and scoring; on timeout you can keep
+waiting or finish and retry. Confirm project trust and observation separately
+if you want them. A changed enrollment, project or settings, or a duplicate
+request, requires a fresh test. Setup does not change existing live mode.
 
 ## Diagnosis and retry
 
@@ -57,7 +48,7 @@ more detail. For remote enrollment and advanced telemetry, see the
 Use `bdongle approvals remove --host HOST` to revoke the host and remove its
 project trust. Follow its cleanup instructions for the credential and the two
 approval hooks. Keep unrelated entries, including SessionStart. Remove the private probe sidecar
-next to the credential (`HOST.token.probe.json`, or the custom credential name
-with `.probe.json` appended). If setup changed the root `approvals_reviewer`
+next to the credential (`HOST.token.probe.json` and `HOST.token.global.json`,
+or the custom credential name with those suffixes). If setup changed the root `approvals_reviewer`
 setting, restore its prior value from the private backup as needed. Stop any
 optional telemetry filter and remove its exporter if you enabled it.

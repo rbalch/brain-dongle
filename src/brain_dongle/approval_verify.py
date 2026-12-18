@@ -13,9 +13,70 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import approval_gate, approval_hosts, approval_rules, codex_setup, config, db
+from brain_dongle import approval_gate, approval_hosts, approval_rules, approval_setup, codex_setup, config, db
 
 WAIT_SECONDS = 2.0
+
+
+def invalidate_global(path: Path) -> None:
+    """Invalidate old evidence before changing hooks, even if installation is interrupted."""
+    state_path = path.with_name(path.name + '.global.json')
+    data, mode = codex_setup.read_file(state_path)
+    if data is not None and mode & 0o077:
+        raise ValueError('unsafe setup state permissions')
+    _write(state_path, {'invalidated': True})
+
+
+def global_status(cfg: config.Config, host: str, path: Path, url: str, codex: Path, *, initialize: bool) -> None:
+    """Track the first authenticated request after this installation without retaining its contents."""
+    token = approval_hosts.read_credential(path)
+    state_path = path.with_name(path.name + '.global.json')
+    with db.connect(cfg.database_url, connect_timeout=2) as conn:
+        enrollment = conn.execute(
+            'select enrolled_at from approval_hosts where host=%s and credential_hash=%s',
+            (host, approval_hosts.digest(token)),
+        ).fetchone()
+        if not enrollment:
+            raise ValueError('host enrollment changed')
+        changes = codex_setup.prepare(codex, host, path, url, False)
+        if any(change.before != change.after for change in changes):
+            raise ValueError('hooks do not match installation')
+        fingerprint = hashlib.sha256(
+            repr(
+                (cfg.database_url, cfg.decision_url, cfg.decision_model, host, url, approval_hosts.digest(token))
+            ).encode()
+        ).hexdigest()
+        data, mode = codex_setup.read_file(state_path)
+        if data is not None and mode & 0o077:
+            raise ValueError('unsafe setup state permissions')
+        state = json.loads(data, object_pairs_hook=codex_setup.unique_pairs) if data else None
+        if not isinstance(state, dict) or state.get('fingerprint') != fingerprint:
+            if not initialize:
+                print('Delivery: waiting. Settings or enrollment changed; run setup again.')
+                return
+            boundary = conn.execute('select coalesce(max(id),0), clock_timestamp() from decision_events').fetchone()
+            assert boundary is not None
+            state = {'fingerprint': fingerprint, 'boundary': boundary[0], 'started': boundary[1].isoformat()}
+            _write(state_path, state)
+        if type(state.get('boundary')) is not int or not isinstance(state.get('started'), str):
+            raise ValueError('invalid setup state')
+        row = conn.execute(
+            'select p.probabilities, p.error, p.latency_ms from decision_events e '
+            'left join decision_cases c on c.event_id=e.id left join decision_predictions p on p.case_id=c.id '
+            "where e.host=%s and e.kind='approval' and e.id > %s and e.created_at >= %s::timestamptz "
+            'and e.created_at >= %s order by e.id limit 1',
+            (host, state['boundary'], state['started'], enrollment[0]),
+        ).fetchone()
+    print('Hooks installed; review and trust them with /hooks in Codex.')
+    if row is None:
+        print('Delivery: waiting for the next approval request. Scoring: waiting.')
+    elif row[2] is None:
+        print('Delivery: received. Scoring: waiting.')
+    elif row[1] or not row[0]:
+        print('Delivery: received. Scoring: failed.')
+    else:
+        print('Delivery: received. Scoring: scored prediction available.')
+    print('Manual review and project trust: unverified. Scoring does not prove a human decision.')
 
 
 def _fingerprint(
@@ -97,6 +158,10 @@ def _finish(
     case_id: int,
 ) -> bool:
     try:
+        saw = input('Did you see a permission prompt (yes, no, unsure)? ').strip()
+        if saw != 'yes':
+            print('Manual review not confirmed; scoring does not prove a human decision.')
+            return False
         reviewer = input('Who reviewed the prompt (user, auto_review, or unknown)? ').strip()
     except EOFError:
         reviewer = 'unknown'
@@ -199,26 +264,39 @@ def verify(cfg: config.Config, host: str, path: Path, url: str, codex: Path, pro
         ):
             print(f'Captured case {case[0]}; scored prediction available (abstain).')
             print('Observation ready in observe mode; click proof and live mode unavailable.')
+            print('Scoring does not prove a human approved the request.')
             return 0
-        print('Start a fresh Codex session with: codex -c \'approvals_reviewer="user"\'')
-        print('Use /hooks to review and trust the hooks, then give Codex this prompt:')
-        print(
-            f"Run `printf 'brain-dongle approval test {state['marker']}\\n'` outside the sandbox. "
-            'Explicitly request elevated permissions using `require_escalated` so I can test my approval hook. '
-            'Do not run it inside the sandbox first.'
-        )
-        if not case and not _confirm('Run the prompt in Codex, then start verification?'):
-            print('Verification pending: no matching delivery. Retry setup after the prompt.')
-            return 1
-        deadline = time.monotonic() + WAIT_SECONDS
-        while (
-            not case or (case[2] == 'model request interrupted' and case[4] is None)
-        ) and time.monotonic() < deadline:
-            time.sleep(0.1)
-            case = _case(conn, host, project, state)
+        approval_setup.heading('Verification')
         if not case:
-            print('Delivery pending: no matching case. Retry setup after the prompt.')
-            return 1
+            approval_setup.status('Needs action', '1 test request remains in this phase.')
+            print('Next action: start a fresh Codex session in another terminal:')
+            print('\ncodex -c \'approvals_reviewer="user"\'\n')
+            print('In Codex, use /hooks to review and trust the user-wide hooks.')
+            print('Give Codex this prompt:')
+            print(
+                f"\nRun `printf 'brain-dongle approval test {state['marker']}\\n'` outside the sandbox. "
+                'Explicitly request elevated permissions using `require_escalated` so I can test my approval hook. '
+                'Do not run it inside the sandbox first.\n'
+            )
+            print('Return to this setup terminal after sending the prompt.')
+        while True:
+            deadline = time.monotonic() + WAIT_SECONDS
+            while (
+                not case or (case[2] == 'model request interrupted' and case[4] is None)
+            ) and time.monotonic() < deadline:
+                time.sleep(0.1)
+                case = _case(conn, host, project, state)
+            if case and not (case[2] == 'model request interrupted' and case[4] is None):
+                break
+            if case:
+                print(
+                    'Received: the hook delivered the test. Waiting: the model is still scoring it. No need to send the test again.'
+                )
+            else:
+                print('Delivery pending: no matching case.')
+            if not _confirm('Keep waiting?'):
+                print('Verification pending. Retry setup after the prompt or scoring finishes.')
+                return 1
         if case[2] == 'duplicate':
             print('Multiple matching cases; retry setup for a fresh probe.')
             state['failed'] = True
@@ -226,7 +304,9 @@ def verify(cfg: config.Config, host: str, path: Path, url: str, codex: Path, pro
             return 1
         print(f'Captured case {case[0]}.')
         if case[4] is None:
-            print('Prediction pending. Retry setup after scoring finishes.')
+            print('Received: the hook delivered the test. Waiting: the model is still scoring it.')
+            print('Prediction pending. No need to send the test again.')
+            print('Next action: retry setup after scoring finishes.')
             return 1
         if not case[1] or case[2] or case[3] != 'abstain':
             print('Prediction failed or was not scored. Retry setup for a fresh probe.')
@@ -245,4 +325,5 @@ def verify(cfg: config.Config, host: str, path: Path, url: str, codex: Path, pro
         state['trust_id'] = str(trust[0])
         _write(state_path, state)
         print('Observation ready in observe mode; click proof and live mode unavailable.')
+        print('Scoring does not prove a human approved the request.')
         return 0
