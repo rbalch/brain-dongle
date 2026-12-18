@@ -9,7 +9,7 @@ from uuid import uuid4
 from psycopg import Connection
 from psycopg.rows import dict_row
 
-from brain_dongle import practice_cases, practice_sample, review_menu
+from brain_dongle import practice_cases, practice_prompts, practice_sample, review_menu
 from brain_dongle.commands.show import clean
 
 ANSWERS = ('allow', 'ask')
@@ -24,11 +24,12 @@ class Prediction:
     answer: str
     probability_allow: float | None = None
     confidence: float | None = None
+    version: int | None = None
 
     def display(self) -> tuple[str, str]:
         if self.answer not in ANSWERS:
-            return 'Unknown', ''
-        scores = []
+            return self.answer.title(), f'Version {self.version}' if self.version is not None else ''
+        scores = [f'Version {self.version}'] if self.version is not None else []
         if self.probability_allow is not None:
             scores.append(f'P(Allow) {self.probability_allow:.1%}')
         if self.confidence is not None:
@@ -66,12 +67,16 @@ class Batch:
         self.conn = conn
         if resume:
             row = conn.execute(
-                'select batch_id, case_ids, position, generation, skipped from practice_tag_state'
+                'select batch_id, case_ids, position, generation, skipped, prompt_id from practice_tag_state'
             ).fetchone()
             if row is None:
                 raise TagError('no saved practice review')
-            self.id, self.ids, self.position, self.generation, skipped = row
+            self.id, self.ids, self.position, self.generation, skipped, self.prompt_id = row
         else:
+            practice_prompts.baseline(conn)
+            latest = conn.execute('select id from practice_prompts order by id desc limit 1').fetchone()
+            assert latest is not None
+            self.prompt_id = latest[0]
             self.id = uuid4()
             if sample == 'recent':
                 self.ids = [
@@ -92,11 +97,11 @@ class Batch:
             skipped = []
             conn.execute(
                 """
-                insert into practice_tag_state (batch_id, case_ids, position) values (%s, %s, 0)
+                insert into practice_tag_state (batch_id, case_ids, position, prompt_id) values (%s, %s, 0, %s)
                 on conflict (singleton) do update set batch_id=excluded.batch_id, case_ids=excluded.case_ids,
-                    position=0, generation=0, skipped='{}'
+                    position=0, generation=0, skipped='{}', prompt_id=excluded.prompt_id
                 """,
-                (self.id, self.ids),
+                (self.id, self.ids, self.prompt_id),
             )
         self.skipped: set[str] = set(skipped)
         self.revisions = [_latest(conn, case_id) for case_id in self.ids]
@@ -237,6 +242,28 @@ class Batch:
             model,
             score,
         )
+
+    def saved_predictions(self, model: str) -> dict[str, Prediction]:
+        predictions = {}
+        for case_id in self.ids:
+            row = self.conn.execute(
+                'select p.result, p.probability_allow, p.fingerprint = c.fingerprint '
+                'from practice_cases c left join lateral ('
+                'select * from practice_predictions where case_id=c.id and model=%s and prompt_id=%s '
+                'order by id desc limit 1) p on true where c.id=%s',
+                (model, self.prompt_id, case_id),
+            ).fetchone()
+            if not row or row[0] is None:
+                predictions[case_id] = Prediction('missing', version=self.prompt_id)
+            elif not row[2]:
+                predictions[case_id] = Prediction('stale', version=self.prompt_id)
+            else:
+                result, probability, _ = row
+                confidence = (1 - probability if result == 'ask' else probability) if probability is not None else None
+                predictions[case_id] = Prediction(
+                    result if result != 'error' else 'failed', probability, confidence, self.prompt_id
+                )
+        return predictions
 
     def review(self, predictions: Mapping[str, str | Prediction]) -> None:
         if self.position >= len(self.ids):

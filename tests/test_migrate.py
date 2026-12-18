@@ -15,6 +15,24 @@ TS = 'timestamp with time zone'
 
 # table -> {column: nullable}
 EXPECTED: dict[str, dict[str, bool]] = {
+    'practice_prompts': {
+        'id': False,
+        'parent_id': True,
+        'instruction': False,
+        'content_hash': False,
+        'created_at': False,
+    },
+    'practice_predictions': {
+        'id': False,
+        'case_id': False,
+        'fingerprint': False,
+        'model': False,
+        'prompt_id': False,
+        'probability_allow': True,
+        'result': False,
+        'latency_ms': False,
+        'created_at': False,
+    },
     'practice_tags': {
         'id': False,
         'case_id': False,
@@ -32,6 +50,7 @@ EXPECTED: dict[str, dict[str, bool]] = {
         'position': False,
         'generation': False,
         'skipped': False,
+        'prompt_id': True,
     },
     'decision_advice_inputs': {
         'id': False,
@@ -231,6 +250,24 @@ def test_lesson_outcomes_migration_preserves_legacy_serves(fresh_db: psycopg.Con
 
 
 TYPES: dict[str, dict[str, str]] = {
+    'practice_prompts': {
+        'id': 'bigint',
+        'parent_id': 'bigint',
+        'instruction': 'text',
+        'content_hash': 'text',
+        'created_at': TS,
+    },
+    'practice_predictions': {
+        'id': 'bigint',
+        'case_id': 'text',
+        'fingerprint': 'text',
+        'model': 'text',
+        'prompt_id': 'bigint',
+        'probability_allow': 'double precision',
+        'result': 'text',
+        'latency_ms': 'double precision',
+        'created_at': TS,
+    },
     'practice_tags': {
         'id': 'bigint',
         'case_id': 'text',
@@ -248,6 +285,7 @@ TYPES: dict[str, dict[str, str]] = {
         'position': 'integer',
         'generation': 'bigint',
         'skipped': 'ARRAY',
+        'prompt_id': 'bigint',
     },
     'decision_advice_inputs': {
         'id': 'bigint',
@@ -379,6 +417,7 @@ TYPES: dict[str, dict[str, str]] = {
 }
 
 UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
+    'practice_prompts': {('content_hash',)},
     'practice_tags': {('case_id', 'revision'), ('case_id', 'reverses')},
     'practice_cases': {('origin', 'host', 'source', 'native_session', 'native_id')},
     'decision_advice_inputs': {('fingerprint',)},
@@ -403,6 +442,8 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
+    'practice_prompts': ('id',),
+    'practice_predictions': ('id',),
     'practice_tags': ('id',),
     'practice_tag_state': ('singleton',),
     'practice_cases': ('id',),

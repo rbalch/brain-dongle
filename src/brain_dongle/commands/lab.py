@@ -9,7 +9,7 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import config, db, practice_cases, practice_coverage, practice_tags
+from brain_dongle import config, db, practice_cases, practice_coverage, practice_prompts, practice_tags
 
 
 def collect(args: argparse.Namespace) -> int:
@@ -34,6 +34,10 @@ def show(args: argparse.Namespace) -> int:
         ).fetchone()
         report = None if row is None else practice_cases.linked_report(conn, row[1], row[2], row[3], row[4], row[5])
         tags = practice_tags.history(conn, args.id) if row is not None else []
+        predictions = conn.execute(
+            'select prompt_id, model, result, probability_allow, latency_ms from practice_predictions where case_id=%s order by id',
+            (args.id,),
+        ).fetchall()
         outcomes = conn.execute(
             'select evidence from practice_case_outcomes where case_id=%s order by fingerprint', (args.id,)
         ).fetchall()
@@ -53,6 +57,7 @@ def show(args: argparse.Namespace) -> int:
             'reviewer': report or 'unknown',
             'outcomes': [item[0] for item in outcomes],
             'tags': tags,
+            'predictions': predictions,
         },
         ensure_ascii=True,
         indent=2,
@@ -70,6 +75,14 @@ def register(subparsers: Any) -> None:
     show_parser = commands.add_parser('show', help='show one practice case')
     show_parser.add_argument('id')
     show_parser.set_defaults(handler=show)
+    prompt_parser = commands.add_parser('prompt', help='show or edit private practice instructions')
+    prompt_parser.add_argument('--edit', action='store_true')
+    prompt_parser.set_defaults(handler=prompt)
+    predict_parser = commands.add_parser('predict', help='predict one saved case')
+    predict_parser.add_argument('id')
+    predict_parser.add_argument('--prompt', type=int, required=True)
+    predict_parser.add_argument('--retry', action='store_true')
+    predict_parser.set_defaults(handler=predict)
     practice_coverage.register(commands)
     tag_parser = commands.add_parser('tag', help='tag saved requests in private')
     batch = tag_parser.add_mutually_exclusive_group()
@@ -86,7 +99,9 @@ def tag(args: argparse.Namespace, *, predictions: Mapping[str, str | practice_ta
     try:
         with db.connect(config.load().database_url) as conn:
             batch = practice_tags.Batch(conn, resume=args.resume, limit=args.limit, sample=args.sample)
-            batch.review(predictions or {})
+            batch.review(
+                predictions if predictions is not None else batch.saved_predictions(config.load().decision_model or '')
+            )
     except practice_tags.TagError as exc:
         print(f'bdongle lab tag: {exc}', file=sys.stderr)
         return 1
@@ -103,3 +118,14 @@ def _positive_limit(value: str) -> int:
     if limit < 1:
         raise argparse.ArgumentTypeError('limit must be positive')
     return limit
+
+
+def prompt(args: argparse.Namespace) -> int:
+    with db.connect(config.load().database_url) as conn:
+        return 0 if practice_prompts.show(conn, args.edit) else 1
+
+
+def predict(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with db.connect(cfg.database_url) as conn:
+        return 0 if practice_prompts.predict(conn, cfg, args.id, args.prompt, args.retry) else 1
