@@ -1,10 +1,15 @@
 """Private practice and coverage commands."""
 
 import argparse
+import curses
 import json
+import sys
+from collections.abc import Mapping
 from typing import Any
 
-from brain_dongle import config, db, practice_cases, practice_coverage
+import psycopg
+
+from brain_dongle import config, db, practice_cases, practice_coverage, practice_tags
 
 
 def collect(args: argparse.Namespace) -> int:
@@ -28,6 +33,7 @@ def show(args: argparse.Namespace) -> int:
             'select origin,host,source,native_session,native_id,evidence from practice_cases where id=%s', (args.id,)
         ).fetchone()
         report = None if row is None else practice_cases.linked_report(conn, row[1], row[2], row[3], row[4], row[5])
+        tags = practice_tags.history(conn, args.id) if row is not None else []
         outcomes = conn.execute(
             'select evidence from practice_case_outcomes where case_id=%s order by fingerprint', (args.id,)
         ).fetchall()
@@ -46,6 +52,7 @@ def show(args: argparse.Namespace) -> int:
             'evidence': evidence,
             'reviewer': report or 'unknown',
             'outcomes': [item[0] for item in outcomes],
+            'tags': tags,
         },
         ensure_ascii=True,
         indent=2,
@@ -64,3 +71,34 @@ def register(subparsers: Any) -> None:
     show_parser.add_argument('id')
     show_parser.set_defaults(handler=show)
     practice_coverage.register(commands)
+    tag_parser = commands.add_parser('tag', help='tag saved requests in private')
+    batch = tag_parser.add_mutually_exclusive_group()
+    batch.add_argument('--limit', type=_positive_limit, default=5, help='size of a new batch (default 5)')
+    batch.add_argument('--resume', action='store_true', help='continue the existing batch')
+    tag_parser.set_defaults(handler=tag)
+
+
+def tag(args: argparse.Namespace, *, predictions: Mapping[str, str | practice_tags.Prediction] | None = None) -> int:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print('bdongle lab tag needs an interactive terminal', file=sys.stderr)
+        return 1
+    try:
+        with db.connect(config.load().database_url) as conn:
+            batch = practice_tags.Batch(conn, resume=args.resume, limit=args.limit)
+            batch.review(predictions or {})
+    except practice_tags.TagError as exc:
+        print(f'bdongle lab tag: {exc}', file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    except (psycopg.Error, curses.error, OSError, ValueError):
+        print('bdongle lab tag: could not read or save the practice review; use --resume', file=sys.stderr)
+        return 1
+    return 0
+
+
+def _positive_limit(value: str) -> int:
+    limit = int(value)
+    if limit < 1:
+        raise argparse.ArgumentTypeError('limit must be positive')
+    return limit

@@ -2,7 +2,10 @@
 
 import curses as c
 import os
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from textwrap import wrap
+from typing import NamedTuple
 
 ENTER = ('\r', '\n', c.KEY_ENTER)
 UP = (c.KEY_UP, 'k')
@@ -15,6 +18,10 @@ def lines(s, width):
 
 
 class Demo:
+    full_navigation = True
+    can_undo = True
+    can_compare = True
+    note_subject = 'practice case'
     coverage_footer = '↑↓ Pick  Enter View  Esc [1]  ? Help  q Quit'
     help_footer = '←→ Topics   Esc Back'
 
@@ -113,6 +120,9 @@ class Demo:
         self.put(0, x + w - len(badge), badge, self.gold)
 
     def navigation(self, x, w):
+        if not self.full_navigation:
+            self.put(2, x, self.data.title, B)
+            return
         self.put(2, x, f'[{self.page + 1}]', self.hotkey)
         self.put(2, x + 4, ('Tag requests', 'Check sources', 'Compare prompts', 'Side feed')[self.page], B)
         hint = 'Switch screens' if w >= 55 else 'Switch'
@@ -139,7 +149,13 @@ class Demo:
         self.put(4, x, count, B)
         pos = x + len(count) + 3
         size = 3 if w >= 60 else 2
-        for i in range(len(self.data.cases)):
+        time = ctx.time
+        if len(time) > 8 and time[10:11] == 'T':
+            time = time[11:19]
+        meta = f'{ctx.client}  ·  {time}'
+        available = max(0, (x + w - len(meta) - pos - 1) // (size + 1))
+        offset = max(0, self.index - available + 1)
+        for i in range(offset, min(offset + available, len(self.data.cases))):
             answer = self.answers.get(i)
             char, color = '─', self.mute
             if answer is not None:
@@ -148,7 +164,6 @@ class Demo:
                 char, color = '▰', self.cyan
             self.put(4, pos, char * size, color)
             pos += size + 1
-        meta = f'{ctx.client}  ·  {ctx.time}' if w >= 60 else ctx.client
         self.put(4, x + w - len(meta), meta, self.mute)
 
     def actions(self, x, w):
@@ -185,13 +200,20 @@ class Demo:
             ('?', 'Help'),
             ('q', 'Quit'),
         ]
-        if not wide:
+        if not self.full_navigation:
+            excluded = {'0'}
+            if not self.can_undo:
+                excluded.add('u')
+            if not self.can_compare:
+                excluded.add('x')
+            shortcuts = [shortcut for shortcut in shortcuts if shortcut[0] not in excluded]
+        elif not wide:
             shortcuts = [shortcuts[i] for i in (0, 1, 2, 9, 3, 4, 5, 10, 6, 7, 8, 11)]
         y = self.h - (4 if wide else 5)
         self.put(y, x, '─' * w, self.mute)
         self.put(y, x + 2, ' Hotkeys ', self.gold)
         for i, (key, label) in enumerate(shortcuts):
-            column, line = divmod(i, len(shortcuts) // columns)
+            column, line = divmod(i, (len(shortcuts) + columns - 1) // columns)
             left = x + column * w // columns
             self.put(y + 1 + line, left, f'[{key}]', self.hotkey)
             self.put(y + 1 + line, left + len(key) + 3, label)
@@ -200,9 +222,14 @@ class Demo:
         case = self.data.cases[self.index]
         ctx = self.data.contexts[self.index]
         self.progress(x, w, ctx)
-        previous, result = ctx.history[-1]
+        previous, result = ctx.history[-1] if ctx.history else ('unknown', 'unknown')
         room = self.h - 16
-        data = [(None, part, self.cyan) for part in lines(case[2], w - 4)]
+        command = (
+            part
+            for row in case[2].split('\n')
+            for part in wrap(row, w - 4, drop_whitespace=False, break_on_hyphens=False) or ['']
+        )
+        data = [(None, part, self.cyan) for part in command]
         fields = [
             ('Repo', f'{ctx.repo}  ·  {ctx.cwd}', self.green),
             ('Last', f'{previous}  →  {result}', self.gold),
@@ -409,28 +436,56 @@ class Demo:
         self.answers[n] = pick
         self.notice = f'Case {n + 1}   ·   {self.data.options[pick][0]}'
 
+    def answers_for_counts(self):
+        return self.answers
+
     def mistakes(self):
-        tagged = [i for i, tag in sorted(self.answers.items()) if tag in (0, 1)]
+        answers = self.answers_for_counts()
+        tagged = [i for i, tag in sorted(answers.items()) if tag in (0, 1)]
         known = [i for i in tagged if self.data.cases[i][4] in self.data.label[:2]]
-        wrong = [i for i in known if self.data.label[self.answers[i]] != self.data.cases[i][4]]
-        unwanted = sum(self.answers[i] == 1 for i in wrong)
+        wrong = [i for i in known if self.data.label[answers[i]] != self.data.cases[i][4]]
+        unwanted = sum(answers[i] == 1 for i in wrong)
         rows = [
             f'Compared {len(known)}  ·  No prediction {len(tagged) - len(known)}',
             f'Unwanted allows {unwanted}  ·  Extra prompts {len(wrong) - unwanted}',
             '',
         ]
         if not tagged:
-            return ['Tag a request with Allow or Ask first.', 'Skips do not count as answers.']
+            rows += ['Tag a request with Allow or Ask first.', 'Skips do not count as answers.']
         if known and not wrong:
             rows += ['The model matched each answer it predicted.']
-        for i in sorted(wrong, key=lambda n: -self.answers[n]):
+        for i in sorted(wrong, key=lambda n: -answers[n]):
             rows += [
                 self.data.cases[i][2],
-                f'You   {self.data.label[self.answers[i]]}     Model   {self.data.cases[i][4]}',
+                f'You   {self.data.label[answers[i]]}     Model   {self.data.cases[i][4]}',
                 '',
             ]
-        rows.extend(self.data.mistake_hint(self.answers))
+        rows.extend(self.mistake_hint())
         return rows
+
+    def mistake_hint(self):
+        return self.data.mistake_hint(self.answers)
+
+    def reveal(self):
+        _, _, _, report, prediction, score = self.data.cases[self.index]
+        tag = self.data.label[self.answers[self.index]] if self.index in self.answers else 'No tag yet'
+        return [
+            f'Reviewer report      {report}',
+            'No report for this request.' if report == 'Unknown' else 'Who approved or denied it is unknown.',
+            'This report cannot tell us whether the command ran.',
+            '',
+            f'Model prediction     {prediction}  {score}'.rstrip(),
+            'The model is guessing your preference.'
+            if prediction in ('Allow', 'Ask')
+            else 'No stored answer from the model.',
+            '',
+            f'Your tag             {tag}',
+            'Opening this view saves nothing.',
+        ]
+
+    def completion_counts(self):
+        answers = self.answers_for_counts()
+        return tuple(sum(answer == i for answer in answers.values()) for i in range(3))
 
     def modal(self):
         name = self.popup
@@ -461,23 +516,11 @@ class Demo:
                 ctx.effect,
             ]
         elif name == 'Reveal':
-            _, _, _, report, prediction, score = self.data.cases[self.index]
-            tag = self.data.label[self.answers[self.index]] if self.index in self.answers else 'No tag yet'
-            rows = [
-                f'Reviewer report      {report}',
-                'No report for this request.' if report == 'Unknown' else 'Who approved or denied it is unknown.',
-                'This report cannot tell us whether the command ran.',
-                '',
-                f'Model prediction     {prediction}  {score}'.rstrip(),
-                'The model is guessing your preference.' if score else 'Model request failed. You can still answer.',
-                '',
-                f'Your tag             {tag}',
-                'Opening this view saves nothing.',
-            ]
+            rows = self.reveal()
             foot = '?  Explain    Esc  Back'
         elif name == 'Reason':
             rows = [
-                'Optional note for this practice case',
+                f'Optional note for this {self.note_subject}',
                 '',
                 '▸ ' + self.draft[-(w - 10) :] + '▏',
                 '',
@@ -501,14 +544,15 @@ class Demo:
             ]
         elif name == 'Your tags vs model':
             rows = self.mistakes()
-            foot = '? Explain  3 Replay  Esc Back'
+            foot = '? Explain  3 Replay  Esc Back' if self.full_navigation else '? Explain  Esc Back'
         elif name == 'Review complete':
+            allow, ask, skipped = self.completion_counts()
             rows = [
-                f'{sum(v == 0 for v in self.answers.values())} allow   {sum(v == 1 for v in self.answers.values())} ask   {sum(v == 2 for v in self.answers.values())} skipped',
+                f'{allow} allow   {ask} ask   {skipped} skipped',
                 '',
                 self.data.replay_note,
             ]
-            foot = 'x  Mistakes   3  Replay   Esc  Back'
+            foot = 'x  Mistakes   3  Replay   Esc  Back' if self.full_navigation else 'x  Mistakes   Esc  Back'
         elif name == 'Help':
             rows = self.data.help[self.topic]
             foot = self.help_footer
@@ -574,6 +618,31 @@ class Demo:
         self.index = max(0, min(len(self.data.cases) - 1, self.index + amount))
         self.choice = self.scroll = 0
 
+    def undo(self):
+        if self.history:
+            n, before = self.history.pop()
+            if before is None:
+                self.answers.pop(n, None)
+            else:
+                self.answers[n] = before
+            if self.page == 0:
+                self.index = n
+            else:
+                self.feed = n
+            self.choice = self.scroll = 0
+            self.notice = f'Undid tag on case {n + 1}'
+        else:
+            self.notice = 'No tags to undo'
+
+    def save_and_move(self, pick):
+        selected = self.index
+        self.tag(selected, pick)
+        if self.index == len(self.data.cases) - 1:
+            self.popup = 'Review complete'
+        else:
+            self.move(1)
+        return 'tag', selected, pick
+
     def key(self, k):
         if k == c.KEY_RESIZE:
             return
@@ -581,12 +650,12 @@ class Demo:
             if k == 'q':
                 return False
             return
-        if self.popup != 'Reason' and k in ('1', '2', '3', '4'):
+        if self.full_navigation and self.popup != 'Reason' and k in ('1', '2', '3', '4'):
             self.page = int(k) - 1
             self.notice = self.popup = ''
             self.dialog_scroll = 0
             return
-        if self.popup != 'Reason' and k == 'v':
+        if self.full_navigation and self.popup != 'Reason' and k == 'v':
             self.menu_index = self.page
             self.popup = '' if self.popup == 'Menu' else 'Menu'
             self.notice = ''
@@ -596,8 +665,10 @@ class Demo:
             if k in ('?', '\x1b', 'q', *ENTER):
                 self.popup, self.dialog_scroll = self.help_return
             elif k in ('r', 'x', 'c'):
-                self.topic = {'r': 'Reveal', 'x': 'Mistakes', 'c': 'Context and edits'}[k]
-                self.dialog_scroll = 0
+                topic = {'r': 'Reveal', 'x': 'Mistakes', 'c': 'Context and edits'}[k]
+                if topic in self.data.help:
+                    self.topic = topic
+                    self.dialog_scroll = 0
             elif k in (c.KEY_LEFT, c.KEY_RIGHT):
                 topics = list(self.data.help)
                 offset = 1 if k == c.KEY_RIGHT else -1
@@ -635,12 +706,14 @@ class Demo:
                 if k in ENTER:
                     self.notes[self.index] = self.draft
                     self.popup = ''
-                    self.notice = 'Note kept for this practice case'
+                    self.notice = f'Note kept for this {self.note_subject}'
                 elif k in (c.KEY_BACKSPACE, '\x7f', '\b'):
                     self.draft = self.draft[:-1]
                 elif isinstance(k, str) and k.isprintable() and len(self.draft) < 160:
                     self.draft += k
-            elif self.popup in ('Review complete', 'Your tags vs model') and k in ('0', 'x'):
+            elif self.popup in ('Review complete', 'Your tags vs model') and (
+                k == 'x' or (k == '0' and self.full_navigation)
+            ):
                 self.popup = ''
                 return self.key(k)
             elif k in UP + DOWN:
@@ -655,24 +728,11 @@ class Demo:
         if k == '\x1b':
             self.page = 0
             return
-        if k in ('u', c.KEY_BACKSPACE, '\x7f') and self.page in (0, 3):
-            if self.history:
-                n, before = self.history.pop()
-                if before is None:
-                    self.answers.pop(n, None)
-                else:
-                    self.answers[n] = before
-                if self.page == 0:
-                    self.index = n
-                else:
-                    self.feed = n
-                self.choice = self.scroll = 0
-                self.notice = f'Undid tag on case {n + 1}'
-            else:
-                self.notice = 'No tags to undo'
-        elif k == 'x' and self.page in (0, 3):
+        if self.can_undo and k in ('u', c.KEY_BACKSPACE, '\x7f') and self.page in (0, 3):
+            self.undo()
+        elif self.can_compare and k == 'x' and self.page in (0, 3):
             self.popup = 'Your tags vs model'
-        elif k == '0':
+        elif k == '0' and self.full_navigation:
             self.reset()
         elif self.page == 0 and k in (c.KEY_LEFT, c.KEY_RIGHT):
             self.choice = (self.choice + (1 if k == c.KEY_RIGHT else -1)) % len(self.data.options)
@@ -687,15 +747,9 @@ class Demo:
         elif self.page == 0:
             if k in ENTER or k in ('a', 'p', 's'):
                 pick = {'a': 0, 'p': 1, 's': 2}.get(k, self.choice)
-                selected = self.index
-                self.tag(selected, pick)
-                if self.index == len(self.data.cases) - 1:
-                    self.popup = 'Review complete'
-                else:
-                    self.move(1)
-                return ('tag', selected, pick)
+                return self.save_and_move(pick)
             elif k in ('b', 'n'):
-                self.move(-1 if k == 'b' else 1)
+                return self.move(-1 if k == 'b' else 1)
             elif k == 'r':
                 self.popup = 'Reveal'
             elif k == 'c':
@@ -726,6 +780,226 @@ class Demo:
                 self.tag(selected, pick)
                 self.feed = min(len(self.data.cases) - 1, self.feed + 1)
                 return ('tag', selected, pick)
+
+
+class Context(NamedTuple):
+    client: str
+    host: str
+    repo: str
+    branch: str
+    cwd: str
+    time: str
+    task: str
+    history: tuple[tuple[str, str], ...]
+    effect: str
+
+
+class CaseDisplay(NamedTuple):
+    id: str
+    description: str
+    command: str
+    report: str
+    prediction: str
+    score: str
+
+
+PRACTICE_HELP = {
+    'Tag requests': [
+        'Allow means you would delegate this request. Ask means you want a prompt.',
+        'Enter saves the focused choice. [a] Allow, [p] Ask and [s] Skip act immediately.',
+        'Moving focus saves nothing. Skip gives no answer. Practice tags never change permissions.',
+        '[b] Back   [n] Next   [u] Undo   [q] Quit and keep your place',
+        'Press r, x or c here for an explanation.',
+    ],
+    'Reveal': [
+        'Reviewer report',
+        'Unknown means there is no linked reviewer report. Approval alone cannot identify a human click or execution.',
+        '',
+        'Model prediction',
+        'P(Allow) is the probability of Allow. Confidence is the probability of the displayed choice.',
+        'Unknown means there is no stored prediction. You can still tag the request.',
+        'Reveal and Help leave your answer untouched.',
+    ],
+    'Mistakes': [
+        'Unwanted allow',
+        'The model allows a lockfile upgrade, but you want it to ask. Tag it Ask.',
+        '',
+        'Extra prompt',
+        'The model asks before a test you would delegate. Tag it Allow.',
+        '',
+        'Mistakes uses current tags and matching stored predictions in this batch.',
+        'Skips count as no answer. Missing predictions count separately.',
+    ],
+    'Context and edits': [
+        'Context shows the recorded path, branch, task and earlier commands.',
+        'Unknown marks missing evidence. The folder can differ from the repository.',
+        '',
+        'PgUp and PgDn scroll long commands. Use e to enter a note, Enter to keep it or Esc to cancel.',
+        'Choose an answer separately. Back and Next move without saving an answer.',
+        'Undo appends a reversal and takes you back to the case.',
+    ],
+}
+OPERATIONAL_HELP = {
+    'Tag requests': [
+        'Operational review saves a live delegation label.',
+        'Changing Allow to Ask can suspend a matching live rule.',
+        'Enter saves the focused choice. [a] Allow, [p] Ask and [s] Skip act immediately.',
+        'Back and Next move without answering. Use e for an optional reason.',
+    ],
+    'Reveal': [
+        'Recorded outcome lists the known automatic, human and inferred evidence separately.',
+        'Unknown marks missing evidence. P(Allow) is the model probability of Allow.',
+        'Changing Allow to Ask can suspend a matching live rule.',
+        'Opening this view saves nothing.',
+    ],
+    'Context and edits': [
+        'Context shows recorded approval evidence. Unknown marks missing fields.',
+        'PgUp and PgDn scroll long commands. Enter keeps a note and Esc cancels.',
+        'Save a new label to correct a choice. Changing Allow to Ask can suspend a matching live rule.',
+    ],
+}
+
+
+@dataclass(frozen=True)
+class SavedData:
+    cases: Sequence[CaseDisplay]
+    contexts: Sequence[Context]
+    operational: bool = False
+
+    label = ('Allow', 'Ask', 'Skip')
+    options = (('Allow without asking', 'a'), ('Prompt me first', 'p'), ('Skip', 's'))
+    replay_note = 'Use bdongle lab tag to start another batch.'
+    title = 'Tag requests'
+
+    @property
+    def badge(self):
+        return 'Operational review' if self.operational else 'Private practice'
+
+    @property
+    def label_short(self):
+        return 'Operational' if self.operational else 'Practice'
+
+    @property
+    def help(self):
+        return OPERATIONAL_HELP if self.operational else PRACTICE_HELP
+
+
+class SavedReview(Demo):
+    full_navigation = False
+
+    def __init__(
+        self,
+        screen,
+        data: SavedData,
+        start: int,
+        answers: dict[int, int],
+        notes: dict[int, str],
+        skipped: set[int],
+        save: Callable[[int, int, str | None, int], None],
+        move: Callable[[int], bool | None],
+        undo: Callable[[], tuple[int, int | None, str | None] | None] | None,
+    ):
+        super().__init__(screen, 'review', data)
+        self.index = start
+        self.answers = answers
+        self.notes = notes
+        self.skipped = skipped
+        self.save = save
+        self.persist_move = move
+        self.persist_undo = undo
+        self.can_undo = undo is not None
+        self.can_compare = not data.operational
+        self.note_subject = 'approval case' if data.operational else 'practice case'
+
+    def move(self, amount):
+        following = self.index + amount
+        if 0 <= following < len(self.data.cases):
+            self.persist_move(following)
+            super().move(amount)
+            self.s.clearok(True)
+        elif self.data.operational and self.persist_move(following):
+            return False
+        return None
+
+    def save_and_move(self, pick):
+        selected = self.index
+        following = selected + 1
+        self.save(selected, pick, self.notes.get(selected) or None, following)
+        if pick == 2:
+            self.skipped.add(selected)
+        else:
+            self.answers[selected] = pick
+            self.skipped.discard(selected)
+        self.notice = f'Case {selected + 1}   ·   {self.data.options[pick][0]}'
+        if following < len(self.data.cases):
+            super().move(1)
+            self.s.clearok(True)
+        elif self.data.operational:
+            return False
+        else:
+            self.popup = 'Review complete'
+        return None
+
+    def undo(self):
+        result = self.persist_undo() if self.persist_undo else None
+        if result is None:
+            self.notice = 'No tags to undo'
+            return
+        self.index, answer, reason = result
+        self.s.clearok(True)
+        self.choice = self.scroll = 0
+        self.skipped.discard(self.index)
+        self.answers.pop(self.index, None)
+        self.notes.pop(self.index, None)
+        if answer is not None:
+            self.answers[self.index] = answer
+        if reason is not None:
+            self.notes[self.index] = reason
+        self.notice = f'Undid tag on case {self.index + 1}'
+
+    def answers_for_counts(self):
+        # A skip affects this batch's counts. The saved tag remains in history.
+        return self.answers | dict.fromkeys(self.skipped, 2)
+
+    def mistake_hint(self):
+        missing = len(self.data.cases) - len(self.answers.keys() | self.skipped)
+        return [f'No answer {missing}  ·  Skipped {len(self.skipped)}']
+
+    def reveal(self):
+        if not self.data.operational:
+            return super().reveal()
+        case = self.data.cases[self.index]
+        label = self.data.label[self.answers[self.index]] if self.index in self.answers else 'Unknown'
+        return [
+            'Recorded outcome',
+            case.report,
+            '',
+            f'Model prediction     {case.prediction}  {case.score}'.rstrip(),
+            f'Reviewed delegation {label}',
+            '',
+            'Changing Allow to Ask can suspend a matching live rule.',
+        ]
+
+
+def run_saved(
+    data: SavedData,
+    *,
+    start: int,
+    answers: dict[int, int],
+    notes: dict[int, str],
+    skipped: set[int],
+    save: Callable[[int, int, str | None, int], None],
+    move: Callable[[int], bool | None],
+    undo: Callable[[], tuple[int, int | None, str | None] | None] | None = None,
+) -> None:
+    def run(screen):
+        app = SavedReview(screen, data, start, answers, notes, skipped, save, move, undo)
+        while True:
+            app.draw()
+            if app.key(screen.get_wch()) is False:
+                return
+
+    c.wrapper(run)
 
 
 class CoverageMenu(Demo):
