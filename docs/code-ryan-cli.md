@@ -350,3 +350,30 @@ screen with `make demo-review`, `make demo-coverage`, `make demo-compare`, or
 `make demo-feed`. The examples and answers stay in memory. To add a scene,
 add its synthetic data and rendering to `scripts/demo.py`, then add it to the
 screen navigation and tests.
+
+### Check collection coverage
+
+Run `bdongle lab coverage` on brain-dongle from any working directory. It
+opens Check sources in a terminal. Use the arrows to select a row, Enter
+for details and ? for help. Redirect output for a plain report or use
+`bdongle lab coverage --days 14 --json` for aggregate data. The default
+window is seven rolling days.
+
+- Check the host's last pull and attempt first. An unreachable host may be
+  asleep. A successful pull reports what the collector saw. It cannot
+  prove that every source exists, that new files arrived or that ingest ran.
+- For Claude Code, check `~/.claude/projects/`. For Codex, check
+  `~/.codex/sessions/`. For Pi, check `~/.pi/agent/sessions/`. Confirm
+  the agent ran on that host and writes there. For atuin, check
+  `~/.atuin/data/history.db`. Its command count measures shell activity.
+- If a source was present on the last pull, check the latest ingest run and
+  the source's file and parse counts. Activity uses the timestamps inside the
+  records. Undated entries and inconsistent file links have separate counts.
+- Check host enrollment and the Codex evidence hook when a feed is absent.
+  A known decision is a report with a unique archived Codex call. The
+  receipt totals include unmatched reports and count each event once
+  after enrollment. A report marked `user` names its reported source.
+  Execution, approval requests and model predictions have separate counts.
+
+Coverage reads stored data. It works without a Git checkout and does not
+contact hosts or models.

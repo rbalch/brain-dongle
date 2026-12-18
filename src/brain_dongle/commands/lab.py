@@ -1,10 +1,10 @@
-"""Private practice collection commands."""
+"""Private practice and coverage commands."""
 
 import argparse
 import json
 from typing import Any
 
-from brain_dongle import config, db, practice_cases
+from brain_dongle import config, db, practice_cases, practice_coverage
 
 
 def collect(args: argparse.Namespace) -> int:
@@ -55,7 +55,7 @@ def show(args: argparse.Namespace) -> int:
 
 
 def register(subparsers: Any) -> None:
-    parser = subparsers.add_parser('lab', help='private practice')
+    parser = subparsers.add_parser('lab', help='private practice and evidence coverage')
     commands = parser.add_subparsers(dest='lab_command')
     collect_parser = commands.add_parser('collect', help='collect saved requests')
     collect_parser.add_argument('--dry-run', action='store_true')
@@ -63,3 +63,4 @@ def register(subparsers: Any) -> None:
     show_parser = commands.add_parser('show', help='show one practice case')
     show_parser.add_argument('id')
     show_parser.set_defaults(handler=show)
+    practice_coverage.register(commands)
