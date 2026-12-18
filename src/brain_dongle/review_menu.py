@@ -460,8 +460,9 @@ class Demo:
         known = [i for i in tagged if self.data.cases[i][4] in self.data.label[:2]]
         wrong = [i for i in known if self.data.label[answers[i]] != self.data.cases[i][4]]
         unwanted = sum(answers[i] == 1 for i in wrong)
+        absent = sum(self.data.cases[i][4] not in (*self.data.label[:2], 'Failed', 'Abstain', 'Stale') for i in tagged)
         rows = [
-            f'Compared {len(known)}  ·  No prediction {len(tagged) - len(known)}',
+            f'Compared {len(known)}  ·  No prediction {absent}',
             f'Unwanted allows {unwanted}  ·  Extra prompts {len(wrong) - unwanted}',
             '',
         ]
@@ -475,6 +476,13 @@ class Demo:
                 f'You   {self.data.label[answers[i]]}     Model   {self.data.cases[i][4]}',
                 '',
             ]
+        statuses = [self.data.cases[i][4] for i in tagged]
+        versions = [case[5].split(' · ')[0] for case in self.data.cases if case[5].startswith('Version ')]
+        if versions:
+            rows.append(versions[0])
+            rows.append(
+                '  ·  '.join(f'{name} {statuses.count(name)}' for name in ('Missing', 'Stale', 'Failed', 'Abstain'))
+            )
         rows.extend(self.mistake_hint())
         return rows
 

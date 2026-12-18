@@ -403,3 +403,25 @@ window is seven rolling days.
 
 Coverage reads stored data. It works without a Git checkout and does not
 contact hosts or models.
+
+### Private prompt practice
+
+`bdongle lab prompt` shows the stock instruction and saved practice versions.
+Run `bdongle lab prompt --edit` to edit the latest version in `$VISUAL` or
+`$EDITOR`. Review the diff and confirm to save. The private version does not
+change the active policy. To try an earlier version, use its ID:
+
+```sh
+bdongle lab predict CASE_ID --prompt VERSION_ID
+bdongle lab show CASE_ID
+```
+
+A failed prediction can be retried with `--retry`. The tag screen uses saved
+predictions for the prompt pinned when the batch starts; it does not call the
+model. In Reveal, P(Allow) is the probability of allowing the request. For an
+Ask result, confidence is its complement. Mistakes counts only matching saved
+predictions. Missing, stale, abstaining and failed results are not answers.
+
+For aggregate inspection, use `select count(*) from practice_prompts;` and
+`select count(*) from practice_predictions;`. These tables are separate from
+live policies and grants.
