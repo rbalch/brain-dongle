@@ -343,6 +343,7 @@ TYPES: dict[str, dict[str, str]] = {
 }
 
 UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
+    'practice_cases': {('origin', 'host', 'source', 'native_session', 'native_id')},
     'decision_advice_inputs': {('fingerprint',)},
     'file_versions': {('host', 'source', 'rel_path', 'sha256')},
     'sessions': {('source', 'source_session_id')},
@@ -365,6 +366,8 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
+    'practice_cases': ('id',),
+    'practice_case_outcomes': ('case_id', 'fingerprint'),
     'decision_advice_inputs': ('id',),
     'approval_hosts': ('host',),
     'approval_projects': ('host', 'common_dir'),

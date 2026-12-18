@@ -329,6 +329,20 @@ The receiver checks the peer ID, address and route and binds the connection to
 transports continue to work without this setting. Live approval still needs project trust, click evidence, a supported client and an active policy.
 The current Codex adapter does not provide the required proof, so requests stay manual.
 
+## Private practice collection
+
+After applying migration 0032, run `bdongle lab collect --dry-run` to preview
+counts, then `bdongle lab collect` to save practice cases. Run it again to
+check for duplicates and conflicts. `bdongle lab show ID` prints one case and
+its source IDs. A missing or unlinked reviewer stays unknown. These cases do
+not change permissions.
+
+For a private aggregate count, run:
+
+```sql
+select origin, count(*) from practice_cases group by origin;
+```
+
 ### Synthetic terminal demo
 
 Run `make demo` to try all four screens without live data. Start on a specific
