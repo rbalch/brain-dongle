@@ -9,7 +9,17 @@ from typing import Any
 
 import psycopg
 
-from brain_dongle import config, db, practice_cases, practice_coverage, practice_prompts, practice_tags
+from brain_dongle import (
+    config,
+    db,
+    practice_cases,
+    practice_comparison,
+    practice_coverage,
+    practice_prompts,
+    practice_tags,
+    review_menu,
+)
+from brain_dongle.commands.show import clean
 
 
 def collect(args: argparse.Namespace) -> int:
@@ -83,6 +93,12 @@ def register(subparsers: Any) -> None:
     predict_parser.add_argument('--prompt', type=int, required=True)
     predict_parser.add_argument('--retry', action='store_true')
     predict_parser.set_defaults(handler=predict)
+    compare_parser = commands.add_parser('compare', help='compare saved practice prompts')
+    compare_parser.add_argument('old', nargs='?', type=int)
+    compare_parser.add_argument('new', nargs='?', type=int)
+    compare_parser.add_argument('--limit', type=_positive_limit, default=20)
+    compare_parser.add_argument('--show', type=int)
+    compare_parser.set_defaults(handler=compare)
     practice_coverage.register(commands)
     tag_parser = commands.add_parser('tag', help='tag saved requests in private')
     batch = tag_parser.add_mutually_exclusive_group()
@@ -129,3 +145,59 @@ def predict(args: argparse.Namespace) -> int:
     cfg = config.load()
     with db.connect(cfg.database_url) as conn:
         return 0 if practice_prompts.predict(conn, cfg, args.id, args.prompt, args.retry) else 1
+
+
+def compare(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    try:
+        with db.connect(cfg.database_url) as conn:
+            if args.show is not None:
+                if args.old is not None or args.new is not None:
+                    raise ValueError('Use --show alone')
+                run = args.show
+                snapshot = practice_comparison.load(conn, run)
+            else:
+                if args.old is None or args.new is None:
+                    raise ValueError('Select two prompt versions')
+                run, snapshot = practice_comparison.create(conn, cfg, args.old, args.new, args.limit)
+            snapshot['run_id'] = run
+            for case in snapshot['cases']:
+                case['stale'] = practice_comparison.stale(conn, case)
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            review_menu.run_comparison(snapshot)
+        else:
+            comparison_report(run, snapshot)
+    except ValueError as exc:
+        print(f'bdongle lab compare: {exc}')
+        return 1
+    return 0
+
+
+def comparison_report(run, snapshot):
+    cases = snapshot['cases']
+    comparable = [case for case in cases if all(p['result'] in ('allow', 'ask') for p in case['predictions'])]
+    print(f'Comparison {run}: {len(comparable)} comparable of {len(cases)} selected')
+    print('Selected practice sample; it may include examples used to edit prompts and cannot measure general accuracy.')
+    for title, tag, result in (('Unwanted allows', 'ask', 'allow'), ('Extra prompts', 'allow', 'ask')):
+        counts = [
+            sum(case['tag'] == tag and case['predictions'][side]['result'] == result for case in comparable)
+            for side in (0, 1)
+        ]
+        print(f'{title}: {counts[0]} → {counts[1]}')
+    for side in (0, 1):
+        for result in ('error', 'abstain', 'skip'):
+            print(
+                f'Version {snapshot["prompts"][side]} {result}: {sum(case["predictions"][side]["result"] == result for case in cases)}'
+            )
+    print('Command | Original | Revised | Your answer')
+    for case in sorted(cases, key=lambda case: case['predictions'][0]['result'] == case['predictions'][1]['result']):
+        source = practice_comparison.request_for(case)
+        answers = [prediction['result'] for prediction in case['predictions']]
+        flags = (' stale' if case['stale'] else '') + (
+            ' missing' if any(answer not in ('allow', 'ask') for answer in answers) else ''
+        )
+        if case['tag'] == 'ask' and answers == ['ask', 'allow']:
+            flags += ' new unwanted allow'
+        print(
+            f'{clean(case["id"])} {clean(source.get("command", "unknown"))} | {answers[0]} | {answers[1]} | {case["tag"]}{flags}'
+        )
