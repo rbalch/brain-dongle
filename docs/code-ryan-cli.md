@@ -351,6 +351,24 @@ screen with `make demo-review`, `make demo-coverage`, `make demo-compare`, or
 add its synthetic data and rendering to `scripts/demo.py`, then add it to the
 screen navigation and tests.
 
+### Tag saved requests
+
+After migration 0033, run `bdongle lab tag` in a terminal to review the five
+newest untagged requests. Use `--limit N` for a different batch size and
+`bdongle lab tag --resume` to return to the same batch and position.
+
+Use Enter on the focused choice, or press `a` to delegate next time, `p` to
+ask first, or `s` to skip. `c` opens context, `e` keeps an optional note,
+and `r` shows the reviewer report, stored prediction and current tag.
+`x` shows disagreements with stored predictions. Use `b` and `n` to move,
+`u` to undo a saved tag, `?` for Help and `q` to quit. `bdongle lab show ID`
+includes the full tag history.
+
+`bdongle decisions review` opens operational approval cases in the same
+terminal layout. Changing an operational Allow to Ask can suspend a matching
+live rule. Redirected input uses the line commands. The private lab saves
+practice tags in its own tables.
+
 ### Check collection coverage
 
 Run `bdongle lab coverage` on brain-dongle from any working directory. It

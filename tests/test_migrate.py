@@ -15,6 +15,24 @@ TS = 'timestamp with time zone'
 
 # table -> {column: nullable}
 EXPECTED: dict[str, dict[str, bool]] = {
+    'practice_tags': {
+        'id': False,
+        'case_id': False,
+        'revision': False,
+        'answer': True,
+        'reason': True,
+        'batch_id': True,
+        'reverses': True,
+        'created_at': False,
+    },
+    'practice_tag_state': {
+        'singleton': False,
+        'batch_id': False,
+        'case_ids': False,
+        'position': False,
+        'generation': False,
+        'skipped': False,
+    },
     'decision_advice_inputs': {
         'id': False,
         'fingerprint': False,
@@ -213,6 +231,24 @@ def test_lesson_outcomes_migration_preserves_legacy_serves(fresh_db: psycopg.Con
 
 
 TYPES: dict[str, dict[str, str]] = {
+    'practice_tags': {
+        'id': 'bigint',
+        'case_id': 'text',
+        'revision': 'integer',
+        'answer': 'text',
+        'reason': 'text',
+        'batch_id': 'uuid',
+        'reverses': 'integer',
+        'created_at': TS,
+    },
+    'practice_tag_state': {
+        'singleton': 'boolean',
+        'batch_id': 'uuid',
+        'case_ids': 'ARRAY',
+        'position': 'integer',
+        'generation': 'bigint',
+        'skipped': 'ARRAY',
+    },
     'decision_advice_inputs': {
         'id': 'bigint',
         'fingerprint': 'text',
@@ -343,6 +379,7 @@ TYPES: dict[str, dict[str, str]] = {
 }
 
 UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
+    'practice_tags': {('case_id', 'revision'), ('case_id', 'reverses')},
     'practice_cases': {('origin', 'host', 'source', 'native_session', 'native_id')},
     'decision_advice_inputs': {('fingerprint',)},
     'file_versions': {('host', 'source', 'rel_path', 'sha256')},
@@ -366,6 +403,8 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
+    'practice_tags': ('id',),
+    'practice_tag_state': ('singleton',),
     'practice_cases': ('id',),
     'practice_case_outcomes': ('case_id', 'fingerprint'),
     'decision_advice_inputs': ('id',),
