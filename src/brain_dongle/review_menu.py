@@ -2,7 +2,7 @@
 
 import curses as c
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from textwrap import wrap
 from typing import NamedTuple
@@ -224,11 +224,17 @@ class Demo:
         self.progress(x, w, ctx)
         previous, result = ctx.history[-1] if ctx.history else ('unknown', 'unknown')
         room = self.h - 16
-        command = (
-            part
-            for row in case[2].split('\n')
-            for part in wrap(row, w - 4, drop_whitespace=False, break_on_hyphens=False) or ['']
-        )
+        command = []
+        spans = []
+        offset = 0
+        for row in case[2].split('\n'):
+            position = 0
+            for part in wrap(row, w - 4, drop_whitespace=False, break_on_hyphens=False) or ['']:
+                start = row.find(part, position)
+                spans.append((offset + start, offset + start + len(part)))
+                command.append(part)
+                position = start + len(part)
+            offset += len(row) + 1
         data = [(None, part, self.cyan) for part in command]
         fields = [
             ('Repo', f'{ctx.repo}  ·  {ctx.cwd}', self.green),
@@ -236,11 +242,14 @@ class Demo:
             ('You asked', f'“{ctx.task}”', self.pink),
             ('Effect', ctx.effect, self.cyan),
             ('Agent', case[1], self.green),
+            ('Groups', getattr(self.data, 'sample_summary', ''), self.gold),
         ]
         for label, value, ink in fields:
+            if not value:
+                continue
             parts = lines(value, w - 12)
             if label in ('Effect', 'Agent') and len(data) + 1 + len(parts) > room:
-                break
+                continue
             data.append(('', '', 0))
             data.extend((label if i == 0 else '', part, ink) for i, part in enumerate(parts))
         self.scroll_max = max(0, len(data) - room)
@@ -252,6 +261,12 @@ class Demo:
             if label is None:
                 self.put(y, x, '▌', self.cyan)
                 self.put(y, x + 3, text, self.cyan)
+                mark = (getattr(self.data, 'highlight_spans', None) or {}).get(self.index)
+                start, end = spans[self.scroll + n]
+                if mark:
+                    left, right = max(start, mark[0]), min(end, mark[1])
+                    if left < right:
+                        self.put(y, x + 3 + left - start, text[left - start : right - start], self.cyan | c.A_REVERSE)
             else:
                 self.put(y, x, label, ink)
                 self.put(y, x + 12, text, B if ink == self.pink else 0)
@@ -865,6 +880,9 @@ class SavedData:
     cases: Sequence[CaseDisplay]
     contexts: Sequence[Context]
     operational: bool = False
+    highlights: Mapping[int, str] | None = None
+    highlight_spans: Mapping[int, tuple[int, int]] | None = None
+    sample_summary: str = ''
 
     label = ('Allow', 'Ask', 'Skip')
     options = (('Allow without asking', 'a'), ('Prompt me first', 'p'), ('Skip', 's'))

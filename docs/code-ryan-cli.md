@@ -353,9 +353,17 @@ screen navigation and tests.
 
 ### Tag saved requests
 
-After migration 0033, run `bdongle lab tag` in a terminal to review the five
-newest untagged requests. Use `--limit N` for a different batch size and
-`bdongle lab tag --resume` to return to the same batch and position.
+After migration 0033, run `bdongle lab tag` in a terminal to review up to five
+untagged requests. The default sample groups exact repeats when their scope is
+known, may pair two recorded commands that differ by one flag, and draws one
+remaining case at random. It fills other slots across tool and host groups,
+with reported denials first. The screen lists eligible groups and the selected
+count. This deliberate bias means the sample is not an accuracy estimate.
+Each answer applies only to its own case.
+
+Use `--sample recent` for the previous newest-first order, `--limit N` for a
+different batch size and `bdongle lab tag --resume` to return to the saved
+batch and position.
 
 Use Enter on the focused choice, or press `a` to delegate next time, `p` to
 ask first, or `s` to skip. `c` opens context, `e` keeps an optional note,

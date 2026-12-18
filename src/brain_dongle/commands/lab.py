@@ -75,6 +75,7 @@ def register(subparsers: Any) -> None:
     batch = tag_parser.add_mutually_exclusive_group()
     batch.add_argument('--limit', type=_positive_limit, default=5, help='size of a new batch (default 5)')
     batch.add_argument('--resume', action='store_true', help='continue the existing batch')
+    tag_parser.add_argument('--sample', choices=('varied', 'recent'), default='varied')
     tag_parser.set_defaults(handler=tag)
 
 
@@ -84,7 +85,7 @@ def tag(args: argparse.Namespace, *, predictions: Mapping[str, str | practice_ta
         return 1
     try:
         with db.connect(config.load().database_url) as conn:
-            batch = practice_tags.Batch(conn, resume=args.resume, limit=args.limit)
+            batch = practice_tags.Batch(conn, resume=args.resume, limit=args.limit, sample=args.sample)
             batch.review(predictions or {})
     except practice_tags.TagError as exc:
         print(f'bdongle lab tag: {exc}', file=sys.stderr)
