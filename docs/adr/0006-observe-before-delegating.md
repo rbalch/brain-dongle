@@ -23,23 +23,26 @@ our tool after Auto-review.
 
 ## Decision
 
-Use the stock client. Keep Auto-review available while the hook predicts
-delegation and abstains. Where evidence permits, compare the reported
-outcome with our prediction to find cases worth showing Ryan. Ask him to
-judge a small sample, including confident predictions. His review labels
-supply the answers for private overnight experiments. Show mistakes and
-potential prompt savings before Ryan publishes any instruction.
+Use the stock clients and existing collectors. Let Ryan tag actions and
+compare prompt versions in a separate terminal. Keep each example linked
+to its original evidence. Show what the tool reported and what Ryan would
+delegate as different facts. Keep the prompt drafts, answers and results
+outside the live policy and grant paths.
 
 ## Alternatives and consequences
 
-- Manual review on every request interrupts work without proving click
-  identity. Keep it available for a short diagnostic session.
-- A custom client could introduce an explicit handoff for uncertainty.
-  Ryan prefers to keep stock Codex. A denial must still stop the action.
-- Automatically publishing a suggestion would let a bad inference affect
-  later work. Separate experiments preserve the existing approval boundary
-  at the cost of a human publication step.
+- Asking Ryan to review every live request interrupts work. Sample a few
+  saved actions at a time and keep the rest for later.
+- Reusing an operational approval label for practice can suspend a rule
+  when Ryan changes his answer. Separate practice tags cost storage but
+  let him experiment freely.
+- Putting the model in the request path would add a dependency to each
+  agent. A separate terminal can lag behind the archive and still let
+  Ryan correct predictions while he works.
+- Automatically rewriting prompts or training weights would make it
+  harder to tell which change helped. Compare one deliberate edit on
+  identical cases before adding either.
 
-This phase can reduce the work of labeling cases. It cannot yet promise
-fewer prompts than Auto-review alone. Counts from a selected review queue
-describe that sample only. Keep the existing grant and revocation checks.
+This phase measures simulated outcomes on a selected sample. It cannot
+promise fewer live prompts. Later work can use this evidence to judge
+whether delegation is worth pursuing.
