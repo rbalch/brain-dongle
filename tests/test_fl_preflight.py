@@ -68,7 +68,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     codex = home / '.codex'
     codex.mkdir()
     (codex / 'config.toml').write_text('approvals_reviewer = "user"\n')
-    root = tmp_path / 'project'
+    root = tmp_path / 'Project'
     root.mkdir()
     subprocess.run(['git', 'init', '-q', str(root)], check=True, timeout=5)
     subprocess.run(
@@ -164,19 +164,24 @@ def test_local_checks_report_all_blockers_without_writes(
     if command == 'setup':
         args += ['--preview', '--client', 'codex', '--credential-file', str(credential)]
     cli.main(args)
-    output = capsys.readouterr().out.lower()
-    assert all(value in output for value in ('decision_url', 'decision_model', '404', 'auto_review'))
+    output = capsys.readouterr().out
+    assert all(value in output.lower() for value in ('decision_url', 'decision_model', '404', 'auto_review'))
     assert str(project) in output
     assert snapshot(project, Path.home(), db) == before
 
 
 def test_preview_infers_local_defaults(
-    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    project: Path,
+    cli_env: CliEnv,
+    receiver: Receiver,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr('socket.gethostname', lambda: 'demo')
-    cli.main(['approvals', 'setup', '--preview'])
-    output = capsys.readouterr().out.lower()
-    assert 'demo' in output and 'codex' in output and str(project) in output
+    cli.main(['approvals', 'setup', '--preview', '--url', receiver.url])
+    output = capsys.readouterr().out
+    assert 'demo' in output.lower() and 'codex' in output.lower()
+    assert str(project) in output
 
 
 @pytest.mark.parametrize('command', ['setup', 'doctor'])
@@ -230,9 +235,13 @@ def test_preview_reports_wrong_host(
 
 
 def test_preview_reports_missing_database(
-    project: Path, receiver: Receiver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    project: Path,
+    cli_env: CliEnv,
+    receiver: Receiver,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv('BDONGLE_DATABASE_URL', 'postgresql://127.0.0.1:1/missing_test?connect_timeout=1')
+    monkeypatch.setenv('BDONGLE_DATABASE_URL', 'postgresql:///missing_test?host=/nonexistent/sr09-socket')
     cli.main(['approvals', 'setup', '--preview', '--host', 'demo', '--client', 'codex', '--url', receiver.url])
     output = capsys.readouterr().out.lower()
     assert 'database' in output and '404' in output

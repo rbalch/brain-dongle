@@ -216,11 +216,21 @@ See [ADR-0006](../adr/0006-observe-before-delegating.md).
 | SR-06 | 00, 03, 05 | Compare two versions and inspect regressions. |
 | SR-07 | 00, 03, 05 | Try a detached feed without blocking any agent. |
 | SR-08 | 01, 04, 06, 07 | Switch between the four private views without losing a review. |
+| SR-09 | — | Run tests against a fresh local PostgreSQL cluster. |
 
 Start SR-00 and SR-02 together. Coordinate shared CLI changes in SR-01
 and SR-02. SR-04 and SR-05 can run together. Sequence changes to shared
 display files in SR-06 and SR-07. Recheck each dependent interface at
 dispatch. The original briefs remain in the PR history.
+
+## SR-09 · Disposable test PostgreSQL
+
+Repeated schema rebuilds and table resets can exhaust an ext4 directory index
+in a long-lived test database. Each local pytest run starts a fresh PostgreSQL
+18 cluster with pgvector, a private Unix socket and one schema per worker.
+Each run pays the startup and temporary disk cost once. Pytest stops and removes
+its cluster after the run. `BDONGLE_TEST_DATABASE_URL` selects an existing test
+database for users who supply one and for CI.
 
 ## Inspect privately
 

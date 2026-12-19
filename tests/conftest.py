@@ -1,6 +1,7 @@
 import os
 import secrets
 import sys
+import tempfile
 import time
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass
@@ -11,10 +12,51 @@ import psycopg
 import pytest
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from xdist.workermanage import WorkerController
 
 from brain_dongle.db import connect, default_migrations_dir, migrate
+from tests.postgres_cluster import PostgresCluster, clear_libpq_environment, defer_interrupt
 
-DEFAULT_TEST_URL = 'postgresql:///braindongle_test'
+_local_database_url: str | None = None
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    global _local_database_url
+    workerinput = getattr(config, 'workerinput', None)
+    local_url = None if workerinput is None else workerinput.get('local_database_url')
+    if local_url is None and 'BDONGLE_TEST_DATABASE_URL' in os.environ:
+        assert_test_db(os.environ['BDONGLE_TEST_DATABASE_URL'])
+        return
+
+    environment = pytest.MonkeyPatch()
+    config.add_cleanup(environment.undo)
+    clear_libpq_environment(environment)
+    if workerinput is None:
+        with defer_interrupt():
+            # Use a short path even if TMPDIR points into a deep directory.
+            cluster = PostgresCluster(Path(tempfile.mkdtemp(prefix='bd-pg-', dir='/tmp')).resolve())
+            config.add_cleanup(cluster.close)
+        local_url = cluster.start()
+    if local_url is None:
+        raise pytest.UsageError('the pytest controller did not supply a local test database')
+    socket = Path(str(conninfo_to_dict(local_url)['host']))
+    environment.setenv('PGHOST', str(socket))
+    # CLI fixtures supply their own test config and schema URL. Give unconfigured
+    # calls an empty config and keep their libpq defaults on the private socket.
+    environment.setenv('BDONGLE_CONFIG', str(socket.parent / 'config.toml'))
+    environment.delenv('BDONGLE_DATABASE_URL', raising=False)
+    _local_database_url = local_url
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: WorkerController) -> None:
+    if _local_database_url is not None:
+        node.workerinput['local_database_url'] = _local_database_url
+
+
+def pytest_unconfigure() -> None:
+    global _local_database_url
+    _local_database_url = None
 
 
 @pytest.hookimpl(wrapper=True)
@@ -36,15 +78,16 @@ def assert_test_db(url: str) -> None:
     """Refuse any database whose name does not end in `_test`."""
     try:
         name = str(conninfo_to_dict(url).get('dbname') or '')
-    except psycopg.ProgrammingError as exc:
-        # Fail closed: a URL libpq cannot parse is never trusted to name a test database.
-        raise pytest.UsageError(f'refusing to use an unparseable database URL: {exc}') from exc
+    except psycopg.ProgrammingError:
+        raise pytest.UsageError('refusing to use an unparseable test database URL') from None
     if not name.endswith('_test'):
-        raise pytest.UsageError(f'refusing to use database {name!r}: the name must end in _test')
+        raise pytest.UsageError('refusing to use a database whose name does not end in _test')
 
 
 def base_url() -> str:
-    url = os.environ.get('BDONGLE_TEST_DATABASE_URL', DEFAULT_TEST_URL)
+    url = _local_database_url if _local_database_url is not None else os.environ.get('BDONGLE_TEST_DATABASE_URL')
+    if url is None:
+        raise pytest.UsageError('pytest did not configure a test database')
     assert_test_db(url)
     return url
 
