@@ -184,3 +184,12 @@ def parse(path: Path, ctx: ParseContext) -> Iterator[Record]:
     )
     yield from turns
     yield from calls
+
+
+def practice_action(name: str, value: object) -> tuple[str, str | None, str | None] | None:
+    if name != 'bash' or not isinstance(value, dict):
+        return None
+    command = value.get('command')
+    if not isinstance(command, str) or not command:
+        return None
+    return command, None, None

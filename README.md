@@ -219,9 +219,16 @@ bdongle decisions probe --fixture approval --show-request
 <summary><strong>Work on the code</strong></summary>
 
 
-From a checkout, use the Nix development shell. Tests expect a separate PostgreSQL
-database named `braindongle_test` with `vector` enabled. To use a different test database,
-set `BDONGLE_TEST_DATABASE_URL` to a database whose name ends in `_test`.
+From a checkout, use the Nix development shell. Each pytest run starts a fresh
+PostgreSQL 18 cluster with `vector` in a private directory under `/tmp`. It uses a
+local Unix socket and shares one database across workers, each with its own
+schema. This costs one server start and temporary disk space per run. Pytest
+stops the server and removes its files on exit. If shutdown fails, pytest
+reports the directory for recovery.
+
+For an existing test database, set `BDONGLE_TEST_DATABASE_URL` to a database
+whose name ends in `_test` and already has `vector` enabled. Pytest uses that
+database as provided. CI uses this option for its PostgreSQL service.
 
 ```bash
 nix develop
