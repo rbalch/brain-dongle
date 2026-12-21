@@ -40,9 +40,8 @@
             git
             gh
             gnumake
-            # psql client for the braindongle database on brain-dongle
-            # (server: ~/code/nixos/hosts/brain-dongle/postgres.nix).
-            postgresql_18
+            # psql and the server used by the disposable pytest cluster.
+            (postgresql_18.withPackages (ps: [ ps.pgvector ]))
             rsync
             sqlite
             jq

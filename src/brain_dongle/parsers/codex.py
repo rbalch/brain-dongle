@@ -314,3 +314,13 @@ def parse(path: Path, ctx: ParseContext) -> Iterator[Session | Turn | ToolCall]:
             ts=c.ts,
             line=c.line,
         )
+
+
+def practice_action(name: str, value: object) -> tuple[str, str | None, str | None] | None:
+    if name not in ('exec_command', 'shell_command') or not isinstance(value, dict):
+        return None
+    command = value.get('cmd' if name == 'exec_command' else 'command')
+    if not isinstance(command, str) or not command:
+        return None
+    description, cwd = value.get('description'), value.get('workdir')
+    return command, description if isinstance(description, str) else None, cwd if isinstance(cwd, str) else None

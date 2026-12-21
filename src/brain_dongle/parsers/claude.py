@@ -226,3 +226,13 @@ def parse(path: Path, ctx: ParseContext) -> Iterator[Record]:
             ts=call.ts,
             line=call.line,
         )
+
+
+def practice_action(name: str, value: object) -> tuple[str, str | None, str | None] | None:
+    if name != 'Bash' or not isinstance(value, dict):
+        return None
+    command = value.get('command')
+    if not isinstance(command, str) or not command:
+        return None
+    description = value.get('description')
+    return command, description if isinstance(description, str) else None, None

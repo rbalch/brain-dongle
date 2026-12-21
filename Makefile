@@ -71,3 +71,9 @@ PLAN ?=
 EPIC ?=
 tasks: ## Task status derived from PR state (make tasks PLAN=tasks/<slug> [EPIC=<branch>]; every plan if unset)
 	@uv run python scripts/task-status.py $(PLAN) $(if $(EPIC),--epic $(EPIC))
+
+.PHONY: demo demo-review demo-coverage demo-compare demo-feed
+demo: ## Try the synthetic review demo
+	@PYTHONPATH=src python3 -B scripts/demo.py demo
+demo-review demo-coverage demo-compare demo-feed: ## Open a synthetic demo screen
+	@PYTHONPATH=src python3 -B scripts/demo.py $(patsubst demo-%,%,$@)
