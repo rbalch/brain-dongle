@@ -65,15 +65,14 @@ target/
 review.md
 review.json
 
-# agent worktrees — orchestrate creates these; they are checkouts, not content
+# Local worktrees
 .claude/worktrees/
 /.worktrees/
 
-# task files — local working notes; the PR carries each shipped brief verbatim
-tasks/*
-!tasks/README.md
+# Keep local task notes from earlier checkouts private
+/tasks/
 
-# Collected data never lives in the repo (see AGENTS.md, Never)
+# Keep collected data out of this public repo
 inbox/
 archive/
 data/
@@ -86,5 +85,8 @@ data/
 *.sqlite3
 # Synthetic test fixtures are the one exception
 !tests/fixtures/**
-result
-result-*
+/result
+/result-*
+
+# A Seshat feature can share a name with an ignored directory.
+!/features/*/
