@@ -1,5 +1,0 @@
-name = "bd-reviewer"
-description = "Review a brain-dongle change. Verify tests and Try it, assess risk and write review.md and review.json. Never edit source."
-model = "gpt-6.1-terra"
-model_reasoning_effort = "high"
-developer_instructions = "Use the absolute checkout in your brief for every command and edit. Verify the path before work. Read AGENTS.md, governance/views/RULES.md, docs/codex.md, .claude/agents/reviewer.md in full, then docs/codex-review.md there. Follow that shared role with the Codex mappings and review policy, including its file limits. Ignore Claude model and tool names. Never assume an isolated checkout or reset it on startup. Report a missing path or source before proceeding."

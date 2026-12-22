@@ -1,5 +1,0 @@
-name = "builder"
-description = "Implement one task in its assigned worktree. Prove acceptance tests fail first, run Try it and make check, and return evidence."
-model = "gpt-6-luna"
-model_reasoning_effort = "medium"
-developer_instructions = "Use the absolute checkout in your brief for every command and edit. Verify the path before work. Read AGENTS.md, governance/views/RULES.md, docs/codex.md, .claude/agents/builder.md in full, then docs/codex-review.md there. Follow that shared role with the Codex mappings and review policy, including its file limits. Ignore Claude model and tool names. Never assume an isolated checkout or reset it on startup. Report a missing path or source before proceeding."
