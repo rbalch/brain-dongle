@@ -16,6 +16,7 @@ from brain_dongle import (
     practice_comparison,
     practice_coverage,
     practice_prompts,
+    practice_score,
     practice_tags,
     practice_views,
 )
@@ -102,6 +103,10 @@ def register(subparsers: Any) -> None:
     compare_parser.add_argument('--limit', type=_positive_limit, default=20)
     compare_parser.add_argument('--show', type=int)
     compare_parser.set_defaults(handler=compare)
+    score_parser = commands.add_parser('score', help='score the saved Tag batch or reopen a private run')
+    score_parser.add_argument('--show', type=int, metavar='ID', help='read a saved run without model access')
+    score_parser.add_argument('--json', action='store_true')
+    score_parser.set_defaults(handler=score)
     practice_coverage.register(commands)
     tag_parser = commands.add_parser('tag', help='tag saved requests in private')
     batch = tag_parser.add_mutually_exclusive_group()
@@ -226,4 +231,20 @@ def watch(args: argparse.Namespace) -> int:
     except (psycopg.Error, curses.error, OSError, ValueError) as exc:
         print(f'bdongle lab watch: {exc}', file=sys.stderr)
         return 1
+    return 0
+
+
+def score(args: argparse.Namespace) -> int:
+    try:
+        cfg = config.load()
+        with db.connect(cfg.database_url) as conn:
+            run_id = args.show if args.show is not None else practice_score.run(conn, cfg)
+            report = practice_score.report(conn, run_id)
+    except practice_score.ScoreError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except (psycopg.Error, OSError, ValueError):
+        print('Could not read or save the private score.', file=sys.stderr)
+        return 1
+    print(json.dumps(report, sort_keys=True) if args.json else practice_score.render(report))
     return 0

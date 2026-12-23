@@ -1,0 +1,10 @@
+{
+  "feature": "decision-context",
+  "rule": "verify-answer-origin",
+  "occurrence": "undo-other-screen",
+  "kind": "checkable",
+  "source": "features/decision-context/spec.md",
+  "evidence": "Undo inherited the editing screen as the answer owner. It could send a restored Feed answer or exclude a restored Tag answer.",
+  "correction": "Find the latest unreversed explicit answer and check its batch. Preserve the last edit revision for stale checks.",
+  "id": "afe760e8b68645da9378564c10a09cb3"
+}
