@@ -1,16 +1,21 @@
 {
-  "revision": "f414adc88bdda6a8a3ec2c9240bfbdcddcb0cc1c",
+  "revision": "cbb11a2f49783e855e9e8034e58b132bd9dd1b3d",
   "dirty": true,
-  "spec_blob": "f757a578dd49232e9b033e1c2226d369945ecb39",
-  "acceptance_blob": "cdbbb58105c2c5b9d075b5826eec80567d560309",
+  "spec_blob": "8518973f181d4db1abf937a52430d05bbddca3d3",
+  "acceptance_blob": "e540e8a4aeaa2c2bc538faac734a6dc2091d9667",
   "scenarios": {
+    "test_block_unapproved_transport": "failed",
+    "test_changed_source_and_uncertain_results": "failed",
     "test_collect_once_across_hosts_without_hooks": "failed",
     "test_count_question_and_wrapper_gaps": "failed",
     "test_current_candidate_follows_skip_correction_and_undo": "failed",
     "test_dry_run_leaves_cases_empty": "passed",
     "test_frozen_mixed_review_survives_refresh": "failed",
+    "test_reopen_after_correction_and_new_batch": "failed",
     "test_review_the_full_wrapper": "failed",
     "test_scheduled_summary_contains_only_counts": "failed",
+    "test_score_the_same_five_with_one_prompt": "failed",
+    "test_send_only_reviewed_direct_calls": "failed",
     "test_wrapper_prediction_stops_before_transport": "failed"
   }
 }
