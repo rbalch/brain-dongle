@@ -339,6 +339,11 @@ get no verdict. Press Esc and `q` to quit. The demo uses fake data in memory.
 Try individual screens with `make demo-review`, `make demo-coverage`,
 `make demo-compare` or `make demo-feed`.
 
+Run `make demo-long` for a 289-character command, a long path and a
+multiline wrapper. On the first request, compare the instruction to keep
+the draft local with the final `demo-send` step. Move to the fourth case
+and press End to read the last paragraph. Nothing runs.
+
 ### Collect or catch up
 
 **Before upgrading**, set `services.bdongle-ingest.practiceCollect = false;`
@@ -397,6 +402,16 @@ Each answer applies only to its own case.
 Use `--sample recent` for the previous newest-first order, `--limit N` for a
 different batch size and `bdongle lab tag --resume` to return to the saved
 batch and position.
+
+The Cobalt queue shows up to five rows on a large screen. The demo previews
+each command. Private practice shows the selected command and keeps the
+other commands hidden. Press `f` to hide or show the list. Small windows
+give the space to the selected request. Resize to at least 48 columns
+and 22 rows. Terminals with fewer than 256 colors use monochrome.
+
+Use ↑↓ to browse requests and ←→ to choose a tag. A line number marks each
+source line. ↳ continues the same line. PgUp and PgDn scroll, `[` and `]`
+move one row, and Home and End jump to the start and end of the request.
 
 Use Enter on the focused choice, or press `a` to delegate next time, `p` to
 ask first, or `s` to skip. `c` opens context, `e` keeps an optional note,

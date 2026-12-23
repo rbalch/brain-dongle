@@ -35,8 +35,8 @@ check: ## Run the same checks as CI
 	$(MAKE) preferences-check
 	$(MAKE) test
 
-.PHONY: demo demo-review demo-coverage demo-compare demo-feed
+.PHONY: demo demo-review demo-long demo-coverage demo-compare demo-feed
 demo: ## Try the synthetic review demo
 	@PYTHONPATH=src python3 -B scripts/demo.py demo
-demo-review demo-coverage demo-compare demo-feed: ## Open a synthetic demo screen
+demo-review demo-long demo-coverage demo-compare demo-feed: ## Open a synthetic demo screen
 	@PYTHONPATH=src python3 -B scripts/demo.py $(patsubst demo-%,%,$@)

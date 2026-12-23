@@ -12,3 +12,5 @@ date: '2026-12-17'
   Leave space between fields. Use borders and aligned columns for tables.
   Show which host, branch and folder a request came from before asking
   him to judge it.
+  Ryan chose the Cobalt queue for Tag on 2026-12-23. Test long commands,
+  long tasks and small windows. Keep the decision keys visible while scrolling.

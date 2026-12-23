@@ -182,6 +182,7 @@ def test_redirected_input():
 def test_direct_targets_and_terminal_restore(tmp_path):
     for target, title in [
         ('demo-review', 'Tag requests'),
+        ('demo-long', 'demo-report'),
         ('demo-coverage', 'Check sources'),
         ('demo-compare', 'Compare prompts'),
         ('demo-feed', 'Side feed'),
@@ -350,7 +351,7 @@ def test_offline_launch_without_writes(tmp_path):
         'UV_OFFLINE': '1',
         'TERM': 'xterm-256color',
     }
-    for target in ('demo', 'demo-review', 'demo-coverage', 'demo-compare', 'demo-feed'):
+    for target in ('demo', 'demo-review', 'demo-long', 'demo-coverage', 'demo-compare', 'demo-feed'):
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
         process = subprocess.Popen(

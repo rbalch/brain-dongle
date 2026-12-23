@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from textwrap import wrap
 from typing import NamedTuple
 
+from brain_dongle import tag_queue
+
 ENTER = ('\r', '\n', c.KEY_ENTER)
 UP = (c.KEY_UP, 'k')
 DOWN = (c.KEY_DOWN, 'j')
@@ -35,6 +37,7 @@ class Demo:
         except c.error:
             pass
         self.cyan, self.green, self.gold, self.pink, self.selected, self.mute = B, B, B, B, c.A_REVERSE, c.A_DIM
+        self.cobalt = tag_queue.Cobalt()
         self.hotkey = B
         self.buttons = [self.selected] * 3
         if c.has_colors() and 'NO_COLOR' not in os.environ:
@@ -44,6 +47,7 @@ class Demo:
                 bg = -1
             except c.error:
                 bg = c.COLOR_BLACK
+            self.cobalt = tag_queue.colors()
             palette = [c.COLOR_CYAN, c.COLOR_GREEN, c.COLOR_YELLOW, c.COLOR_MAGENTA, c.COLOR_BLACK]
             if c.COLORS >= 256:
                 palette = [81, 114, 221, 212, 17]
@@ -62,6 +66,8 @@ class Demo:
     def reset(self):
         self.index = self.choice = self.source = self.trial = self.feed = 0
         self.menu_index = self.page
+        self.page_step = 1
+        self.focus = self.at_end = False
         self.scroll = self.dialog_scroll = 0
         self.popup = self.notice = self.draft = ''
         self.help_return = ('', 0)
@@ -624,12 +630,21 @@ class Demo:
             y + h - 2, x + 3, foot + ('   ↑↓ Scroll' if self.dialog_max and name != 'Help' else ''), self.cyan, w - 6
         )
 
+    @property
+    def practice_queue(self):
+        return self.page == 0 and not getattr(self.data, 'operational', False)
+
     def draw(self):
         self.h, self.w = self.s.getmaxyx()
         self.s.erase()
         self.small = self.h < 22 or self.w < 48
         if self.small:
             self.put(0, 0, self.data.label_short + '   Resize to 48 by 22 or larger.   q Quit', B)
+        elif self.practice_queue and self.popup != 'Menu':
+            if self.popup:
+                self.modal()
+            else:
+                tag_queue.draw(self)
         else:
             w = min(self.w - 4, 104)
             x = (self.w - w) // 2
@@ -649,6 +664,7 @@ class Demo:
     def move(self, amount):
         self.index = max(0, min(len(self.data.cases) - 1, self.index + amount))
         self.choice = self.scroll = 0
+        self.at_end = False
 
     def undo(self):
         if self.history:
@@ -755,6 +771,26 @@ class Demo:
             return
         self.notice = ''
         self.dialog_scroll = 0
+        if self.practice_queue:
+            if k == 'f':
+                self.focus = not self.focus
+                return
+            if k in (c.KEY_HOME, c.KEY_END, c.KEY_PPAGE, c.KEY_NPAGE, '[', ']'):
+                self.at_end = k == c.KEY_END
+                amount = {
+                    c.KEY_HOME: -self.scroll_max,
+                    c.KEY_END: self.scroll_max,
+                    c.KEY_NPAGE: self.page_step,
+                    c.KEY_PPAGE: -self.page_step,
+                    '[': -1,
+                    ']': 1,
+                }[k]
+                self.scroll = min(self.scroll_max, max(0, self.scroll + amount))
+                return
+            if k in UP + DOWN:
+                return self.move(1 if k in DOWN else -1)
+            if k in ('u', c.KEY_BACKSPACE, '\x7f'):
+                self.at_end = False
         if k == 'q':
             return False
         if k == '\x1b':
@@ -842,6 +878,8 @@ PRACTICE_HELP = {
     'Tag requests': [
         'Allow means you would delegate this request. Ask means you want a prompt.',
         'Enter saves the focused choice. [a] Allow, [p] Ask and [s] Skip act immediately.',
+        '↑↓ moves between requests. ←→ chooses a tag. f hides or shows the queue.',
+        'Home and End jump to the first and last rows. [ and ] scroll by one row.',
         'Judge each Codex wrapper as a whole. PgUp and PgDn scroll. Wrappers stay local.',
         'Moving focus saves nothing. Skip gives no answer. Practice tags never change permissions.',
         '[b] Back   [n] Next   [u] Undo   [q] Quit and keep your place',
