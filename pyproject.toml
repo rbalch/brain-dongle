@@ -35,7 +35,7 @@ packages = ["src/brain_dongle"]
 
 [tool.ruff]
 line-length = 120
-src = ["src", "tests", "controls", "governance"]
+src = ["src", "tests", "scripts"]
 
 [tool.ruff.lint]
 extend-select = [
@@ -48,13 +48,8 @@ extend-select = [
 [tool.ruff.format]
 quote-style = "single"
 
-[tool.ty.environment]
-# The governance scripts are executables, not an installed package, so ty needs the
-# same search path pytest gets from `pythonpath` below.
-extra-paths = ["governance/scripts"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "governance/scripts"]
+pythonpath = ["src"]
 addopts = "-ra --strict-markers --strict-config"
 xfail_strict = true

@@ -14,10 +14,11 @@ From the personal Git checkout, run:
 bdongle approvals setup
 ```
 
-Setup previews the changes, installs or reuses the hooks and credential, guides a
-fresh Codex permission test, and checks the scored case. Confirm the reviewer,
-project trust and observation when asked. A pending result exits nonzero; rerun
-setup after the request arrives. Keep existing hooks, including SessionStart.
+Setup works from any directory, installs or reuses the hooks and credential,
+and finishes after installation. Use `bdongle approvals setup --status` after a
+normal request to check delivery and scoring. To run a guided project test,
+use `bdongle approvals setup --verify` from a checkout with an origin. Keep
+existing hooks, including SessionStart.
 The [onboarding guide](onboarding.md) covers the full local path, diagnosis,
 safe retry and undo. Click proof and live approval remain unavailable.
 
@@ -63,7 +64,7 @@ it does not prove the reviewer or permission path. Preview makes no edits. Use e
 Health checks `/health`, sends the same synthetic request as probe and verifies the model. It displays
 the fixed deployment limits, endpoint status and elapsed time. Probe prints the request and full
 answer. Local setup previews changes, asks for confirmation, creates or reuses a private credential,
-and merges the user hooks. It offers the global reviewer setting separately. Private backups sit beside
+and merges the user hooks. Guided verification offers the global reviewer setting separately. Private backups sit beside
 the changed files; inspect them and rerun setup after a partial failure. A concurrent edit detected before
 replacement stops the install. An unrelated writer can still change a file between the final check and
 replacement, so avoid editing these settings during setup. Use `--print-only` for the scripted instructions,
@@ -327,3 +328,139 @@ The receiver checks the peer ID, address and route and binds the connection to
 `tailscale0`. Doctor reports a blocked route when verification fails. Other
 transports continue to work without this setting. Live approval still needs project trust, click evidence, a supported client and an active policy.
 The current Codex adapter does not provide the required proof, so requests stay manual.
+
+## Private practice collection
+
+After applying migration 0032, run `bdongle lab collect --dry-run` to preview
+counts, then `bdongle lab collect` to save practice cases. Run it again to
+check for duplicates and conflicts. `bdongle lab show ID` prints one case and
+its source IDs. A missing or unlinked reviewer stays unknown. These cases do
+not change permissions.
+
+For a private aggregate count, run:
+
+```sql
+select origin, count(*) from practice_cases group by origin;
+```
+
+### Synthetic terminal demo
+
+Run `make demo` to try all four screens without live data. Start on a specific
+screen with `make demo-review`, `make demo-coverage`, `make demo-compare`, or
+`make demo-feed`. The examples and answers stay in memory. To add a scene,
+add its synthetic data and rendering to `scripts/demo.py`, then add it to the
+screen navigation and tests.
+
+### Switch private views
+
+The interactive `lab tag`, `coverage`, `compare` and `watch` commands open their
+own view. Press `1`–`4` to switch, or `v` to open the menu and use arrows and
+Enter. Esc closes the current dialog, then returns to Tag. Notes keep typed keys
+as text. Switching only reads saved data; it does not collect, predict or run a
+comparison. A missing view shows the command needed to create its data. Help uses
+left and right for topics and up and down to scroll; `r`, `x` and `c` explain
+those actions without running them. `q` quits.
+
+### Tag saved requests
+
+After migration 0036, run `bdongle lab tag` in a terminal to review up to five
+untagged requests. The default sample groups exact repeats when their scope is
+known, may pair two recorded commands that differ by one flag, and draws one
+remaining case at random. It fills other slots across tool and host groups,
+with reported denials first. The screen lists eligible groups and the selected
+count. This deliberate bias means the sample is not an accuracy estimate.
+Each answer applies only to its own case.
+
+Use `--sample recent` for the previous newest-first order, `--limit N` for a
+different batch size and `bdongle lab tag --resume` to return to the saved
+batch and position.
+
+Use Enter on the focused choice, or press `a` to delegate next time, `p` to
+ask first, or `s` to skip. `c` opens context, `e` keeps an optional note,
+and `r` shows the reviewer report, stored prediction and current tag.
+`x` shows disagreements with stored predictions. Use `b` and `n` to move,
+`u` to undo a saved tag, `?` for Help and `q` to quit. `bdongle lab show ID`
+includes the full tag history.
+
+`bdongle decisions review` opens operational approval cases in the same
+terminal layout. Changing an operational Allow to Ask can suspend a matching
+live rule. Redirected input uses the line commands. The private lab saves
+practice tags in its own tables.
+
+### Check collection coverage
+
+Run `bdongle lab coverage` on brain-dongle from any working directory. It
+opens Check sources in a terminal. Use the arrows to select a row, Enter
+for details and ? for help. Redirect output for a plain report or use
+`bdongle lab coverage --days 14 --json` for aggregate data. The default
+window is seven rolling days.
+
+- Check the host's last pull and attempt first. An unreachable host may be
+  asleep. A successful pull reports what the collector saw. It cannot
+  prove that every source exists, that new files arrived or that ingest ran.
+- For Claude Code, check `~/.claude/projects/`. For Codex, check
+  `~/.codex/sessions/`. For Pi, check `~/.pi/agent/sessions/`. Confirm
+  the agent ran on that host and writes there. For atuin, check
+  `~/.atuin/data/history.db`. Its command count measures shell activity.
+- If a source was present on the last pull, check the latest ingest run and
+  the source's file and parse counts. Activity uses the timestamps inside the
+  records. Undated entries and inconsistent file links have separate counts.
+- Check host enrollment and the Codex evidence hook when a feed is absent.
+  A known decision is a report with a unique archived Codex call. The
+  receipt totals include unmatched reports and count each event once
+  after enrollment. A report marked `user` names its reported source.
+  Execution, approval requests and model predictions have separate counts.
+
+Coverage reads stored data. It works without a Git checkout and does not
+contact hosts or models.
+
+### Private prompt practice
+
+`bdongle lab prompt` shows the stock instruction and saved practice versions.
+Run `bdongle lab prompt --edit` to edit the latest version in `$VISUAL` or
+`$EDITOR`. Review the diff and confirm to save. The private version does not
+change the active policy. To try an earlier version, use its ID:
+
+```sh
+bdongle lab predict CASE_ID --prompt VERSION_ID
+bdongle lab show CASE_ID
+```
+
+A failed prediction can be retried with `--retry`. The tag screen uses saved
+predictions for the prompt pinned when the batch starts; it does not call the
+model. In Reveal, P(Allow) is the probability of allowing the request. For an
+Ask result, confidence is its complement. Mistakes counts only matching saved
+predictions. Missing, stale, abstaining and failed results are not answers.
+
+For aggregate inspection, use `select count(*) from practice_prompts;` and
+`select count(*) from practice_predictions;`. These tables are separate from
+live policies and grants.
+
+Compare two saved versions on the latest current tags, or reopen a saved run:
+
+```sh
+bdongle lab compare OLD_VERSION NEW_VERSION --limit 20
+bdongle lab compare --show RUN_ID
+```
+
+The run freezes its tags and evidence before calling the model. Reopening it
+makes no model calls. A stale mark means the current tag or evidence changed;
+the saved counts still use the original snapshot. The table starts with changed
+answers. Press `d` for all cases, use arrows to select a row, Enter for details,
+`?` for help, Escape to go back and `q` to quit. Redirected output gives a text
+report. Both error counts use cases where both versions answered. Errors, skipped inputs and abstentions appear separately. A `!` marks a new
+unwanted allow, and `*` marks a stale case. This selected practice sample may include cases
+used to edit the prompt and cannot measure general accuracy.
+
+### Follow practice requests
+
+Run `bdongle lab watch` in a separate terminal, or add `--prompt VERSION` to
+select a saved prompt. The feed reads the 20 most recent cases every five
+seconds. Transcripts appear after ingest and `bdongle lab collect`; press `c`
+to collect saved observations on demand. Collection does not run on a timer.
+
+Use arrows to select, Enter to review the focused case, `g` to predict one selected case,
+`a` or `p` to tag Allow or Ask, `s` to skip, `e` to add a reason, and `u` to
+undo. Press `n` for new arrivals, `?` for help and `q` to quit. Predictions
+and tags are private practice and do not change live permissions. Prediction
+and collection can take time; the feed remains usable while they run.

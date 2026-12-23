@@ -1,6 +1,7 @@
 """Inspect and review decisions, and probe the System One deployment."""
 
 import argparse
+import curses
 import json
 import sys
 from time import monotonic
@@ -18,6 +19,7 @@ from brain_dongle import (
     decision_review,
     decision_scores,
     decision_screen,
+    review_menu,
     systemone,
 )
 from brain_dongle.commands.show import clean
@@ -344,8 +346,15 @@ def _interactive(
 ) -> None:
     groups = decision_review.group_ids(items)
     pos = start
+    terminal = sys.stdin.isatty() and sys.stdout.isatty()
     while pos < len(items):
         case = items[pos]
+        if terminal and case.row['kind'] == 'approval':
+            pos, quit_review = _approval_screen(conn, review, items, pos)
+            if quit_review:
+                print(f'Saved position at case {items[pos].id}')
+                return
+            continue
         _facts(case, groups[case.group_key])
         while True:
             reply = _ask('[next/back/skip/reveal/save/quit] ')
@@ -353,6 +362,8 @@ def _interactive(
                 print(f'Saved position at case {case.id}')
                 return
             action, _, answer = reply.partition(' ')
+            if case.row['kind'] == 'approval' and action in case.choices and not answer:
+                action, answer = 'save', action
             if action == 'reveal':
                 _reveal(conn, decision_review.get_case(conn, case.id))
             elif action in ('back', 'next', 'skip', 'save'):
@@ -383,6 +394,79 @@ def _interactive(
             else:
                 print('Choose next, back, skip, reveal, save or quit.')
     print('Review complete')
+
+
+def _approval_screen(
+    conn: psycopg.Connection, review: decision_review.Review, items: list[decision_review.Case], pos: int
+) -> tuple[int, bool]:
+    first, last = pos, pos + 1
+    while first > 0 and items[first - 1].row['kind'] == 'approval':
+        first -= 1
+    while last < len(items) and items[last].row['kind'] == 'approval':
+        last += 1
+    contexts, displays, answers, notes = [], [], {}, {}
+    for index, item in enumerate(items[first:last]):
+        case = decision_review.get_case(conn, item.id)
+        evidence, outcome = case.evidence, case.outcome
+        contexts.append(
+            review_menu.Context(
+                'Approval',
+                clean(case.row['host']) or 'unknown',
+                clean(evidence.get('project')) or 'unknown',
+                clean(evidence.get('branch')) or 'unknown',
+                clean(evidence.get('cwd'), full=True) or 'unknown',
+                case.row['created_at'].strftime('%H:%M:%S'),
+                'unknown',
+                (),
+                '',
+            )
+        )
+        report = (
+            f'Automatic: {outcome["automatic"] or "none"} · Human click: {outcome["human"] or "unknown"}'
+            f' · Inferred: {outcome["inferred"] or "unknown"}'
+        )
+        displays.append(
+            review_menu.CaseDisplay(
+                str(case.id),
+                clean(evidence.get('description'), full=True),
+                clean(evidence.get('command'), full=True) or 'unknown',
+                report,
+                case.prediction.title() if case.prediction else 'Unknown',
+                f'P(Allow) {case.probability:.1%}' if case.probability is not None else '',
+            )
+        )
+        if case.label in case.choices:
+            answers[index] = case.choices.index(case.label)
+
+    boundary = False
+
+    def update(following: int, answer: str | None = None, reason: str | None = None):
+        nonlocal pos, boundary
+        target = first + following
+        if target < 0:
+            return False
+        with conn.transaction():
+            decision_review.advance(conn, review, items[pos].id, items[target].id if target < len(items) else None)
+            if answer is not None:
+                decision_review.append_label(conn, items[pos].id, answer, reason)
+        pos = target
+        boundary = following < 0 or target >= last
+        return boundary
+
+    def save(index: int, pick: int, reason: str | None, following: int):
+        choices = items[first + index].choices
+        update(following, choices[pick] if pick < len(choices) else None, reason)
+
+    review_menu.run_saved(
+        review_menu.SavedData(displays, contexts, operational=True),
+        start=pos - first,
+        answers=answers,
+        notes=notes,
+        skipped=set(),
+        save=save,
+        move=update,
+    )
+    return pos, not boundary
 
 
 def _review(conn: psycopg.Connection, args: argparse.Namespace) -> None:
@@ -443,7 +527,9 @@ def _review_command(args: argparse.Namespace) -> int:
         return 0
     except decision_review.ReviewError as exc:
         return _error(str(exc))
-    except (ValueError, OSError, TypeError, psycopg.Error):
+    except KeyboardInterrupt:
+        return 130
+    except (ValueError, OSError, TypeError, curses.error, psycopg.Error):
         return _error('cannot read or update decision review')
 
 

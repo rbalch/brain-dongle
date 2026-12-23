@@ -14,22 +14,31 @@ import psycopg
 from brain_dongle import approval_gate, approval_hosts, config, db, systemone
 
 
-def _codex_config(path: Path, label: str, project: str | None = None) -> str | None:
+def _codex_config(
+    path: Path, label: str, project: str | None = None, *, verbose: bool = True, overrides: list[bool] | None = None
+) -> str | None:
     try:
         data = tomllib.loads(path.read_text())
     except FileNotFoundError:
-        print(f'{label} Codex config: missing')
+        if verbose:
+            print(f'{label} Codex config: missing')
         return None
     except (OSError, ValueError, UnicodeError):
-        print(f'{label} Codex config: unreadable')
+        print(f'{label} Codex config unreadable: {path}')
         return None
     reviewer = data.get('approvals_reviewer')
-    print(f'{label} reviewer: {reviewer if reviewer in ("user", "auto_review") else "unknown"}')
+    if overrides is not None and label == 'Project' and reviewer == 'auto_review':
+        overrides.append(True)
+    if verbose or reviewer == 'auto_review':
+        print(f'{label} reviewer: {reviewer if reviewer in ("user", "auto_review") else "unknown"}')
     projects = data.get('projects')
     selected = projects.get(project) if isinstance(projects, dict) and project else None
     if isinstance(selected, dict) and selected.get('approvals_reviewer') in ('user', 'auto_review'):
         reviewer = selected['approvals_reviewer']
-        print(f'{label} selected project reviewer: {reviewer}')
+        if overrides is not None and reviewer == 'auto_review':
+            overrides.append(True)
+        if verbose or reviewer == 'auto_review':
+            print(f'{label} selected project reviewer: {reviewer}')
     return reviewer if reviewer in ('user', 'auto_review') else None
 
 
@@ -111,19 +120,46 @@ def hook_command(host: str, path: Path, url: str, click_evidence: bool = False) 
     return shlex.join(['env', *flags, *command, 'approvals', 'hook'])
 
 
-def preview(host: str, path: Path, url: str, version: str | None) -> int:
+def heading(text: str) -> None:
+    color = sys.stdout.isatty() and 'NO_COLOR' not in os.environ and os.environ.get('TERM') != 'dumb'
+    print(f'\n\033[1;36m{text}\033[0m' if color else f'\n{text}')
+
+
+def status(label: str, message: str) -> None:
+    color = sys.stdout.isatty() and 'NO_COLOR' not in os.environ and os.environ.get('TERM') != 'dumb'
+    code = {'Ready': 32, 'Needs action': 33, 'Blocked': 31}[label]
+    title = f'\033[{code}m{label}\033[0m' if color else label
+    print(f'{title}: {message}')
+
+
+def preview(host: str, path: Path, url: str, version: str | None, *, checks: dict[str, bool] | None = None) -> int:
     project = approval_hosts.discover_project(str(Path.cwd()))
-    print('Local setup checks:')
-    print(f'Host: {host}; Codex version: {version or "unknown"}')
-    if project:
+    heading('Checks')
+    print('Checking setup. Next actions follow the results.')
+    if checks is None:
+        print(f'Host: {host}; Codex version: {version or "unknown"}')
+    if project and checks is None:
         print(f'Project: {project.root}; Git common directory: {project.common_dir}; remote: {project.remote}')
-    else:
+    elif not project:
         print('Project Git identity: unknown')
     codex_home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
-    reviewer = _codex_config(codex_home / 'config.toml', 'User', project.root if project else None)
+    overrides: list[bool] = []
+    reviewer = _codex_config(
+        codex_home / 'config.toml',
+        'User',
+        project.root if project else None,
+        verbose=checks is None,
+        overrides=overrides,
+    )
     if project:
-        reviewer = _codex_config(Path(project.root) / '.codex' / 'config.toml', 'Project') or reviewer
+        reviewer = (
+            _codex_config(
+                Path(project.root) / '.codex' / 'config.toml', 'Project', verbose=checks is None, overrides=overrides
+            )
+            or reviewer
+        )
     hooks = codex_home / 'hooks.json'
+    installed = 0
     hook_url = url if approval_hosts.trusted_origin(url) else '<blocked receiver URL>'
     expected_hooks = {hook_command(host, path, hook_url), hook_command(host, path, hook_url, True)}
     try:
@@ -144,11 +180,14 @@ def preview(host: str, path: Path, url: str, version: str | None) -> int:
                 )
                 for item in values
             )
-            print(f'Codex {event} hook: {"installed" if found else "missing"}')
+            if checks is None:
+                print(f'Codex {event} hook: {"installed" if found else "missing"}')
+            installed += int(found)
     except FileNotFoundError:
-        print('Codex PreToolUse hook: missing; PermissionRequest hook: missing')
+        if checks is None:
+            print('Codex PreToolUse hook: missing; PermissionRequest hook: missing')
     except (OSError, ValueError, UnicodeError):
-        print('Codex hooks: unreadable')
+        print(f'Codex hooks unreadable: {hooks}')
     try:
         cfg = config.load()
     except (OSError, ValueError):
@@ -160,14 +199,27 @@ def preview(host: str, path: Path, url: str, version: str | None) -> int:
         else:
             print('Database and project trust: unknown until settings are fixed')
         print('Model health and eligibility: unknown until settings are fixed')
-        print('Blocked: invalid settings. Preview makes no edits.')
+        status('Blocked', 'invalid settings.' + (' Preview makes no edits.' if checks is None else ''))
+        print('Next action: fix the effective settings, then retry setup.')
         return 1
     credential_ok = _database(cfg, host, path, project)
     receiver_ok = _receiver(url, cfg.approvals_enabled)
     model_ok = _model(cfg)
+    if checks is not None:
+        checks.update(
+            receiver=receiver_ok,
+            model=model_ok,
+            enabled=cfg.approvals_enabled,
+            project=project is not None,
+            installed=installed == 2,
+            credential=credential_ok,
+            override=bool(overrides),
+        )
     print('Session policy and actual reviewer proof: unknown. Live mode unavailable.')
     hook = hook_command(host, path, hook_url)
-    print(f'Proposed hook changes: PreToolUse and PermissionRequest, Bash matcher, timeout 3: {hook}')
+    if checks is None:
+        heading('Proposed changes')
+        print(f'Proposed hook changes: PreToolUse and PermissionRequest, Bash matcher, timeout 3: {hook}')
     blockers = []
     if not credential_ok:
         blockers.append('enrollment or credential')
@@ -180,6 +232,12 @@ def preview(host: str, path: Path, url: str, version: str | None) -> int:
     if project is None:
         blockers.append('project identity')
     if reviewer == 'auto_review':
-        blockers.append('auto_review override')
-    print(f'Blocked: {", ".join(blockers) if blockers else "none detected"}. Preview makes no edits.')
-    return 1 if blockers else 0
+        status('Needs action', 'auto_review may override manual review; check the reviewer during verification.')
+    if checks is None:
+        if blockers:
+            status('Blocked', f'{", ".join(blockers)}. Preview makes no edits.')
+            print(f'Next action: check {blockers[0]}, then run approvals setup again.')
+        else:
+            status('Ready', 'checks passed. Preview makes no edits.')
+            print('Next action: run approvals setup to continue.')
+    return 1 if blockers or reviewer == 'auto_review' else 0

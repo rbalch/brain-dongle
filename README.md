@@ -215,30 +215,57 @@ bdongle decisions probe --fixture approval --show-request
 
 </details>
 
-<details>
-<summary><strong>Work on the code</strong></summary>
+## Development
 
-
-From a checkout, use the Nix development shell. Tests expect a separate PostgreSQL
-database named `braindongle_test` with `vector` enabled. To use a different test database,
-set `BDONGLE_TEST_DATABASE_URL` to a database whose name ends in `_test`.
+Use `develop` for contributions. The `main` branch tracks releases. In a fresh
+clone, start with the following commands. The Git setting tells Seshat where
+to find approved specs and applies to all linked worktrees in that clone.
 
 ```bash
+git fetch origin
+git switch develop
+git config --local seshat.base refs/remotes/origin/develop
 nix develop
-uv sync
+uv sync --locked
 make check
 ```
 
-</details>
+The development shell includes [Seshat](https://github.com/rbalch/seshat).
+Start a new Codex or Claude Code session in that shell and describe a feature
+with `$seshat` or `/seshat`. Both skills ship with the repo.
 
-Browse the [specs](docs/specs/), [design decisions](docs/adr/), and
-[project checks](docs/governance-harness.md). [AGENTS.md](AGENTS.md) describes how
-coding agents work in this repo.
+1. Review the spec, runnable examples and starting results in one PR.
+2. After the spec merges, ask the agent to resume the feature by name.
+   Follow local tasks with `seshat watch` or get a snapshot with `seshat progress`.
+3. Review the implementation and before-and-after results in a second PR.
+
+Git shares `features/<name>/` and review findings under `ledger/`. Seshat
+shares live tasks across worktrees in one clone. A fresh clone starts without
+that task history. Fetch `origin/develop` again after merges.
+
+See [AGENTS.md](AGENTS.md) for review guidance, [earlier specs](docs/specs/)
+for past work and [design decisions](docs/adr/) for context.
+
+### Tests
+
+Each pytest run starts a fresh PostgreSQL 18 cluster with `vector` in a private directory under `/tmp`. It uses a
+local Unix socket and shares one database across workers, each with its own
+schema. This costs one server start and temporary disk space per run. Pytest
+stops the server and removes its files on exit. If shutdown fails, pytest
+reports the directory for recovery.
+
+For an existing test database, set `BDONGLE_TEST_DATABASE_URL` to a database
+whose name ends in `_test` and already has `vector` enabled. Pytest uses that
+database as provided. CI uses this option for its PostgreSQL service.
 
 ## Releases
 
-Ryan requests a release and merges its frozen `release-YYYY-MM-DD` branch into
-`main`. Preview with `python3 scripts/release-tag.py --rev HEAD`. The main merge
+When Ryan requests a release, cut `release-YYYY-MM-DD` from the fetched
+`origin/develop` tip using the UTC date. Append `b`, `c` and so on for further
+cuts that day. Open a PR from that frozen branch into `main` for Ryan to merge.
+Apply fixes by PR to the release branch and bring them back to `develop` by PR.
+
+Preview with `python3 scripts/release-tag.py --rev HEAD`. The main merge
 date may produce a different tag. Both Linux builds must pass before merge. Wait
 for publication, and retry a failed run with `gh run rerun <run-id> --failed`.
 Fetch tags, inspect `gh release view <tag>`, and compare

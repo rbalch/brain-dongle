@@ -18,7 +18,25 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "seshat": "seshat"
+      }
+    },
+    "seshat": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797887812,
+        "narHash": "sha256-f4ksEc9+jDbuTKdZh9x6QoApd7Z67nHOqHQBuhVdkTA=",
+        "owner": "rbalch",
+        "repo": "seshat",
+        "rev": "d8ba5330714f9c6b2b903f4e0268e82ed30021a8",
+        "type": "github"
+      },
+      "original": {
+        "owner": "rbalch",
+        "repo": "seshat",
+        "rev": "d8ba5330714f9c6b2b903f4e0268e82ed30021a8",
+        "type": "github"
       }
     }
   },

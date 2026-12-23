@@ -77,18 +77,23 @@ def test_walkthrough(
 
     def answer(prompt: str = '') -> str:
         context = capsys.readouterr().out + prompt
-        reply = 'user' if 'who' in prompt.lower() and 'review' in prompt.lower() else 'yes'
+        reply = (
+            'no'
+            if 'wait' in prompt.lower()
+            else ('user' if 'who' in prompt.lower() and 'review' in prompt.lower() else 'yes')
+        )
         prompts.append((context, reply))
         return reply
 
     monkeypatch.setattr('builtins.input', answer)
     # No event is sent until after the first run times out. The next run must
     # recover the same probe rather than minting a fresh marker.
-    status = cli.main(args)
+    status = cli.main([*args, '--verify'])
     assert credential.is_file() and (codex / 'hooks.json').is_file()
     assert status != 0
     pending = ''.join(context for context, _ in prompts) + capsys.readouterr().out
-    print(pending)
+    with capsys.disabled():
+        print(pending)
     assert 'pending' in pending.lower()
     marker_match = re.search(r'brain-dongle approval test ([A-Za-z0-9_-]+)', pending)
     assert marker_match is not None
@@ -114,8 +119,10 @@ def test_walkthrough(
     )
     assert not result.stdout.strip() or json.loads(result.stdout) == {}
     before_confirmations = len(prompts)
-    assert cli.main(args) == 0
+    assert cli.main([*args, '--verify']) == 0
     completed = ''.join(context for context, _ in prompts[before_confirmations:]) + capsys.readouterr().out
+    assert 'Run `printf ' not in completed
+    assert str(project) in completed and 'example.test/org/demo' in completed
     confirmations = prompts[before_confirmations:]
     assert any(reply == 'user' for _, reply in confirmations)
     assert sum(reply == 'yes' for _, reply in confirmations) >= 2
@@ -123,6 +130,7 @@ def test_walkthrough(
     print(completed)
     assert 'scored' in completed.lower() and 'observe' in completed.lower()
     assert 'ready' in completed.lower() and 'live' in completed.lower()
+    assert 'does not prove' in completed.lower() and 'human' in completed.lower()
     assert credential.read_text().strip() not in completed
     row = db.execute('select probabilities, error from decision_predictions').fetchone()
     assert row is not None and row[0] and row[1] is None
@@ -130,7 +138,7 @@ def test_walkthrough(
     assert len(trust) == 1 and trust[0][0] == 'demo' and trust[0][3] and trust[0][4] is None
     assert db.execute('select count(*) from approval_click_events').fetchone() == (0,)
     before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in codex.iterdir() if p.is_file()}
-    assert cli.main(args) == 0
+    assert cli.main([*args, '--verify']) == 0
     rerun = capsys.readouterr().out
     print(rerun)
     assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in codex.iterdir() if p.is_file()} == before
@@ -141,7 +149,7 @@ def test_walkthrough(
 
 def begin_probe(install: tuple[Path, Path, list[str]], capsys: pytest.CaptureFixture[str]) -> tuple[str, str]:
     codex, credential, args = install
-    status = cli.main(args)
+    status = cli.main([*args, '--verify'])
     assert credential.is_file() and (codex / 'hooks.json').is_file()
     assert status != 0
     output = capsys.readouterr().out
@@ -152,12 +160,12 @@ def begin_probe(install: tuple[Path, Path, list[str]], capsys: pytest.CaptureFix
     return match.group(1), hooks['PermissionRequest'][0]['hooks'][0]['command']
 
 
-def send_hook(hook: str, project: Path, marker: str, *, host: str = 'demo') -> None:
+def send_hook(hook: str, project: Path, marker: str, *, host: str = 'demo', call_id: str = 'synthetic-call') -> None:
     event = {
         'hook_event_name': 'PermissionRequest',
         'tool_name': 'Bash',
         'tool_input': {'command': f"printf 'brain-dongle approval test {marker}\\n'"},
-        'tool_use_id': 'synthetic-call',
+        'tool_use_id': call_id,
         'session_id': 'synthetic-session',
         'turn_id': 'synthetic-turn',
         'cwd': str(project),
@@ -191,7 +199,7 @@ def test_unmatched_or_unscored_probe_stays_pending(
     elif mismatch == 'model-error':
         fake.errors['POST'] = (503, b'')
     send_hook(hook, target, marker, host='other' if mismatch == 'host' else 'demo')
-    assert cli.main(install[2]) != 0
+    assert cli.main([*install[2], '--verify']) != 0
     output = capsys.readouterr().out.lower()
     assert 'pending' in output or 'failed' in output
     assert db.execute('select count(*) from approval_projects').fetchone() == (0,)
@@ -208,7 +216,7 @@ def test_declined_trust_leaves_project_unchanged(
     marker, hook = begin_probe(install, capsys)
     send_hook(hook, project, marker)
     monkeypatch.setattr('builtins.input', lambda *_: 'no')
-    assert cli.main(install[2]) != 0
+    assert cli.main([*install[2], '--verify']) != 0
     assert db.execute('select count(*) from approval_projects').fetchone() == (0,)
 
 
@@ -222,7 +230,7 @@ def test_changed_remote_invalidates_pending_probe(
         check=True,
         timeout=5,
     )
-    assert cli.main(install[2]) != 0
+    assert cli.main([*install[2], '--verify']) != 0
     assert db.execute('select count(*) from approval_projects').fetchone() == (0,)
 
 
@@ -248,7 +256,7 @@ def test_reenrollment_invalidates_probe(
     db.commit()
     install[1].unlink()
     approval_hosts.write_credential(install[1], replacement)
-    assert cli.main(install[2]) != 0
+    assert cli.main([*install[2], '--verify']) != 0
     assert db.execute('select count(*) from approval_projects').fetchone() == (0,)
 
 
@@ -260,7 +268,7 @@ def test_old_case_does_not_complete_probe(
     db.execute("update decision_events set created_at = clock_timestamp() - interval '1 day'")
     db.execute("update decision_cases set created_at = clock_timestamp() - interval '1 day'")
     db.commit()
-    assert cli.main(install[2]) != 0
+    assert cli.main([*install[2], '--verify']) != 0
     assert db.execute('select count(*) from approval_projects').fetchone() == (0,)
 
 
@@ -274,7 +282,7 @@ def test_unknown_reviewer_cannot_finish(
     marker, hook = begin_probe(install, capsys)
     send_hook(hook, project, marker)
     monkeypatch.setattr('builtins.input', lambda *_: 'unknown')
-    assert cli.main(install[2]) != 0
+    assert cli.main([*install[2], '--verify']) != 0
     assert db.execute('select count(*) from approval_projects').fetchone() == (0,)
 
 
@@ -289,7 +297,7 @@ def test_auto_review_report_cannot_finish(
     send_hook(hook, project, marker)
     answers = iter(['yes', 'yes', 'auto_review'])
     monkeypatch.setattr('builtins.input', lambda *_: next(answers, 'auto_review'))
-    assert cli.main(install[2]) != 0
+    assert cli.main([*install[2], '--verify']) != 0
     assert db.execute('select count(*) from approval_projects').fetchone() == (0,)
 
 
@@ -309,7 +317,7 @@ def test_existing_live_mode_is_not_changed(
     db.commit()
     before = db.execute('select observe, live_since from approval_projects').fetchall()
     send_hook(hook, project, marker)
-    assert cli.main(install[2]) != 0
+    assert cli.main([*install[2], '--verify']) != 0
     output = capsys.readouterr().out.lower()
     assert 'already live' in output and 'brain-dongle approval test' not in output
     assert db.execute('select observe, live_since from approval_projects').fetchall() == before
@@ -370,13 +378,17 @@ def test_delayed_prediction_is_pending_until_final(
         while not any(method == 'POST' for method, _, _ in fake.requests) and time.monotonic() < deadline:
             time.sleep(0.01)
         assert any(method == 'POST' for method, _, _ in fake.requests)
-        assert cli.main(install[2]) != 0
+        assert cli.main([*install[2], '--verify']) != 0
+        pending = capsys.readouterr().out
+        assert 'waiting' in pending.lower() and 'scor' in pending.lower()
+        assert 'no need to send' in pending.lower()
+        assert 'Run `printf ' not in pending
         assert db.execute('select count(*) from approval_projects').fetchone() == (0,)
     finally:
         fake.release.set()
         worker.join(timeout=15)
         assert not worker.is_alive()
-    assert cli.main(install[2]) == 0
+    assert cli.main([*install[2], '--verify']) == 0
 
 
 @pytest.mark.parametrize('failure', ['duplicate', 'model-error'])
@@ -393,7 +405,7 @@ def test_terminal_probe_failure_allows_fresh_retry(
     send_hook(hook, project, marker)
     if failure == 'duplicate':
         send_hook(hook, project, marker)
-    assert cli.main(install[2]) != 0
+    assert cli.main([*install[2], '--verify']) != 0
     output = capsys.readouterr().out.lower()
     assert 'retry' in output and ('multiple' in output if failure == 'duplicate' else 'failed' in output)
     fake.errors.clear()

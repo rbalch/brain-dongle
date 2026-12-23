@@ -11,7 +11,12 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
-  outputs = { self, nixpkgs }:
+  inputs.seshat = {
+    url = "github:rbalch/seshat/d8ba5330714f9c6b2b903f4e0268e82ed30021a8";
+    flake = false;
+  };
+
+  outputs = { self, nixpkgs, seshat }:
     let
       systems = [ "aarch64-darwin" "aarch64-linux" "x86_64-linux" ];
       linuxSystems = [ "aarch64-linux" "x86_64-linux" ];
@@ -36,13 +41,20 @@
         default = pkgs.mkShell {
           packages = with pkgs; [
             python313
+            (python313Packages.buildPythonApplication {
+              pname = "seshat";
+              version = "0.1.0.dev0";
+              src = seshat;
+              pyproject = true;
+              build-system = [ python313Packages.hatchling ];
+              dependencies = with python313Packages; [ rich textual ];
+            })
             uv
             git
             gh
             gnumake
-            # psql client for the braindongle database on brain-dongle
-            # (server: ~/code/nixos/hosts/brain-dongle/postgres.nix).
-            postgresql_18
+            # psql and the server used by the disposable pytest cluster.
+            (postgresql_18.withPackages (ps: [ ps.pgvector ]))
             rsync
             sqlite
             jq

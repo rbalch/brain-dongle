@@ -15,6 +15,43 @@ TS = 'timestamp with time zone'
 
 # table -> {column: nullable}
 EXPECTED: dict[str, dict[str, bool]] = {
+    'practice_prompts': {
+        'id': False,
+        'parent_id': True,
+        'instruction': False,
+        'content_hash': False,
+        'created_at': False,
+    },
+    'practice_predictions': {
+        'id': False,
+        'case_id': False,
+        'fingerprint': False,
+        'model': False,
+        'prompt_id': False,
+        'probability_allow': True,
+        'result': False,
+        'latency_ms': False,
+        'created_at': False,
+    },
+    'practice_tags': {
+        'id': False,
+        'case_id': False,
+        'revision': False,
+        'answer': True,
+        'reason': True,
+        'batch_id': True,
+        'reverses': True,
+        'created_at': False,
+    },
+    'practice_tag_state': {
+        'singleton': False,
+        'batch_id': False,
+        'case_ids': False,
+        'position': False,
+        'generation': False,
+        'skipped': False,
+        'prompt_id': True,
+    },
     'decision_advice_inputs': {
         'id': False,
         'fingerprint': False,
@@ -213,6 +250,43 @@ def test_lesson_outcomes_migration_preserves_legacy_serves(fresh_db: psycopg.Con
 
 
 TYPES: dict[str, dict[str, str]] = {
+    'practice_prompts': {
+        'id': 'bigint',
+        'parent_id': 'bigint',
+        'instruction': 'text',
+        'content_hash': 'text',
+        'created_at': TS,
+    },
+    'practice_predictions': {
+        'id': 'bigint',
+        'case_id': 'text',
+        'fingerprint': 'text',
+        'model': 'text',
+        'prompt_id': 'bigint',
+        'probability_allow': 'double precision',
+        'result': 'text',
+        'latency_ms': 'double precision',
+        'created_at': TS,
+    },
+    'practice_tags': {
+        'id': 'bigint',
+        'case_id': 'text',
+        'revision': 'integer',
+        'answer': 'text',
+        'reason': 'text',
+        'batch_id': 'uuid',
+        'reverses': 'integer',
+        'created_at': TS,
+    },
+    'practice_tag_state': {
+        'singleton': 'boolean',
+        'batch_id': 'uuid',
+        'case_ids': 'ARRAY',
+        'position': 'integer',
+        'generation': 'bigint',
+        'skipped': 'ARRAY',
+        'prompt_id': 'bigint',
+    },
     'decision_advice_inputs': {
         'id': 'bigint',
         'fingerprint': 'text',
@@ -343,6 +417,9 @@ TYPES: dict[str, dict[str, str]] = {
 }
 
 UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
+    'practice_prompts': {('content_hash',)},
+    'practice_tags': {('case_id', 'revision'), ('case_id', 'reverses')},
+    'practice_cases': {('origin', 'host', 'source', 'native_session', 'native_id')},
     'decision_advice_inputs': {('fingerprint',)},
     'file_versions': {('host', 'source', 'rel_path', 'sha256')},
     'sessions': {('source', 'source_session_id')},
@@ -365,6 +442,12 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
+    'practice_prompts': ('id',),
+    'practice_predictions': ('id',),
+    'practice_tags': ('id',),
+    'practice_tag_state': ('singleton',),
+    'practice_cases': ('id',),
+    'practice_case_outcomes': ('case_id', 'fingerprint'),
     'decision_advice_inputs': ('id',),
     'approval_hosts': ('host',),
     'approval_projects': ('host', 'common_dir'),
@@ -735,3 +818,44 @@ def test_decision_runs_migrate_without_approval_host_or_rule_tables(
 def test_approval_rule_scope_is_unique_and_history_has_a_rule(db: psycopg.Connection) -> None:
     assert ('trust_id', 'relative_cwd', 'action') in key_columns(db, 'u')['approval_rules']
     assert ('rule_id',) in key_columns(db, 'f')['approval_rule_history']
+
+
+def test_practice_feed_batch_migration_preserves_existing_review(fresh_db: psycopg.Connection, tmp_path: Path) -> None:
+    reset_schema(fresh_db)
+    for path in default_migrations_dir().glob('*.sql'):
+        if path.stem < '0036_practice_feed_batch':
+            shutil.copy(path, tmp_path)
+    migrate(fresh_db, tmp_path)
+    fresh_db.execute(
+        'insert into practice_cases (id,origin,host,source,native_session,native_id,evidence,fingerprint) '
+        "values ('synthetic','archive','demo','codex','s','c','{}','f')"
+    )
+    fresh_db.execute("insert into practice_tags (case_id, revision, answer) values ('synthetic',1,'ask')")
+    fresh_db.execute(
+        'insert into practice_tag_state (batch_id, case_ids, position, skipped) '
+        "values ('00000000-0000-0000-0000-000000000001', array['synthetic'], 0, array['synthetic'])"
+    )
+    shutil.copy(default_migrations_dir() / '0036_practice_feed_batch.sql', tmp_path)
+    assert migrate(fresh_db, tmp_path) == ['0036_practice_feed_batch']
+    assert migrate(fresh_db, tmp_path) == []
+    assert one(fresh_db, 'select case_ids, position, skipped from practice_tag_state') == (
+        ['synthetic'],
+        0,
+        ['synthetic'],
+    )
+    assert one(fresh_db, 'select case_id, revision, answer from practice_tags') == ('synthetic', 1, 'ask')
+    fresh_db.execute(
+        'insert into practice_feed_batch_tags values '
+        "('00000000-0000-0000-0000-000000000001','synthetic',1,"
+        "'00000000-0000-0000-0000-000000000002',true)"
+    )
+    with pytest.raises(errors.RaiseException, match='append-only'):
+        fresh_db.execute('update practice_feed_batch_tags set was_skipped=false')
+    with pytest.raises(errors.RaiseException, match='append-only'):
+        fresh_db.execute('delete from practice_feed_batch_tags')
+    with pytest.raises(errors.ForeignKeyViolation):
+        fresh_db.execute(
+            'insert into practice_feed_batch_tags values '
+            "('00000000-0000-0000-0000-000000000001','synthetic',2,"
+            "'00000000-0000-0000-0000-000000000002',true)"
+        )
