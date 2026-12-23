@@ -179,6 +179,15 @@ By default, the server tries to pull hourly from 01:00 through 06:00 and ingests
 
 ### Upgrade an existing server
 
+**Before upgrading an enabled NixOS collector**, decide whether to keep
+private practice cases. The collector now saves copies of direct commands,
+whole Codex wrappers, context and outcomes in local PostgreSQL after successful
+scheduled ingest and episode build. This includes previously archived calls
+across hosts. It can increase disk use. To opt out of automatic refresh, set
+`services.bdongle-ingest.practiceCollect = false;` before rebuilding.
+Manual collection still works. The refresh makes no model requests.
+See the [private review walkthrough](docs/code-ryan-cli.md#private-practice-collection).
+
 Update the flake input and lock file, rebuild, then run these before using the new CLI.
 
 ```bash

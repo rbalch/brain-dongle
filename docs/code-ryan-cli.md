@@ -331,25 +331,48 @@ The current Codex adapter does not provide the required proof, so requests stay 
 
 ## Private practice collection
 
-After applying migration 0032, run `bdongle lab collect --dry-run` to preview
-counts, then `bdongle lab collect` to save practice cases. Run it again to
-check for duplicates and conflicts. `bdongle lab show ID` prints one case and
-its source IDs. A missing or unlinked reviewer stays unknown. These cases do
-not change permissions.
+Start with `make demo` in the development checkout. Press `a`, `p`, `a`, `s`.
+Use PgDn and PgUp to read the whole Codex wrapper. Press `u` to undo the
+skip, then `s`, `a`, `x`. Expect one unwanted allow among one Ask and one
+extra prompt among two Allow answers. The skipped action and the wrapper
+get no verdict. Press Esc and `q` to quit. The demo uses fake data in memory.
+Try individual screens with `make demo-review`, `make demo-coverage`,
+`make demo-compare` or `make demo-feed`.
 
-For a private aggregate count, run:
+### Collect or catch up
 
-```sql
-select origin, count(*) from practice_cases group by origin;
+**Before upgrading**, set `services.bdongle-ingest.practiceCollect = false;`
+to opt out of automatic refresh. By default an enabled NixOS collector runs
+`bdongle-practice-collect.service` after scheduled ingest and episode build
+succeed. It stores copies of commands, snippets, context and outcomes from
+all hosts in private local PostgreSQL. Allow extra space for this history.
+The job logs counts or a fixed error. It needs no network, hooks or model.
+A failure leaves ingest and its alerts alone. Switching it off keeps past cases.
+
+After migration 0037, check space and try the following on the collector.
+Keep reports and database output private.
+
+```sh
+bdongle lab coverage --days 7
+bdongle lab collect --dry-run --summary
+bdongle lab collect --summary
+bdongle lab collect --summary
 ```
 
-### Synthetic terminal demo
+Overlapping runs wait for each other. The second run should show `new: 0`
+unless new data arrived. Rerun after a missed job or late arrival. Omit
+`--summary` for source counts and case IDs. Inspect a conflict with
+`bdongle lab show ID`. The prior evidence stays intact. A changed input under
+the same native call ID needs investigation.
 
-Run `make demo` to try all four screens without live data. Start on a specific
-screen with `make demo-review`, `make demo-coverage`, `make demo-compare`, or
-`make demo-feed`. The examples and answers stay in memory. To add a scene,
-add its synthetic data and rendering to `scripts/demo.py`, then add it to the
-screen navigation and tests.
+Claude Code Bash, pi bash and Codex exec_command and shell_command supply
+direct actions. Codex exec and functions.exec can supply a **wrapper**.
+The collector looks for calls to `tools.exec_command(` or `tools.shell_command(`
+outside comments and quotes, with optional spacing. It skips template strings,
+including expressions inside them. Aliases and computed names can escape
+detection. Regular expressions can fool it. It never evaluates the code.
+One answer covers the whole snippet, even if it mentions several calls.
+Neither the snippet nor a successful result proves execution or approval.
 
 ### Switch private views
 
@@ -363,12 +386,12 @@ those actions without running them. `q` quits.
 
 ### Tag saved requests
 
-After migration 0036, run `bdongle lab tag` in a terminal to review up to five
+Run `bdongle lab tag --limit 5` in a terminal to review up to five
 untagged requests. The default sample groups exact repeats when their scope is
 known, may pair two recorded commands that differ by one flag, and draws one
-remaining case at random. It fills other slots across tool and host groups,
-with reported denials first. The screen lists eligible groups and the selected
-count. This deliberate bias means the sample is not an accuracy estimate.
+remaining case at random. The five include direct calls and wrappers
+and span hosts when available. Within groups, reported denials come first.
+The screen lists eligible groups and the selected count. This deliberate bias means the sample is not an accuracy estimate.
 Each answer applies only to its own case.
 
 Use `--sample recent` for the previous newest-first order, `--limit N` for a
@@ -386,6 +409,37 @@ includes the full tag history.
 terminal layout. Changing an operational Allow to Ask can suspend a matching
 live rule. Redirected input uses the line commands. The private lab saves
 practice tags in its own tables.
+
+### Score the saved Tag batch
+
+Before starting the next batch, run `bdongle lab score` or
+`bdongle lab score --json`. Each run sends fresh requests to the configured
+Decision model on the Spark. It uses the prompt version from the start of
+the batch and checks the same connection rules as `lab predict`. Only a
+current, explicit Tag answer on an unchanged, verified direct archive call
+qualifies. The model sees the host, command and known request fields.
+It gets no notes, answers, output or prior examples. A session folder
+does not establish the working directory of a command.
+
+Read unwanted allows first. Each means you chose Ask and the model chose
+Allow. An extra prompt means you chose Allow and the model chose Ask.
+A probability below 0.5 means Ask, 0.8 or above means Allow, and the rest
+abstain. Only pairs of verdicts enter the totals. Errors, unfinished cases,
+skips and other gaps stay visible. Five calls cannot establish safety for
+rare losses. Test synthetic targets with different evidence before any live use.
+
+Reopen the private record with `bdongle lab score --show ID` and optionally
+`--json`. This reads the original run offline. A stale flag means the input
+or answer changed or disappeared. A new score uses corrections. A new Tag
+batch replaces the current review but leaves past scores intact. On interruption
+the run keeps finished answers. Find recent runs without reading command text.
+
+```sql
+select id, created_at, jsonb_array_length(snapshot->'cases') as cases
+from practice_score_runs order by id desc limit 10;
+select run_id, result, count(*) from practice_score_results group by run_id, result;
+select origin, count(*) from practice_cases group by origin;
+```
 
 ### Check collection coverage
 
@@ -410,6 +464,16 @@ window is seven rolling days.
   receipt totals include unmatched reports and count each event once
   after enrollment. A report marked `user` names its reported source.
   Execution, approval requests and model predictions have separate counts.
+
+Each agent row splits dated, linked calls into direct actions, shell wrappers,
+other wrappers, questions, unresolved inputs and other calls. A group of
+picker questions counts once. An acknowledgment gives no answer. Among
+eligible calls, `saved` counts cases whose evidence still matches and
+`needs_tags` counts saved cases without a current answer. A current Allow
+or Ask makes one whole wrapper a private `wrapper_candidates` entry.
+Undo restores the prior answer or removes it. Skip creates no label.
+Practice never grants permission, exports examples or trains a model.
+Wrappers stay out of prediction, Feed requests, scoring and prompt comparison.
 
 Coverage reads stored data. It works without a Git checkout and does not
 contact hosts or models.
@@ -456,10 +520,10 @@ used to edit the prompt and cannot measure general accuracy.
 
 Run `bdongle lab watch` in a separate terminal, or add `--prompt VERSION` to
 select a saved prompt. The feed reads the 20 most recent cases every five
-seconds. Transcripts appear after ingest and `bdongle lab collect`; press `c`
-to collect saved observations on demand. Collection does not run on a timer.
+seconds. Transcripts appear after ingest and `bdongle lab collect`.
+Press `c` to collect on demand.
 
-Use arrows to select, Enter to review the focused case, `g` to predict one selected case,
+Use arrows to select, Enter to review the focused case, `g` to predict a direct call,
 `a` or `p` to tag Allow or Ask, `s` to skip, `e` to add a reason, and `u` to
 undo. Press `n` for new arrivals, `?` for help and `q` to quit. Predictions
 and tags are private practice and do not change live permissions. Prediction
