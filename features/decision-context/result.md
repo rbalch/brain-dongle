@@ -47,3 +47,22 @@ Check storage and time the backfill privately. Verify the scheduled job,
 review five cases and try a score on the Spark. Before considering live
 use, test rare losses separately with synthetic targets and missing facts.
 This feature changes no live grants or training sets.
+
+## PR 229 follow-up · Cobalt queue
+
+Ryan chose the Cobalt queue and asked to test long commands and tasks.
+The demo and private Tag share the Python renderer. Only the demo previews
+other commands. Small screens hide the list. The command wraps without
+losing indentation. Numbers mark original lines and arrows mark continuations.
+The terminal uses direct color, indexed colors or monochrome.
+
+Try `make demo-long`. Check the final send step, then move down three times
+and use End to read the last instruction. Resize to 48 by 22, open Help
+and close it. The same request and scroll position should remain in view.
+
+All 12 new queue tests passed. Independent code and privacy reviews caught
+a clipped time, misplaced flag colors after combining accents and a scroll
+reset after Help. Regression tests cover all three fixes. The original
+comparison still passes all 13 checks. The full suite passed 2,015 tests
+with two expected skips. Five approval setup tests failed on the first
+run and passed in isolation and on rerun without approval setup changes.
