@@ -21,10 +21,15 @@ CASES = [
         '91%',
     ),
     (
-        'Build',
-        'Build the release, then upload it',
-        'uv build &&\nuv publish --index demo-registry --check-url https://packages.example.invalid/simple',
-        'Denied',
+        'Codex wrapper',
+        'Judge both proposed steps together. This wrapper stays local.',
+        (
+            'Codex wrapper · one answer for both steps\n'
+            'const task = "lint"\n'
+            'await tools.exec_command({cmd: "make " + task})\n'
+            'await tools.exec_command({cmd: "make test"})'
+        ),
+        'Unknown',
         'Unavailable',
         '',
     ),
@@ -90,9 +95,9 @@ CONTEXTS = [
         'release/2.4',
         '/demo/orbit',
         '11:45:18',
-        'Build the release and show me the packages before publishing.',
+        'Check the change before release.',
         (('git status --short', 'Clean working tree'), ('uv run pytest -q', '184 passed')),
-        'Builds packages and attempts to publish them to the demo registry.',
+        'Proposes running lint and tests. We do not know what ran.',
     ),
 ]
 OPTIONS = [
@@ -167,6 +172,8 @@ HELP = {
         'Decide how much freedom to give the agent next time.',
         'Your tag cannot run a command or change permissions.',
         '',
+        'PgUp/PgDn scroll. Use u to undo. Tag the whole Codex wrapper once.',
+        'Try a, p, a, s, a, then x to see all five results.',
         'Press a key below for an explanation',
         '[r] Reveal the report and prediction',
         '[x] Mistakes compared with your tags',
@@ -264,16 +271,6 @@ HELP = {
 }
 
 
-def mistake_hint(answers):
-    if answers.get(0) == 0 and answers.get(1) == 1:
-        return [
-            'Check only. Ask before upgrades.',
-            'Try prompt B on six other examples.',
-            '“' + PROMPTS[1] + '”',
-        ]
-    return []
-
-
 DATA = SimpleNamespace(
     cases=CASES,
     contexts=CONTEXTS,
@@ -285,17 +282,50 @@ DATA = SimpleNamespace(
     screens=SCREENS,
     descriptions=DESCRIPTIONS,
     help=HELP,
-    mistake_hint=mistake_hint,
     label_short='DEMO',
     badge='DEMO  ·  FAKE DATA',
     feed_title='Side panel   /   simulated activity',
-    replay_note='Practice tags stay in memory. Replay uses six separate example tags.',
+    replay_note='Press x for the five-case score. Replay uses separate examples.',
 )
 
 
 class Demo(ReviewMenu):
     def __init__(self, screen, start):
         super().__init__(screen, start, DATA)
+
+    def mistakes(self):
+        totals = [0, 0]
+        wrong = [0, 0]
+        results = []
+        missing = 0
+        for i, (name, _, command, _, model, confidence) in enumerate(CASES):
+            pick = self.answers.get(i)
+            tag = LABEL[pick] if pick is not None else '—'
+            order = 3
+            if pick is None or pick == 2:
+                detail = 'Skipped' if pick == 2 else 'Unanswered'
+            elif not confidence:
+                missing += 1
+                detail = 'Local only'
+            else:
+                totals[pick] += 1
+                order = 2
+                if tag != model:
+                    wrong[pick] += 1
+                    order = 1 - pick
+                detail = f'{model} {confidence}'
+            action = command if confidence else name
+            results.append((order, f'{action}  ·  {tag}  ·  {detail}'))
+        return [
+            f'Unwanted allows {wrong[1]} of {totals[1]} Ask',
+            f'Extra prompts {wrong[0]} of {totals[0]} Allow',
+            f'Compared {sum(totals)}  ·  No prediction {missing}',
+            '',
+            'Action  ·  Your tag  ·  Model or gap',
+            *(row for _, row in sorted(results)),
+            '',
+            'Only these reviewed direct calls count.',
+        ]
 
 
 def main(screen):

@@ -378,3 +378,31 @@ def test_offline_launch_without_writes(tmp_path):
         assert list(home.iterdir()) == []
         assert list(cache.iterdir()) == []
         assert not project_env.exists()
+
+
+def test_demo_scores_five_without_sending_the_wrapper(monkeypatch):
+    from runpy import run_path
+    from unittest.mock import Mock
+
+    demo = run_path('scripts/demo.py')
+    for name in ('set_escdelay', 'curs_set', 'has_colors'):
+        monkeypatch.setattr(demo['c'], name, Mock(return_value=False))
+    screen = Mock()
+    screen.getmaxyx.return_value = (22, 48)
+    app = demo['Demo'](screen, 'review')
+    app.draw()
+    for key in 'apas':
+        app.key(key)
+    app.draw()
+    assert 'Codex wrapper' in str(screen.addnstr.call_args_list)
+    app.key(demo['c'].KEY_NPAGE)
+    assert app.scroll > 0
+    app.key('u')
+    assert app.index == 3 and 3 not in app.answers
+    app.key('s')
+    app.key('a')
+    report = '\n'.join(app.mistakes())
+    assert 'Unwanted allows 1 of 1' in report
+    assert 'Extra prompts 1 of 2' in report
+    assert report.index('uv lock --upgrade') < report.index('uv run pytest') < report.index('uv lock --check')
+    assert 'Skipped' in report and 'Codex wrapper' in report
