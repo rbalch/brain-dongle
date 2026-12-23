@@ -183,7 +183,7 @@ def session(cfg, prompt_id: int, screen):
 
     import psycopg
 
-    from brain_dongle import db, practice_cases, practice_prompts, review_menu
+    from brain_dongle import db, practice_archive, practice_cases, practice_prompts, review_menu
     from brain_dongle.commands.show import clean
 
     curses.curs_set(0)
@@ -422,6 +422,9 @@ def session(cfg, prompt_id: int, screen):
                     feed.focus = next(case.id for case in feed.cases if case.id in feed.new_ids)
                     feed.new_ids.discard(feed.focus)
                 elif key == 'g' and selected and pending is None:
+                    if practice_archive.kind(selected.origin, selected.evidence, selected.source) != 'direct':
+                        notice = 'Only direct shell requests support prediction.'
+                        continue
                     pending_kind = 'predict'
                     pending = executor.submit(predict, selected.id)
                     notice = 'Predicting one case'

@@ -1,0 +1,10 @@
+{
+  "feature": "decision-context",
+  "rule": "comparison-staleness",
+  "occurrence": "saved-source-column",
+  "kind": "advisory",
+  "source": "features/decision-context/spec.md",
+  "evidence": "Adding the source to a comparison query without checking the new column marked every result stale.",
+  "correction": "Compare all four fields. Test a fresh comparison and a legacy snapshot without a source field.",
+  "id": "29e62f2d4f5a4d579c63aa83957d2a98"
+}

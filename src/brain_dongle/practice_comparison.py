@@ -4,7 +4,7 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
-from brain_dongle import decision_scores, practice_prompts
+from brain_dongle import decision_scores, practice_archive, practice_prompts
 
 
 def request_for(case):
@@ -23,23 +23,26 @@ def create(conn, cfg, old, new, limit):
     if len(texts) != 2:
         raise ValueError('Unknown prompt version')
     selected = conn.execute(
-        """select c.id, c.origin, c.host, c.evidence, c.fingerprint, t.revision, t.answer
+        """select c.id, c.origin, c.host, c.evidence, c.fingerprint, c.source, t.revision, t.answer
            from practice_cases c join lateral (
              select revision, answer, created_at from practice_tags where case_id=c.id
              order by revision desc limit 1
            ) t on t.answer is not null
+           where c.evidence->>'kind' is distinct from 'wrapper'
+             and not (c.evidence ? 'wrapper' or coalesce(c.evidence->'input' ? 'wrapper', false))
            order by t.created_at desc, c.id limit %s""",
         (limit,),
     ).fetchall()
     if not selected:
         raise ValueError('No current tagged cases')
     cases: list[dict[str, Any]] = []
-    for ident, origin, host, evidence, fingerprint, revision, tag in selected:
+    for ident, origin, host, evidence, fingerprint, source, revision, tag in selected:
         cases.append(
             {
                 'id': ident,
                 'origin': origin,
                 'host': host,
+                'source': source,
                 'evidence': evidence,
                 'fingerprint': fingerprint,
                 'revision': revision,
@@ -55,9 +58,8 @@ def create(conn, cfg, old, new, limit):
         'cases': cases,
     }
     for case in cases:
-        frozen = (case['origin'], case['host'], case['evidence'], case['fingerprint'])
-        request = request_for(case)
-        if not isinstance(request.get('command'), str) or not request['command'].strip():
+        frozen = (case['origin'], case['host'], case['evidence'], case['fingerprint'], case['source'])
+        if practice_archive.kind(case['origin'], case['evidence'], case['source']) != 'direct':
             case['predictions'] = [{'result': 'skip', 'probability': None, 'latency_ms': None} for _ in range(2)]
             continue
         for version in (old, new):
@@ -84,9 +86,9 @@ def load(conn, run):
 
 def stale(conn, case):
     row = conn.execute(
-        'select c.fingerprint, t.revision, c.evidence from practice_cases c left join lateral '
+        'select c.fingerprint, c.source, t.revision, c.evidence from practice_cases c left join lateral '
         '(select revision from practice_tags where case_id=c.id order by revision desc limit 1) t on true '
         'where c.id=%s',
         (case['id'],),
     ).fetchone()
-    return row is None or row != (case['fingerprint'], case['revision'], case['evidence'])
+    return row is None or row != (case['fingerprint'], case.get('source', row[1]), case['revision'], case['evidence'])

@@ -1,0 +1,10 @@
+{
+  "feature": "decision-context",
+  "rule": "verify-archive-scope",
+  "occurrence": "practice-source-conflicts",
+  "kind": "checkable",
+  "source": "features/decision-context/spec.md",
+  "evidence": "Early classification accepted conflicting client and project fields. Hook linking also allowed a tool that belonged to a different client.",
+  "correction": "Check stored tool and client together, validate project and folder links and test contradictory inputs before any use.",
+  "id": "9e17fea62c4a414b8dfaa857cab6d8ce"
+}
