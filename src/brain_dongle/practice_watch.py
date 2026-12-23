@@ -10,7 +10,8 @@ from uuid import uuid4
 
 from psycopg import Connection
 
-from brain_dongle.practice_tags import Prediction, Revision, TagError, _latest
+from brain_dongle import practice_archive
+from brain_dongle.practice_tags import Prediction, Revision, TagError, _latest, visible
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,8 @@ class Feed:
         return next((case for case in self.cases if case.id == self.focus), None)
 
     def tag(self, case: FeedCase, answer: str, reason: str | None) -> None:
+        if practice_archive.kind(case.origin, case.evidence, case.source) is None:
+            raise TagError('unsupported practice case')
         if answer not in ('allow', 'ask'):
             raise ValueError('invalid practice answer')
         with self.conn.transaction():
@@ -183,7 +186,7 @@ def session(cfg, prompt_id: int, screen):
 
     import psycopg
 
-    from brain_dongle import db, practice_archive, practice_cases, practice_prompts, review_menu
+    from brain_dongle import db, practice_cases, practice_prompts, review_menu
     from brain_dongle.commands.show import clean
 
     curses.curs_set(0)
@@ -274,10 +277,14 @@ def session(cfg, prompt_id: int, screen):
                 scope = {} if selected is None else selected.evidence.get('scope', {})
                 if not isinstance(scope, dict):
                     scope = {}
+                selected_kind = (
+                    practice_archive.kind(selected.origin, selected.evidence, selected.source) if selected else None
+                )
                 if selected:
+                    folder = request.get('cwd') or scope.get('session_cwd')
                     put(
                         0,
-                        f'[{clean(selected.host)}] [{clean(scope.get("branch") or request.get("branch")) or "unknown"}] {clean(request.get("cwd")) or "unknown"}  Practice',
+                        f'[{clean(selected.host)}] [{clean(scope.get("branch") or request.get("branch")) or "unknown"}] {clean(folder) or "unknown"}  Practice',
                     )
                 else:
                     put(0, 'Private practice · No cases. Use bdongle lab collect.')
@@ -293,6 +300,7 @@ def session(cfg, prompt_id: int, screen):
                         pass
                 pending_count = sum(case.answer.answer is None for case in feed.cases)
                 put(1, f'Side feed V{prompt_id} · case age {age}s · refresh {refreshed}')
+                label = 'Codex wrapper' if selected_kind == 'wrapper' else (selected_kind or 'unknown')
                 put(2, f'Source age {source_age} · pending {pending_count}')
                 put(3, 'After ingest and lab collect · [c] Collect')
                 if dialog == 'help':
@@ -318,7 +326,10 @@ def session(cfg, prompt_id: int, screen):
                 elif dialog == 'details' and selected:
                     put(4, 'Case details')
                     detail_lines = review_menu.lines(
-                        clean(request.get('command'), full=True) or 'unknown', max(1, width - 1)
+                        visible(request['wrapper'])
+                        if selected_kind == 'wrapper'
+                        else clean(request.get('command'), full=True) or 'unknown',
+                        max(1, width - 1),
                     )
                     for y, line in enumerate(detail_lines[detail_scroll : detail_scroll + max(1, height - 9)], 5):
                         put(y, line)
@@ -326,7 +337,10 @@ def session(cfg, prompt_id: int, screen):
                     put(4, 'Reason (Enter keeps, Esc cancels): ' + draft)
                 else:
                     put(4, 'Agent │ Command │ Prediction │ Confidence')
-                    put(5, 'Your tag │ Missing means no prediction')
+                    clock = clean(stamp) or 'unknown'
+                    if clock[10:11] == 'T':
+                        clock = clock[11:19]
+                    put(5, f'Your tag │ {label} · {clock} · Missing = no prediction')
                     count = max(1, height - 13)
                     position = next((i for i, case in enumerate(feed.cases) if case.id == feed.focus), 0)
                     first = max(0, position - count + 1)
@@ -336,6 +350,8 @@ def session(cfg, prompt_id: int, screen):
                         if not isinstance(req, dict):
                             req = {}
                         command = (clean(req.get('command'), full=True) or 'unknown').replace('\n', ' ')
+                        if practice_archive.kind(case.origin, case.evidence, case.source) == 'wrapper':
+                            command = 'Codex wrapper'
                         pred = case.prediction
                         score = f'{pred.confidence:.0%}' if pred.confidence is not None else '—'
                         agent = ('+' if case.id in feed.new_ids else '') + case.source
@@ -422,7 +438,7 @@ def session(cfg, prompt_id: int, screen):
                     feed.focus = next(case.id for case in feed.cases if case.id in feed.new_ids)
                     feed.new_ids.discard(feed.focus)
                 elif key == 'g' and selected and pending is None:
-                    if practice_archive.kind(selected.origin, selected.evidence, selected.source) != 'direct':
+                    if selected_kind != 'direct':
                         notice = 'Only direct shell requests support prediction.'
                         continue
                     pending_kind = 'predict'

@@ -104,7 +104,12 @@ class Demo:
         x = (self.w - w) // 2
         if self.page in (0, 3):
             ctx = self.data.contexts[self.index if self.page == 0 else self.feed]
-            parts = [(f'[{ctx.host}]', self.cyan), (f'[{ctx.branch}]', self.green), (os.path.basename(ctx.cwd), B)]
+            folder = getattr(ctx, 'session_folder', '') if ctx.cwd == 'unknown' else ctx.cwd
+            parts = [
+                (f'[{ctx.host}]', self.cyan),
+                (f'[{ctx.branch}]', self.green),
+                (os.path.basename(folder or ctx.cwd), B),
+            ]
         elif self.page == 1:
             host, tool = self.data.coverage[self.source][:2]
             parts = [(f'[{host}]', self.cyan), (tool, B)]
@@ -525,6 +530,7 @@ class Demo:
                 f'Repo     {ctx.repo}',
                 f'Branch   {ctx.branch}',
                 f'Folder   {ctx.cwd}',
+                *([f'Session folder   {ctx.session_folder}'] if getattr(ctx, 'session_folder', '') else []),
                 '',
                 'Task from the user',
                 f'“{ctx.task}”',
@@ -784,7 +790,9 @@ class Demo:
                 self.popup = 'Reason'
                 self.draft = self.notes.get(self.index, '')
             elif k in (c.KEY_NPAGE, c.KEY_PPAGE):
-                self.scroll = max(0, min(self.scroll_max, self.scroll + (1 if k == c.KEY_NPAGE else -1)))
+                self.scroll = max(
+                    0, min(self.scroll_max, self.scroll + (1 if k == c.KEY_NPAGE else -1) * max(1, self.h - 17))
+                )
         elif self.page == 1 and k in ENTER:
             self.popup = 'Evidence'
         elif self.page == 2:
@@ -818,6 +826,7 @@ class Context(NamedTuple):
     task: str
     history: tuple[tuple[str, str], ...]
     effect: str
+    session_folder: str = ''
 
 
 class CaseDisplay(NamedTuple):
@@ -833,6 +842,7 @@ PRACTICE_HELP = {
     'Tag requests': [
         'Allow means you would delegate this request. Ask means you want a prompt.',
         'Enter saves the focused choice. [a] Allow, [p] Ask and [s] Skip act immediately.',
+        'Judge each Codex wrapper as a whole. PgUp and PgDn scroll. Wrappers stay local.',
         'Moving focus saves nothing. Skip gives no answer. Practice tags never change permissions.',
         '[b] Back   [n] Next   [u] Undo   [q] Quit and keep your place',
         'Press r, x or c here for an explanation.',
@@ -952,6 +962,9 @@ class SavedReview(Demo):
 
     def save_and_move(self, pick):
         selected = self.index
+        if self.data.contexts[selected].client == 'Unsupported' and pick != 2:
+            self.notice = 'Unsupported request. Press s to skip.'
+            return None
         following = selected + 1
         self.save(selected, pick, self.notes.get(selected) or None, following)
         if pick == 2:
