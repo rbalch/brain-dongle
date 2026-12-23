@@ -97,7 +97,7 @@ def predict(conn: Connection, cfg, case_id: str, prompt_id: int, retry: bool, *,
         if not quiet:
             print('Unknown case or prompt')
         return False
-    if practice_archive.kind(case[0], case[2], case[4]) != 'direct':
+    if not practice_archive.predictable(conn, case_id, case[0], case[2], case[4]):
         if not quiet:
             print('Only direct shell requests support prediction.')
         return False

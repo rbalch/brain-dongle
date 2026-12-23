@@ -1,0 +1,12 @@
+{
+  "rule": "verify-archive-scope",
+  "source": "features/decision-context/spec.md",
+  "decision": "Extend the archive checks for matching agent, project and client ID. Exercise both allowed and conflicting evidence in the normal test suite. Test the hook join separately with PostgreSQL.",
+  "findings": [
+    "9e17fea62c4a414b8dfaa857cab6d8ce",
+    "d29686dc6ab945c891dfd33479ac6beb",
+    "14979eb89a004f53b366dc9e4e2f1241"
+  ],
+  "target": "src/brain_dongle/practice_scope.py",
+  "proof": "tests/test_dc_scope.py"
+}

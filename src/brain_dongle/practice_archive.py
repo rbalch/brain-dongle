@@ -5,13 +5,13 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import PurePosixPath
 from typing import Any
 
 import psycopg
 from psycopg.rows import class_row
 
 from brain_dongle.parsers import claude, codex, pi
+from brain_dongle.practice_scope import consistent, same_client
 
 PARSERS = {'claude': claude.practice_action, 'codex': codex.practice_action, 'pi': pi.practice_action}
 TOOLS = {'claude': {'Bash'}, 'codex': {'exec_command', 'shell_command'}, 'pi': {'bash'}}
@@ -37,31 +37,10 @@ def _text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _consistent(source: str, data: dict[str, Any], *folders: str | None) -> bool:
-    if any(data.get(field, source) != source for field in ('client', 'source')):
-        return False
-    project = data.get('project')
-    if project is None:
-        return True
-    if not _text(project):
-        return False
-    root = PurePosixPath(project)
-    if not root.is_absolute() or '..' in root.parts or str(root) != project:
-        return False
-    for folder in folders:
-        if folder is not None:
-            if not _text(folder):
-                return False
-            path = PurePosixPath(folder)
-            if '..' in path.parts or not path.is_relative_to(root):
-                return False
-    return True
-
-
 def classify(source: str, name: str, value: Any) -> str:
     """Give each linked archive call exactly one coverage category."""
     if isinstance(value, dict) and (
-        value.get('tool', name) != name or not _consistent(source, value, value.get('workdir'), value.get('cwd'))
+        value.get('tool', name) != name or not consistent(source, value, value.get('workdir'), value.get('cwd'))
     ):
         return 'unresolved'
     if source == 'codex':
@@ -105,7 +84,7 @@ def kind(origin: str, evidence: Any, source: str | None = None) -> str | None:
     tool = request.get('tool')
     label = evidence.get('kind', 'direct')
     if origin == 'archive' and source is not None:
-        if source not in TOOLS or not _consistent(source, request, request.get('cwd')):
+        if source not in TOOLS or not consistent(source, request, request.get('cwd')):
             return None
         if label == 'direct' and tool is not None:
             name = tool.removeprefix('functions.') if source == 'codex' else tool
@@ -134,7 +113,7 @@ def kind(origin: str, evidence: Any, source: str | None = None) -> str | None:
 # Check each link, and pin the native identity rather than transient row IDs.
 CALLS = """
     select s.host, s.source, s.source_session_id as session, s.cwd, s.git_branch as branch, s.meta,
-           t.seq, t.source_turn_id as turn, c.source_call_id as call, c.name, c.input as args,
+           t.raw->'client_id' as turn_client, t.seq, t.source_turn_id as turn, c.source_call_id as call, c.name, c.input as args,
            c.ts, c.outcome, c.output, cf.rel_path as path,
            c.source=s.source and t.source=s.source and t.role='assistant'
              and (cf.host, cf.source, cf.rel_path) = (s.host, s.source, sf.rel_path)
@@ -157,6 +136,7 @@ class Call:
     cwd: str | None
     branch: str | None
     meta: Any
+    turn_client: Any
     seq: int
     turn: str
     call: str
@@ -181,9 +161,11 @@ class Call:
         category = classify(self.source, self.name, self.args)
         if category in ('direct', 'wrappers'):
             meta = self.meta if self.meta is not None else {}
-            if not isinstance(meta, dict) or not _consistent(self.source, meta, self.cwd, self.args.get('workdir')):
+            if not isinstance(meta, dict) or not consistent(self.source, meta, self.cwd, self.args.get('workdir')):
                 return 'unresolved'
-            if not _consistent(self.source, self.args, self.cwd) or self.args.get('host', self.host) != self.host:
+            if not same_client(meta.get('client_id'), self.turn_client, self.args.get('client_id')):
+                return 'unresolved'
+            if not consistent(self.source, self.args, self.cwd) or self.args.get('host', self.host) != self.host:
                 return 'unresolved'
             if meta.get('project') and self.args.get('project', meta['project']) != meta['project']:
                 return 'unresolved'
@@ -202,10 +184,13 @@ class Call:
             assert action
             command, description, cwd = action
             request.update(command=command, description=description, cwd=cwd)
+        scope = {'session_cwd': self.cwd, 'branch': self.branch or 'unknown'}
+        if self.meta and self.meta.get('client_id'):
+            scope['client_id'] = self.meta['client_id']
         return {
             'kind': 'wrapper' if category == 'wrappers' else 'direct',
             'input': request,
-            'scope': {'session_cwd': self.cwd, 'branch': self.branch or 'unknown'},
+            'scope': scope,
             'provenance': {'turn': self.turn, 'path': self.path, 'arguments_hash': digest(self.args)},
         }
 
@@ -216,7 +201,8 @@ class Call:
             # The old fingerprint covered these four fields and the native turn.
             request = {k: snapshot['input'][k] for k in ('command', 'description', 'cwd', 'time')}
             return (
-                self.evidence['input'] == request
+                'client_id' not in snapshot['scope']
+                and self.evidence['input'] == request
                 and self.evidence.get('provenance') == {'turn': self.turn}
                 and self.evidence.get('scope') == {'session_cwd': self.cwd, 'branch': 'unknown'}
                 and self.fingerprint == digest({'input': request, 'turn': self.turn})
@@ -233,7 +219,27 @@ def current(conn: psycopg.Connection, case_id: str) -> str:
         return 'observation' if origin == ('observation',) else 'missing'
     category = row.category()
     if not row.linked:
-        return 'missing'
+        return 'conflict'
     if category not in ('direct', 'wrappers') or not row.matches(row.snapshot(category)):
         return 'conflict'
     return 'direct' if category == 'direct' else 'wrapper'
+
+
+def predictable(conn: psycopg.Connection, ident: str, origin: str, evidence: Any, source: str) -> bool:
+    if kind(origin, evidence, source) != 'direct':
+        return False
+    if origin != 'archive':
+        return True
+    status = current(conn, ident)
+    if status != 'missing' or 'kind' in evidence:
+        return status == 'direct'
+    # A standalone legacy example has neither a collector ID nor a native
+    # call. Never let a broken or deleted archive link become an example.
+    row = conn.execute(
+        """select host,source,native_session,native_id from practice_cases p
+           where p.id=%s and not exists (
+             select 1 from tool_calls c where c.source=p.source and c.source_call_id=p.native_id
+           )""",
+        (ident,),
+    ).fetchone()
+    return row is not None and ident != digest(['archive', *row])

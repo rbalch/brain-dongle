@@ -246,3 +246,34 @@ def test_feed_undo_restores_tag_owner(cli_env, server, capsys):
         row = score(capsys)['cases'][0]
         assert row['answer'] == 'allow' and row['revision'] == 3
         assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        """update turns set raw='{"client_id":"other"}'""",
+        """update sessions set meta='{"client_id":"other"}'""",
+        """update tool_calls set input=input || '{"client_id":"other"}'""",
+    ],
+)
+def test_client_changes_stop_requests(cli_env, server, capsys, change):
+    with db.connect(cli_env.url) as conn:
+        seed_calls(cli_env)
+        conn.execute("""update sessions set meta='{"client_id":"demo-client"}'""")
+        practice_cases.collect(conn, False)
+        batch = practice_tags.Batch(conn, resume=False, limit=1)
+        batch.save(0, 0, None, 1)
+        assert score(capsys)['allow_decided'] == 1
+        assert 'demo-client' not in json.dumps(server.requests)
+        conn.execute(change)
+        assert score(capsys)['allow_decided'] == 0
+        assert cli.main(['lab', 'predict', batch.ids[0], '--prompt', str(batch.prompt_id)]) == 1
+        assert len(server.requests) == 1
+
+
+def test_mismatched_turn_client_never_enters_review(cli_env):
+    with db.connect(cli_env.url) as conn:
+        seed_calls(cli_env)
+        conn.execute("""update sessions set meta='{"client_id":"client-a"}'""")
+        conn.execute("""update turns set raw='{"client_id":"client-b"}'""")
+        assert not practice_cases.collect(conn, False)[1]

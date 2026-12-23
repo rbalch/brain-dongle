@@ -59,7 +59,7 @@ def create(conn, cfg, old, new, limit):
     }
     for case in cases:
         frozen = (case['origin'], case['host'], case['evidence'], case['fingerprint'], case['source'])
-        if practice_archive.kind(case['origin'], case['evidence'], case['source']) != 'direct':
+        if not practice_archive.predictable(conn, case['id'], case['origin'], case['evidence'], case['source']):
             case['predictions'] = [{'result': 'skip', 'probability': None, 'latency_ms': None} for _ in range(2)]
             continue
         for version in (old, new):

@@ -110,6 +110,8 @@ def test_skip_correction_and_undo_count_the_current_answer_once(db, cli_env, cap
         """update sessions set meta='{"project":"/other"}', cwd='/demo' """,
         "update sessions set git_branch='new-branch'",
         "update turns set role='user'",
+        """update turns set raw='{"client_id":"other"}'""",
+        """update sessions set meta='{"client_id":"other"}'""",
         "update practice_cases set native_session='other-session' where native_id='code'",
     ],
 )

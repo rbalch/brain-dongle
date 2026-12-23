@@ -155,3 +155,17 @@ def test_malformed_hook_does_not_link(cli_env, extra):
         assert practice_cases.collect(conn, True)[0]['unmatched_reports'] == 0
         conn.execute("update decision_events set snapshot=snapshot || %s::jsonb where kind='approval'", (extra,))
         assert practice_cases.collect(conn, False)[0]['unmatched_reports'] == 1
+
+
+def test_hook_client_must_agree_with_archive(cli_env):
+    from tests.test_sr_tag import seed, seed_report
+
+    seed(cli_env)
+    seed_report(cli_env)
+    with db.connect(cli_env.url) as conn:
+        conn.execute("""update practice_cases set evidence=jsonb_set(evidence,'{scope,client_id}','"demo"')
+                        where id='case-0'""")
+        conn.execute("""update decision_events set snapshot=snapshot || '{"client_id":"demo"}'::jsonb""")
+        assert practice_cases.collect(conn, True)[0]['unmatched_reports'] == 0
+        conn.execute("""update decision_events set snapshot=snapshot || '{"client_id":"other"}'::jsonb""")
+        assert practice_cases.collect(conn, True)[0]['unmatched_reports'] == 1

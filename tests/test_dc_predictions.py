@@ -88,3 +88,38 @@ def test_unchanged_comparisons_stay_current_in_both_formats(cli_env):
         assert not practice_comparison.stale(conn, {k: v for k, v in case.items() if k != 'source'})
         conn.execute("update practice_cases set source='pi' where id='case-0'")
         assert practice_comparison.stale(conn, case)
+
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        """update turns set raw='{"client_id":"other"}'""",
+        "update file_versions set host='other' where source='codex'",
+        "delete from tool_calls where source_call_id='call-a'",
+        "update sessions set host='other' where source='codex'",
+    ],
+)
+def test_legacy_direct_with_a_known_conflict_cannot_predict(cli_env, change):
+    from brain_dongle import practice_archive, practice_cases
+    from tests.test_sr_collect import seed_calls
+
+    seed_calls(cli_env)
+    with db.connect(cli_env.url) as conn, patch.object(approval_gate, 'model_transport') as transport:
+        practice_cases.collect(conn, False)
+        version = practice_prompts.baseline(conn)
+        request = {'command': 'pwd', 'description': None, 'cwd': '/synthetic/repo/nested', 'time': None}
+        legacy = {
+            'input': request,
+            'provenance': {'turn': 'codex-turn-0'},
+            'scope': {'branch': 'unknown', 'session_cwd': '/synthetic/repo/nested'},
+        }
+        row = conn.execute(
+            """update practice_cases set evidence=%s,fingerprint=%s
+                           where native_id='call-a' returning id""",
+            (Jsonb(legacy), practice_archive.digest({'input': request, 'turn': 'codex-turn-0'})),
+        ).fetchone()
+        assert row and practice_archive.current(conn, row[0]) == 'direct'
+        conn.execute(change)
+        assert practice_archive.current(conn, row[0]) in ('missing', 'conflict')
+        assert not practice_prompts.predict(conn, config.Config(decision_model='demo'), row[0], version, True)
+        transport.assert_not_called()

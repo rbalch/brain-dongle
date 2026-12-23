@@ -10,6 +10,7 @@ from psycopg.rows import class_row
 from psycopg.types.json import Jsonb
 
 from brain_dongle.practice_archive import CALLS, Call, digest, kind
+from brain_dongle.practice_scope import same_client
 
 
 def collect(
@@ -163,6 +164,9 @@ with clicks as (
        and r.snapshot->'cwd'=a.evidence#>'{input,cwd}' and r.snapshot->'command'=a.evidence#>'{input,command}'
        and (a.evidence#>>'{input,project}' is null or r.snapshot->>'project' is null
             or a.evidence#>'{input,project}'=r.snapshot->'project')
+       and (select count(distinct field) from unnest(array[
+           a.evidence#>'{scope,client_id}',r.snapshot->'client_id',p.payload->'client_id',
+           b.payload->'client_id',d.payload->'client_id']) field where field <> 'null'::jsonb) <= 1
        and a.rivals=1 and not a.missing_cwd and b.per_call=1 and b.per_scope=1
        and p.source_proven and not p.conflicted and b.source_proven and not b.conflicted
        and (d.event_id is null or (d.per_call=1 and d.scope=r.scope and d.source_proven and not d.conflicted))
@@ -187,6 +191,7 @@ def _observations(conn: psycopg.Connection, host: str | None = None) -> Iterator
             if (
                 kind('archive', evidence, 'codex') == 'direct'
                 and kind('observation', snapshot) == 'direct'
+                and same_client(snapshot.get('client_id'))
                 and snapshot.get('client', 'codex') == 'codex'
                 and snapshot.get('host', machine) == machine
             ):
