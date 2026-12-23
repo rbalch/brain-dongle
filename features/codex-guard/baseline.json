@@ -1,0 +1,22 @@
+{
+  "revision": "f414adc88bdda6a8a3ec2c9240bfbdcddcb0cc1c",
+  "dirty": true,
+  "spec_blob": "c7639152e9b57d5cdd50c4cc22dcb7dfb5530271",
+  "acceptance_blob": "229609787c91c766229388a1a5ad68e849ffa317",
+  "scenarios": {
+    "test_database_drop": "failed",
+    "test_device_format": "failed",
+    "test_device_overwrite": "failed",
+    "test_duplicate_command_keys_stop": "failed",
+    "test_fake_executor_gets_only_the_safe_call": "failed",
+    "test_invalid_bash_input_stops": "failed",
+    "test_nested_inline_sql_after_read": "failed",
+    "test_nested_shell": "failed",
+    "test_opaque_script_defers": "failed",
+    "test_oversized_input_stops": "failed",
+    "test_quoted_example_and_comment_defer": "failed",
+    "test_read_query_defers": "failed",
+    "test_single_file_cleanup_defers": "failed",
+    "test_tree_removal_even_when_target_unknown": "failed"
+  }
+}
