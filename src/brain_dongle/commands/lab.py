@@ -24,10 +24,29 @@ from brain_dongle.commands.show import clean
 
 
 def collect(args: argparse.Namespace) -> int:
-    with db.connect(config.load().database_url) as conn:
-        counts, ids, conflicts = practice_cases.collect(conn, args.dry_run)
-        for name in ('source', 'new', 'duplicate', 'conflict', 'unsupported', 'unresolved', 'unmatched_reports'):
-            print(f'{name}: {counts[name]}')
+    try:
+        with db.connect(config.load().database_url) as conn:
+            counts, ids, conflicts = practice_cases.collect(conn, args.dry_run, summary=args.summary)
+    except (Exception, KeyboardInterrupt):
+        if not args.summary:
+            raise
+        print('Practice collection failed.', file=sys.stderr)
+        return 1
+    for name in (
+        'source',
+        'new',
+        'duplicate',
+        'conflict',
+        'unsupported',
+        'unresolved',
+        'unmatched_reports',
+        'direct',
+        'wrappers',
+        'other_wrappers',
+        'questions',
+    ):
+        print(f'{name}: {counts[name]}')
+    if not args.summary:
         for name in sorted(key for key in counts if key.startswith('source:')):
             safe_name = json.dumps(name, ensure_ascii=True)[1:-1].replace('\x7f', '\\u007f')
             print(f'{safe_name}: {counts[name]}')
@@ -85,6 +104,7 @@ def register(subparsers: Any) -> None:
     watch_parser.set_defaults(handler=watch)
     collect_parser = commands.add_parser('collect', help='collect saved requests')
     collect_parser.add_argument('--dry-run', action='store_true')
+    collect_parser.add_argument('--summary', action='store_true', help='print fixed counters only')
     collect_parser.set_defaults(handler=collect)
     show_parser = commands.add_parser('show', help='show one practice case')
     show_parser.add_argument('id')
