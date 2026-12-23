@@ -1,0 +1,16 @@
+{
+  "revision": "f414adc88bdda6a8a3ec2c9240bfbdcddcb0cc1c",
+  "dirty": true,
+  "spec_blob": "f757a578dd49232e9b033e1c2226d369945ecb39",
+  "acceptance_blob": "cdbbb58105c2c5b9d075b5826eec80567d560309",
+  "scenarios": {
+    "test_collect_once_across_hosts_without_hooks": "failed",
+    "test_count_question_and_wrapper_gaps": "failed",
+    "test_current_candidate_follows_skip_correction_and_undo": "failed",
+    "test_dry_run_leaves_cases_empty": "passed",
+    "test_frozen_mixed_review_survives_refresh": "failed",
+    "test_review_the_full_wrapper": "failed",
+    "test_scheduled_summary_contains_only_counts": "failed",
+    "test_wrapper_prediction_stops_before_transport": "failed"
+  }
+}
