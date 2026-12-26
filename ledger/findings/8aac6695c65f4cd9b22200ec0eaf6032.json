@@ -1,0 +1,10 @@
+{
+  "feature": "decision-context",
+  "rule": "preserve-command-text",
+  "occurrence": "combining-mark-flag",
+  "kind": "checkable",
+  "source": "features/decision-context/spec.md",
+  "evidence": "A flag after a combining accent appeared twice in part because Python and curses counted different cell widths.",
+  "correction": "Write non-ASCII rows once and test that flags cannot overwrite the command.",
+  "id": "8aac6695c65f4cd9b22200ec0eaf6032"
+}

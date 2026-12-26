@@ -1,0 +1,10 @@
+{
+  "feature": "decision-context",
+  "rule": "preserve-reading-position",
+  "occurrence": "tag-modal-scroll",
+  "kind": "advisory",
+  "source": "features/decision-context/spec.md",
+  "evidence": "Opening Help reset the request scroll position because the previous renderer still ran beneath the dialog.",
+  "correction": "Draw practice dialogs directly and check that closing Help restores the visible rows.",
+  "id": "4b8599719b8941b68a3c804894d9ad48"
+}

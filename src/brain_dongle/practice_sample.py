@@ -9,7 +9,7 @@ from typing import Any
 
 from psycopg import Connection
 
-from brain_dongle import practice_cases
+from brain_dongle import practice_archive, practice_cases
 
 
 @dataclass(frozen=True)
@@ -23,9 +23,12 @@ class Candidate:
     command: str
     denied: bool
     order: int
+    kind: str = 'direct'
 
     @property
     def scope(self) -> tuple[str, ...] | None:
+        if self.kind != 'direct':
+            return None
         values = (self.host, self.client, self.tool, self.project, self.cwd)
         if not all(isinstance(value, str) and value and value != 'unknown' for value in values):
             return None
@@ -88,12 +91,15 @@ def candidates(conn: Connection, *, eligible: bool = True, deduplicate: bool = T
     for order, (case_id, origin, host, source, session, native_id, evidence) in enumerate(rows):
         if deduplicate and origin == 'observation' and (host, native_id) in linked:
             continue
+        kind = practice_archive.kind(origin, evidence, source)
+        if kind is None:
+            continue
         request = evidence.get('input', {}) if origin == 'archive' else evidence
         report = reports.get(case_id, {})
         project = report.get('project') or request.get('project')
         names = tools.get((host, source, session, native_id), set())
         tool = request.get('tool') if origin == 'observation' else next(iter(names)) if len(names) == 1 else None
-        command = request.get('command')
+        command = request.get('wrapper' if kind == 'wrapper' else 'command')
         if not isinstance(command, str):
             continue
         decision = report.get('reported_decision')
@@ -104,7 +110,7 @@ def candidates(conn: Connection, *, eligible: bool = True, deduplicate: bool = T
             or case_id in denied_ids
         )
         client = source if origin == 'archive' else ('codex' if request.get('codex_version') else None)
-        candidate = Candidate(case_id, host, client, tool, project, request.get('cwd'), command, denied, order)
+        candidate = Candidate(case_id, host, client, tool, project, request.get('cwd'), command, denied, order, kind)
         key = (*candidate.scope, command) if candidate.scope else None
         if deduplicate and key is not None and key in seen:
             continue
@@ -139,10 +145,39 @@ def select(conn: Connection, limit: int) -> list[str]:
     remaining = [candidate for candidate in choices if candidate not in selected]
     groups = Counter((candidate.tool, candidate.host) for candidate in selected)
     while remaining and len(selected) < limit - 1:
-        candidate = min(remaining, key=lambda c: (groups[c.tool, c.host], not c.denied, c.order))
+        kinds = {c.kind for c in selected}
+        hosts = {c.host for c in selected}
+        candidate = min(
+            remaining,
+            key=lambda c: (
+                c.kind in kinds,
+                limit >= 5 and c.host in hosts,
+                groups[c.tool, c.host],
+                not c.denied,
+                c.order,
+            ),
+        )
         selected.append(candidate)
         groups[candidate.tool, candidate.host] += 1
         remaining.remove(candidate)
     if remaining and len(selected) < limit:
         selected.append(random.choice(remaining))
     return [candidate.id for candidate in selected]
+
+
+def recent(conn: Connection, limit: int) -> list[str]:
+    selected = []
+    with conn.transaction(), conn.cursor(name='recent_practice') as rows:
+        rows.itersize = 64
+        rows.execute("""
+            select c.id,c.origin,c.evidence,c.source from practice_cases c
+            where (select t.answer from practice_tags t where t.case_id=c.id
+                   order by t.revision desc limit 1) is null
+            order by c.created_at desc, c.id
+        """)
+        for ident, origin, evidence, source in rows:
+            if practice_archive.kind(origin, evidence, source):
+                selected.append(ident)
+                if len(selected) == limit:
+                    break
+    return selected

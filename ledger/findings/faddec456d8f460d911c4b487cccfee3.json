@@ -1,0 +1,10 @@
+{
+  "feature": "decision-context",
+  "rule": "show-review-scope",
+  "occurrence": "narrow-tag-time",
+  "kind": "checkable",
+  "source": "features/decision-context/spec.md",
+  "evidence": "At 48 columns the command title cut off the time on short and long wrappers.",
+  "correction": "Give the client and time priority over the heading and move the scroll hint when space runs out.",
+  "id": "faddec456d8f460d911c4b487cccfee3"
+}
