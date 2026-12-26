@@ -48,9 +48,9 @@ review five cases and try a score on the Spark. Before considering live
 use, test rare losses separately with synthetic targets and missing facts.
 This feature changes no live grants or training sets.
 
-## PR 229 follow-up · Cobalt queue
+## PR 229 follow-up · Tag queue
 
-Ryan chose the Cobalt queue and asked to test long commands and tasks.
+Ryan chose the queue layout and asked to test long commands and tasks.
 The demo and private Tag share the Python renderer. Only the demo previews
 other commands. Small screens hide the list. The command wraps without
 losing indentation. Numbers mark original lines and arrows mark continuations.
@@ -66,3 +66,21 @@ reset after Help. Regression tests cover all three fixes. The original
 comparison still passes all 13 checks. The full suite passed 2,015 tests
 with two expected skips. Five approval setup tests failed on the first
 run and passed in isolation and on rerun without approval setup changes.
+
+## PR 229 follow-up · Quieter colors
+
+After trying the queue, Ryan asked to replace the blue panels with subtle
+green, orange and yellow accents. The 256-color version now uses gray
+backgrounds throughout. The direct-color version uses charcoal panels and
+a muted green selection. Both use orange for flags and yellow for effects.
+
+The new background check caught the old navy panels. All 12 queue tests
+passed, and an independent reviewer checked the palette. Terminal checks
+of `make demo-long` covered direct color, 256 colors, eight colors and
+`NO_COLOR`. The original 13 scenarios still pass.
+
+The default parallel runs had intermittent approval setup failures.
+Setting the test distribution through the environment also affected
+nested PostgreSQL checks that need two workers. Grouping only the outer
+run by file passed 2,015 tests with two expected skips. Repeat with
+`nix develop -c make check 'TEST_WORKERS=8 --dist=loadfile'`.
