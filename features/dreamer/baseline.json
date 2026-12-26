@@ -1,0 +1,21 @@
+{
+  "revision": "6ff3ff2cae2ebde3113cb28461cf3d5ed2467a55",
+  "dirty": true,
+  "spec_blob": "f6cdebf9d54745f01741c1963f15c1f1a7e3f8cb",
+  "acceptance_blob": "5b78571059721814cf5d42e64796017a81bfa25f",
+  "scenarios": {
+    "test_activity_keeps_rejected_support_separate": "failed",
+    "test_finished_run_supersedes_wait": "failed",
+    "test_morning_ignores_unfinished_runs": "failed",
+    "test_morning_separates_ready_from_processed": "failed",
+    "test_no_model_keeps_failed_run_totals": "failed",
+    "test_no_runs_yet": "failed",
+    "test_old_report_keeps_last_counts": "failed",
+    "test_one_rejection_does_not_prove_a_hold": "failed",
+    "test_plain_output_omits_controls_and_private_evidence": "failed",
+    "test_synthetic_demo_counts_each_episode_once": "failed",
+    "test_unreported_run_does_not_borrow_previous_status": "failed",
+    "test_wait_shows_committed_progress_with_limit": "failed",
+    "test_worker_limits_and_recap_markers_stay_intact": "passed"
+  }
+}
