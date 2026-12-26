@@ -403,11 +403,13 @@ Use `--sample recent` for the previous newest-first order, `--limit N` for a
 different batch size and `bdongle lab tag --resume` to return to the saved
 batch and position.
 
-The Cobalt queue shows up to five rows on a large screen. The demo previews
+The Tag queue shows up to five rows on a large screen. The demo previews
 each command. Private practice shows the selected command and keeps the
 other commands hidden. Press `f` to hide or show the list. Small windows
 give the space to the selected request. Resize to at least 48 columns
-and 22 rows. Terminals with fewer than 256 colors use monochrome.
+and 22 rows. Green marks the selection, orange marks flags and yellow
+marks effects and scroll hints. Terminals with fewer than 256 colors use
+monochrome. Set `NO_COLOR` to turn colors off.
 
 Use ↑↓ to browse requests and ←→ to choose a tag. A line number marks each
 source line. ↳ continues the same line. PgUp and PgDn scroll, `[` and `]`

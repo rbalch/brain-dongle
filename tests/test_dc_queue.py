@@ -124,23 +124,29 @@ def test_changed_flag_highlight_tracks_only_the_changed_occurrence(demo):
     assert marks == [(occurrences[-1], '--upgrade')]
 
 
-def test_cobalt_uses_available_colors(monkeypatch):
-    from brain_dongle.tag_queue import Cobalt, colors
+def test_queue_uses_neutral_surfaces_and_small_color_accents(monkeypatch):
+    from brain_dongle.tag_queue import QueueColors, colors
 
     pairs = {}
     monkeypatch.setattr(curses, 'init_pair', lambda i, fg, bg: pairs.update({i: (fg, bg)}))
     monkeypatch.setattr(curses, 'color_pair', lambda i: i)
     monkeypatch.setattr(curses, 'COLOR_PAIRS', 64, raising=False)
     monkeypatch.setattr(curses, 'COLORS', 8, raising=False)
-    assert colors() == Cobalt() and not pairs
+    assert colors() == QueueColors() and not pairs
     monkeypatch.setattr(curses, 'COLORS', 256)
     indexed = colors()
     assert all(0 <= i < 256 for pair in pairs.values() for i in pair)
-    assert indexed.choice != indexed.option
+    # Use the grayscale ramp for every background, even selected rows.
+    assert all(232 <= bg <= 255 for _, bg in pairs.values())
+    assert pairs[indexed.choice][1] != pairs[indexed.option][1]
+    assert [pairs[i][0] for i in (indexed.key, indexed.flag, indexed.warning)] == [151, 216, 222]
     monkeypatch.setattr(curses, 'COLORS', 1 << 24)
     direct = colors()
-    assert pairs[direct.key] == (0xA3BAFF, 0x0D1224)
-    assert pairs[direct.choice] == (0x0D1224, 0xFFAD8C)
+    assert pairs[direct.key] == (0xA4CBA6, 0x121413)
+    assert pairs[direct.panel] == (0xE4E5DE, 0x191B1A)
+    assert pairs[direct.choice] == (0xC2E3BD, 0x303C32)
+    assert pairs[direct.flag][0] == 0xE9A873
+    assert pairs[direct.warning][0] == 0xE9CF83
 
 
 @pytest.mark.parametrize('count', [1, 80])

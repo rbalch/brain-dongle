@@ -10,7 +10,7 @@ B = c.A_BOLD
 
 
 @dataclass(frozen=True)
-class Cobalt:
+class QueueColors:
     base: int = 0
     key: int = B
     selected: int = c.A_REVERSE
@@ -24,38 +24,30 @@ class Cobalt:
 
 
 def colors():
-    """Approximate the prototype with indexed colors. Never change the terminal palette."""
+    """Keep the panels neutral, including on 256-color terminals."""
     if c.COLORS < 256 or c.COLOR_PAIRS < 20:
-        return Cobalt()
-    pairs = (
-        (253, 233),
-        (147, 233),
-        (231, 24),
-        (255, 17),
-        (111, 17),
-        (147, 17),
-        (216, 235),
-        (232, 216),
-        (117, 17),
-        (222, 17),
+        return QueueColors()
+    direct = c.COLORS >= 1 << 24
+
+    def pair(index, indexed, rgb):
+        fg, bg = rgb if direct else indexed
+        c.init_pair(index, fg, bg)
+        return c.color_pair(index)
+
+    # Use the grayscale ramp for large surfaces. The color cube has no dark,
+    # low-saturation shades close to the direct-color backgrounds.
+    return QueueColors(
+        base=pair(10, (252, 233), (0xD4D7D0, 0x121413)),
+        key=pair(11, (151, 233), (0xA4CBA6, 0x121413)),
+        selected=pair(12, (151, 236), (0xB8DDB7, 0x253029)),
+        panel=pair(13, (254, 234), (0xE4E5DE, 0x191B1A)),
+        frame=pair(14, (245, 234), (0x858D85, 0x191B1A)),
+        accent=pair(15, (151, 234), (0xA4CBA6, 0x191B1A)),
+        option=pair(16, (250, 234), (0xC4C8BC, 0x191B1A)),
+        choice=pair(17, (194, 237), (0xC2E3BD, 0x303C32)),
+        flag=pair(18, (216, 234), (0xE9A873, 0x191B1A)),
+        warning=pair(19, (222, 234), (0xE9CF83, 0x191B1A)),
     )
-    if c.COLORS >= 1 << 24:
-        # Direct-color terminfo uses RGB values as color indices.
-        pairs = (
-            (0xF1F5FF, 0x0D1224),
-            (0xA3BAFF, 0x0D1224),
-            (0xF1F5FF, 0x233560),
-            (0xF1F5FF, 0x141C33),
-            (0x7996FE, 0x141C33),
-            (0xA3BAFF, 0x141C33),
-            (0xFFAD8C, 0x291F2C),
-            (0x0D1224, 0xFFAD8C),
-            (0x87DCEC, 0x141C33),
-            (0xFFD29C, 0x141C33),
-        )
-    for i, (fg, bg) in enumerate(pairs, 10):
-        c.init_pair(i, fg, bg)
-    return Cobalt(*(c.color_pair(i) for i in range(10, 20)))
 
 
 def cells(text):
@@ -110,7 +102,7 @@ def wrapped(text, width, label=None):
 
 
 def queue(app, x, y, w, answers):
-    color = app.cobalt
+    color = app.queue_colors
     count = len(app.data.cases)
     first = max(0, min(app.index - 2, count - 5))
     right = x + w
@@ -134,7 +126,7 @@ def queue(app, x, y, w, answers):
 
 
 def command_row(app, row, y, x, mark):
-    color = app.cobalt
+    color = app.queue_colors
     app.put(y, x, f'{row.label:>3} │', color.frame)
     x += 6
     app.put(y, x, row.text, color.panel)
@@ -153,7 +145,7 @@ def command_row(app, row, y, x, mark):
 
 
 def actions(app, x, w, y):
-    color = app.cobalt
+    color = app.queue_colors
     full = w >= 72
     title = 'What should the agent do next time?' if w >= 64 else 'Next time'
     height = app.h - y - 1
@@ -196,7 +188,7 @@ def actions(app, x, w, y):
 
 
 def draw(app):
-    color = app.cobalt
+    color = app.queue_colors
     w = min(app.w - 4, 180)
     x = (app.w - w) // 2
     for y in range(app.h):

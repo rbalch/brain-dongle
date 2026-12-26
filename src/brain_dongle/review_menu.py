@@ -37,7 +37,7 @@ class Demo:
         except c.error:
             pass
         self.cyan, self.green, self.gold, self.pink, self.selected, self.mute = B, B, B, B, c.A_REVERSE, c.A_DIM
-        self.cobalt = tag_queue.Cobalt()
+        self.queue_colors = tag_queue.QueueColors()
         self.hotkey = B
         self.buttons = [self.selected] * 3
         if c.has_colors() and 'NO_COLOR' not in os.environ:
@@ -47,7 +47,7 @@ class Demo:
                 bg = -1
             except c.error:
                 bg = c.COLOR_BLACK
-            self.cobalt = tag_queue.colors()
+            self.queue_colors = tag_queue.colors()
             palette = [c.COLOR_CYAN, c.COLOR_GREEN, c.COLOR_YELLOW, c.COLOR_MAGENTA, c.COLOR_BLACK]
             if c.COLORS >= 256:
                 palette = [81, 114, 221, 212, 17]
