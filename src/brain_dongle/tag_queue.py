@@ -278,5 +278,5 @@ def draw(app):
     if status:
         app.put(end - 1, x + 2, ' ' + clip(status, w - (17 if bottom_hint else 6)) + ' ', color.accent)
     if w >= 60 and not bottom_hint and cells(status) + 30 <= w:
-        app.put(end - 1, x + w - 26, ' [v] Menu   [1-4] Switch ', color.frame)
+        app.put(end - 1, x + w - 26, f' [v] Menu   [1-{len(app.screens)}] Switch ', color.frame)
     actions(app, x, w, end)

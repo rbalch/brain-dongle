@@ -29,3 +29,10 @@ def consistent(source: str, data: dict[str, Any], *folders: str | None) -> bool:
             if '..' in path.parts or not path.is_relative_to(root):
                 return False
     return True
+
+
+def same_transcript(session_path: object, *turn_paths: object) -> bool:
+    """A growing transcript can change version while keeping its source path."""
+    if not isinstance(session_path, str) or not session_path.strip() or not turn_paths:
+        return False
+    return all(path == session_path for path in turn_paths)

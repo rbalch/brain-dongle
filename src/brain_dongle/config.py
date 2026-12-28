@@ -237,13 +237,25 @@ def _doctor_config(data: dict[str, Any]) -> TrainDoctorConfig | None:
     )
 
 
-def load(path: Path | None = None) -> Config:
+def _read(path: Path | None) -> dict[str, Any]:
     if path is None:
         path = Path(os.environ.get('BDONGLE_CONFIG', str(DEFAULT_PATH)))
     data: dict[str, Any] = {}
     if path.exists():
         with path.open('rb') as f:
             data = tomllib.load(f)
+    return data
+
+
+def dreamer_settings() -> tuple[str, str | None]:
+    """An owner can inspect the queue with just a model name, without a model server."""
+    data = _read(None)
+    url = _string(data, 'database_url', Config().database_url)
+    return os.environ.get('BDONGLE_DATABASE_URL') or url, _string(data, 'llm_model', '') or None
+
+
+def load(path: Path | None = None) -> Config:
+    data = _read(path)
     _reject_unknown(
         data,
         {

@@ -1,0 +1,10 @@
+{
+  "feature": "dreamer",
+  "rule": "wait-for-first-screen",
+  "occurrence": "practice-terminal-control-only",
+  "kind": "advisory",
+  "source": "tests/test_sr_tag.py",
+  "evidence": "The terminal test reader returned an empty screen after a quiet gap following only setup codes. A delayed first draw reproduced the empty output seen in 17 CI failures.",
+  "correction": "Keep reading through setup codes until visible text, child exit or the existing deadline. Cover a delayed first draw in the terminal tests.",
+  "id": "e40b9210200d4794a1e4963cc8b9215e"
+}

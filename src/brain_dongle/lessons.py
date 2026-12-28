@@ -488,6 +488,13 @@ def promote_judged(
             return 'skipped'
         reason = qualifies(conn, lesson_id)
         if reason is not None:
+            # Keep a failed event insert from aborting the judge's transaction.
+            try:
+                with conn.transaction():
+                    conn.execute("set local lock_timeout = '100ms'")
+                    _event(conn, lesson_id, 'hold', None, reason)
+            except psycopg.Error:
+                pass
             return f'held: {reason}'
         conn.execute("update lessons set status = 'live', updated_at = now() where id = %s", (lesson_id,))
         _event(conn, lesson_id, 'promote', None, 'judged')

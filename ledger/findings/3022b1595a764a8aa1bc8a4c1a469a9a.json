@@ -1,0 +1,10 @@
+{
+  "feature": "dreamer",
+  "rule": "verify-archive-scope",
+  "occurrence": "dreamer-exchange-links",
+  "kind": "checkable",
+  "source": "features/dreamer/spec.md",
+  "evidence": "A turn from a different transcript on the same host could supply an excerpt. The viewer checked host and tool but missed file paths and client claims.",
+  "correction": "Match all three turns to the session transcript and client. Test both conflicting links and a new version of the same file.",
+  "id": "3022b1595a764a8aa1bc8a4c1a469a9a"
+}

@@ -3,9 +3,11 @@
 import curses as c
 import os
 import sys
+import time
 from types import SimpleNamespace
 from typing import NamedTuple
 
+from brain_dongle import dreamer
 from brain_dongle.review_menu import Demo as ReviewMenu
 
 CASES = [
@@ -155,12 +157,13 @@ TRIALS = [
     ('uv sync --dry-run', 0, (0, 1, 1), 'A dry run only previews the proposed changes.'),
 ]
 LABEL = ['Allow', 'Ask', 'Skip']
-SCREENS = ('Tag requests', 'Check sources', 'Compare prompts', 'Side feed')
+SCREENS = ('Tag requests', 'Check sources', 'Compare prompts', 'Side feed', 'Dreamer')
 DESCRIPTIONS = (
     'Decide when the agent should ask.',
     'Find gaps in the collected data.',
     'See which predictions changed.',
     'Correct a prediction as you work.',
+    'Watch a synthetic nightly job.',
 )
 ENTER = ('\r', '\n', c.KEY_ENTER)
 UP = (c.KEY_UP, 'k')
@@ -261,7 +264,7 @@ HELP = {
         '[x] Learn how mistakes are counted.',
     ],
     'Navigation': [
-        '[v] Open the screen menu or press 1-4 to jump directly.',
+        '[v] Open the screen menu or press 1-5 to jump directly.',
         *[f'[{i}] {label}' for i, label in enumerate(SCREENS, 1)],
         '',
         '[?] Open help for the current screen. Within Help, press r, x or c to read about a feature.',
@@ -370,7 +373,135 @@ for (const cmd of checks) {
     return SimpleNamespace(**(vars(DATA) | {'cases': cases, 'contexts': contexts}))
 
 
+class DreamDemo(dreamer.Viewer):
+    states = ('Running', 'Waiting for the Spark', 'No recent update · Last known', 'Failed', 'Finished · OK')
+
+    def __init__(self):
+        self.state = 0
+        self.start = time.monotonic()
+        super().__init__(self.example, demo=True)
+
+    def example(self, view):
+        if view == 'activity':
+            return dreamer.Frame(
+                ['Since 2026-04-12 04:30  ·  All changes, including manual'],
+                [
+                    dreamer.Row(
+                        13,
+                        [
+                            '05:18  Promoted    #72   Freeze the clock in tests.',
+                            'repo orbit   live   3 supporting   0 rejected',
+                        ],
+                        ['Promotion has no linked episode.', 'Lesson evidence · 3 episodes, 2 sessions, 2 days'],
+                    ),
+                    dreamer.Row(
+                        12,
+                        [
+                            '05:04  Held        #68   Use clear fixture names.',
+                            'repo orbit   candidate   2 supporting   1 rejected',
+                        ],
+                        [
+                            'Judge held promotion. No single event episode.',
+                            'Lesson evidence · 2 supporting episodes, 2 sessions, 2 days',
+                            'Rejected · Episode #482 · Codex · laptop',
+                            '/demo/orbit   branch fix/tests',
+                            'Agent · I renamed the fixture.',
+                            'Human reply · I meant the file name.',
+                            'Judge · The reply concerns a file name, not a fixture.',
+                            'Supporting · Episode #470 · Name fixtures for their role.',
+                            'Supporting · Episode #465 · Use clear fixture names.',
+                        ],
+                    ),
+                ],
+            )
+        if view == 'morning':
+            rows = []
+            for day, status, count in [(11, 'Failed', 42), (10, 'OK', 0), (9, 'Stopped', 240)]:
+                rows.append(
+                    dreamer.Row(
+                        day,
+                        [f'2026-04-{day:02} 04:30   05:42   {status:<8} {count:>4} processed'],
+                        [
+                            'Model demo-local    Prompt v4',
+                            'Failure · Model request failed'
+                            if day == 11
+                            else 'Stop · Limit'
+                            if day == 9
+                            else 'No work ready',
+                            '0 corrections   0 new   0 reinforced   0 narrowed   0 replaced',
+                            f'{int(day == 11)} failed attempts',
+                        ],
+                    )
+                )
+            return dreamer.Frame(
+                [
+                    'Today   84 ready     Last 7 days   3 repeats / 17 corrections',
+                    '',
+                    '  Start              Finish  Result        Episodes',
+                ],
+                rows,
+            )
+        elapsed = int(time.monotonic() - self.start)
+        total = min(240, 156 + elapsed) if self.state == 0 else (240 if self.state == 4 else 156)
+        active = min(4, 240 - total) if self.state == 0 else 0
+        skips = 8
+        return dreamer.Frame(
+            [
+                'Run #312   Reflection   ·   ' + self.states[self.state],
+                'demo-local    Prompt v4',
+                'Start   2026-04-12 04:30     Cutoff  2026-04-12 07:00',
+                'Report  2026-04-12 05:22:00',
+                '',
+            ],
+            [
+                dreamer.Row(
+                    312,
+                    [
+                        dreamer.batch(total, 240, skips),
+                        f'{active} in flight    {240 - total - active} queued    0 unresolved',
+                        '3 notes filed   9 corrections   6 changes   0 failed attempts',
+                    ],
+                    ['2 new   3 reinforced   1 narrowed   0 replaced'],
+                ),
+                *[
+                    dreamer.Row(i, [text], ['Run #312 · Activity so far'])
+                    for i, text in enumerate(
+                        [
+                            '05:22   Reflection     ' + str(total) + ' processed',
+                            '05:04   Judging        1 held',
+                            '04:45   Saved notes    3 filed',
+                        ]
+                    )
+                ],
+            ],
+        )
+
+    def key(self, key):
+        if self.view == 'watch' and not (self.help or self.detail) and key in ('n', 'p', 'r', c.KEY_LEFT, c.KEY_RIGHT):
+            if key == 'r':
+                self.start = time.monotonic()
+                self.state = 0
+            else:
+                self.state = (self.state + (1 if key in ('n', c.KEY_RIGHT) else -1)) % len(self.states)
+            self.refresh()
+            return True
+        return super().key(key)
+
+
 class Demo(ReviewMenu):
+    screens = SCREENS
+
+    def key(self, k):
+        if (
+            not self.small
+            and self.popup != 'Reason'
+            and (k == '5' or (self.popup == 'Menu' and self.menu_index == 4 and k in ENTER))
+        ):
+            self.popup = ''
+            DreamDemo().run(self.s)
+            return
+        return super().key(k)
+
     def __init__(self, screen, start):
         super().__init__(screen, start, long_examples() if start == 'long' else DATA)
 
@@ -410,6 +541,8 @@ class Demo(ReviewMenu):
 
 
 def main(screen):
+    if sys.argv[1:2] == ['dreamer']:
+        return DreamDemo().run(screen)
     app = Demo(screen, sys.argv[1] if len(sys.argv) > 1 else 'demo')
     while True:
         app.draw()
@@ -419,6 +552,9 @@ def main(screen):
 
 if __name__ == '__main__':
     if not sys.stdin.isatty() or not sys.stdout.isatty() or os.getenv('TERM') in (None, 'dumb'):
+        if sys.argv[1:2] == ['dreamer']:
+            print(DreamDemo().example('watch').plain('watch', demo=True))
+            sys.exit(0)
         sys.exit('Open the demo in an interactive terminal.')
     try:
         c.wrapper(main)
