@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stderr, redirect_stdout
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -77,10 +78,10 @@ def setup_checks(home, url):
         patch.object(subprocess, 'Popen', side_effect=AssertionError('unexpected process')),
     ):
         setup = ('setup', 'acme-dev')
-        declined = run(*setup, answers=['acme', 'no'])
+        declined = run(*setup, answers=['demo', 'no'])
         before = run('list')
         result = {'declined': declined, 'before': before, 'early_reads': list(reads)}
-        result['approved'] = run(*setup, answers=['acme', 'approve'])
+        result['approved'] = run(*setup, answers=['demo', 'approve'])
         result['listed'] = run('list')
         result['reads'] = reads
         with db.connect(url) as conn:
@@ -88,6 +89,160 @@ def setup_checks(home, url):
             assert count is not None
             result['watches'] = count[0]
         return result
+
+
+def job_checks(url):
+    """Drive the shared console service. The fake receiver owns the live request."""
+    from brain_dongle import db
+    from brain_dongle.console import ConsoleService
+
+    if not hasattr(ConsoleService, 'register_box'):
+        return {}
+    phone = {'workspace': 'TDEMO', 'channel': 'CDEMO', 'user': 'UOWNER'}
+    owner = {'terminal': 'owner'}
+    policy = {
+        'display': 'full',
+        'retain': 'full',
+        'phone': 'review',
+        'model': False,
+        'archive': True,
+        'audience': True,
+        'agent_write': True,
+    }
+    now = datetime(2026, 12, 28, 16, tzinfo=UTC)
+    deadline = now + timedelta(hours=1)
+    received = []
+    targets = {}
+    current = {}
+    result = {}
+
+    class Receiver:
+        def deliver(self, *, target, text, request_id):
+            if target != current.get(target['host']):
+                return 'changed'
+            received.append([target['host'], target['session'], target.get('question'), text])
+            return 'received'
+
+    def open_service(conn):
+        return ConsoleService(conn, box=Receiver(), now=lambda: now)
+
+    with db.connect(url) as conn:
+        service = open_service(conn)
+        for n, (company, host, kind) in enumerate(
+            [('acme', 'build', 'Claude'), ('acme', 'test', 'Codex'), ('north', 'other', 'Codex')], 1
+        ):
+            target = {
+                'company': company,
+                'host': host,
+                'user': 'worker',
+                'port': 22,
+                'alias': host,
+                'host_id': 'ssh-ed25519 ' + chr(65 + n) * 68,
+            }
+            key = service.register_box(target=target, policy=policy, personal=phone, until=deadline)
+            row = {
+                'herdr_session': 'default',
+                'workspace_id': 'w1',
+                'pane_id': 'w1:p1',
+                'tab_id': 'w1:t1',
+                'state': 'idle',
+                'agent': kind,
+                'session': f'496a4cdc-69e1-4893-91ac-b685e27e018{n}',
+                'account': f'{company}-{kind.lower()}',
+                'can_answer': True,
+                'can_assign': True,
+            }
+            service.refresh_box(key, [row])
+            targets[host] = {'box': key, **target, **row}
+            current[host] = targets[host].copy()
+        source = targets['build']
+        service.assign(target=targets['test'], text='Check payment retries.', actor=owner)
+        result['assignment'] = received.copy()
+        received.clear()
+
+        current['build']['question'] = 'q1'
+        item = service.question(target=current['build'].copy(), text='Reuse the table?', until=deadline)
+        prompt = {**phone, 'thread': '1700000000.000001', 'message': '1700000000.000001'}
+        service.bind_prompt(item['id'], item['revision'], **prompt)
+
+        def answer(actor, text):
+            service.answer(item['id'], item['revision'], text=text, actor=actor)
+
+        # The terminal has exited. Slack must be able to answer on its own connection.
+        with db.connect(url) as slack_conn:
+            service = open_service(slack_conn)
+            answer(prompt | {'user': 'UOTHER'}, 'No')
+            result['wrong_user'] = received.copy()
+            answer(prompt, 'Use the existing table.')
+            answer(prompt, 'Replay')
+        service = open_service(conn)
+        answer(owner, 'Too late')
+        result['answer'] = received.copy()
+        result['untracked'] = len(service.jobs())
+        received.clear()
+
+        current['build']['question'] = 'q2'
+        item = service.question(target=current['build'].copy(), text='Retry now?', until=deadline)
+        current['build']['question'] = 'q3'
+        answer(owner, 'Yes')
+        result['replaced'] = received.copy()
+        current['build'] = source.copy()
+        current['build']['question'] = 'q4'
+        item = service.question(target=current['build'].copy(), text='Use a sandbox?', until=deadline)
+        current['build']['account'] = 'other-account'
+        answer(owner, 'Yes')
+        result['wrong_account'] = received.copy()
+        current['build'] = source.copy()
+        current['build']['question'] = 'feedback-1'
+        item = service.feedback(
+            target=current['build'].copy(), state='proposed', text='Ask for timeout tests.', until=deadline
+        )
+        answer(owner, 'Cover a duplicate charge too.')
+        previous = item
+        current['build']['question'] = 'feedback-2'
+        service.feedback(
+            target=current['build'].copy(),
+            state='proposed',
+            text='Test timeouts and duplicate charges.',
+            until=deadline,
+            replaces=previous['id'],
+        )
+        answer(owner, 'Yes')
+        result['feedback'] = received.copy()
+        received.clear()
+        current['build'] = source.copy()
+        goal = 'Check payment retries.'
+        job = service.track(target=source, goal=goal)
+        draft = 'Check retry counts and report back.'
+        service.handoff(job, target=targets['other'], text=draft, actor=owner)
+        result['cross_company'] = received.copy()
+        service.handoff(job, target=targets['test'], text=draft, actor=owner)
+        result['handoff'] = received.copy()
+
+        # Two projects on one box have PR 42. Only one needs a new reviewer.
+        def coverage(repo, existing):
+            return service.enable_feedback(
+                target=targets['test'],
+                provider='github.com',
+                account='acme-dev',
+                repo=repo,
+                existing=existing,
+                until=deadline,
+                actor=owner,
+            )
+
+        watched = coverage('acme/payments', True)
+        fresh = coverage('acme/web', False)
+        result['reuse'] = bool(service.claim_review(watched, pr=42, head='a' * 40, event='e1'))
+        result['first_claim'] = bool(service.claim_review(fresh, pr=42, head='a' * 40, event='e2'))
+        service.refresh_box(source['box'], [])
+    with db.connect(url) as conn:
+        service = open_service(conn)
+        result['repeat_claim'] = bool(service.claim_review(fresh, pr=42, head='a' * 40, event='e3'))
+        result['new_claim'] = bool(service.claim_review(fresh, pr=42, head='b' * 40, event='e4'))
+        entries = service.jobs()
+        result['jobs'] = [[row['id'] == job, row['goal'], row['owner']['host']] for row in entries]
+    return result
 
 
 def exercise_cli():
@@ -100,7 +255,11 @@ def exercise_cli():
         os.environ.update(HOME=home, BDONGLE_CONFIG=str(Path(home) / 'empty.toml'), PGHOST=home)
         cluster = PostgresCluster(Path(home))
         try:
-            return setup_checks(home, cluster.start())
+            url = cluster.start()
+            result = setup_checks(home, url)
+            with patch.object(subprocess, 'Popen', side_effect=AssertionError('unexpected process')):
+                result.update(job_checks(url))
+            return result
         finally:
             cluster.close()
 
@@ -131,9 +290,22 @@ def snapshot():
                 'tabs': [
                     {'tab_id': r['tab_id'], 'workspace_id': r['workspace_id'], 'label': r['tab_id']} for r in rows
                 ],
-                'panes': rows,
+                'panes': [
+                    *rows,
+                    {
+                        'workspace_id': 'w1',
+                        'tab_id': 'w1:t9',
+                        'pane_id': 'w1:p9',
+                        'terminal_id': 'term-9',
+                        'agent': None,
+                        'agent_status': 'unknown',
+                        'focused': False,
+                        'revision': 1,
+                    },
+                ],
                 'layouts': [],
             }
+            snap['tabs'].append({'workspace_id': 'w1', 'tab_id': 'w1:t9', 'label': 'Watch'})
             return json.dumps({'result': {'type': 'session_snapshot', 'snapshot': snap}})
         if argv[:3] == ('git', '-C', '/demo/notes'):
             raise subprocess.CalledProcessError(128, argv)
@@ -181,6 +353,60 @@ class Acceptance(unittest.TestCase):
         )
         cls.data = json.loads(result.stdout)
 
+    def observed(self, field):
+        self.assertIn(field, self.data, 'The console has no box registration for connected agents')
+        return self.data[field]
+
+    def test_assign_to_existing_codex_without_tracking(self):
+        self.assertEqual(
+            self.observed('assignment'),
+            [['test', '496a4cdc-69e1-4893-91ac-b685e27e0182', None, 'Check payment retries.']],
+        )
+
+    def test_only_the_owner_can_answer(self):
+        self.assertEqual(self.observed('wrong_user'), [])
+
+    def test_slack_answer_consumes_question_on_both_screens(self):
+        self.assertEqual(
+            self.observed('answer'),
+            [['build', '496a4cdc-69e1-4893-91ac-b685e27e0181', 'q1', 'Use the existing table.']],
+        )
+
+    def test_answering_does_not_create_a_job(self):
+        self.assertEqual(self.observed('untracked'), 0)
+
+    def test_replaced_question_cannot_receive_the_old_answer(self):
+        self.assertEqual(self.observed('replaced'), [])
+
+    def test_changed_client_account_blocks_delivery(self):
+        self.assertEqual(self.observed('wrong_account'), [])
+
+    def test_feedback_edit_reaches_the_original_agent_once(self):
+        self.assertEqual(
+            self.observed('feedback'),
+            [['build', '496a4cdc-69e1-4893-91ac-b685e27e0181', 'feedback-1', 'Cover a duplicate charge too.']],
+        )
+
+    def test_handoff_stays_in_company(self):
+        self.assertEqual(self.observed('cross_company'), [])
+
+    def test_handoff_delivers_the_reviewed_instruction(self):
+        self.assertEqual(
+            self.observed('handoff'),
+            [['test', '496a4cdc-69e1-4893-91ac-b685e27e0182', None, 'Check retry counts and report back.']],
+        )
+
+    def test_existing_reviewer_prevents_a_second_review(self):
+        self.assertFalse(self.observed('reuse'))
+
+    def test_new_notification_after_restart_does_not_duplicate_review(self):
+        self.assertTrue(self.observed('first_claim'))
+        self.assertFalse(self.observed('repeat_claim'))
+        self.assertTrue(self.observed('new_claim'))
+
+    def test_one_job_survives_a_closed_tab_and_restart(self):
+        self.assertEqual(self.observed('jobs'), [[True, 'Check payment retries.', 'test']])
+
     def test_decline_does_not_read_or_save(self):
         self.assertEqual(self.data['declined'][0], 0)
         self.assertFalse(self.data['early_reads'])
@@ -206,6 +432,11 @@ class Acceptance(unittest.TestCase):
             {(a['agent'], a['state']) for a in agents if a.get('worktree') == '/demo/app'},
             {('Claude', 'waiting'), ('Codex', 'working')},
         )
+
+    def test_watch_tab_survives_without_becoming_an_agent(self):
+        empty = self.data['empty']
+        self.assertIn('w1:t9', [tab['tab_id'] for tab in empty.get('tabs', [])])
+        self.assertEqual(empty['agents'], [])
 
     def test_done_agent_without_git_or_session_id(self):
         agents = self.data['first'].get('agents', [])
