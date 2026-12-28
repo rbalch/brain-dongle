@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Brain Dongle · A decision in two places</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#edf0ec;color:#182423;font:16px/1.48 system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:clamp(14px,3vw,42px)}
+h1{font-size:clamp(26px,3.1vw,42px);letter-spacing:-.04em;line-height:1.12;margin:10px 0}
+h2,h3,p{margin:0 0 12px}
+small,.eyebrow{font:600 12px/1.6 ui-monospace,monospace;letter-spacing:.07em;text-transform:uppercase}
+nav,.bar,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+nav{margin:22px 0 12px}
+.bar{justify-content:space-between}
+button,select,textarea{font:inherit;color:inherit;border:1px solid #a2afa9;border-radius:7px;padding:9px 12px;background:transparent;max-width:100%}
+button,select{cursor:pointer}
+button:hover,select:hover{background:#758a8724}
+button:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #499ee5;outline-offset:2px}
+nav button{margin-left:auto}
+.views{display:grid;grid-template-columns:minmax(0,1fr) minmax(340px,32%);gap:22px;align-items:start}
+section{min-width:0;border-radius:16px;overflow:hidden;box-shadow:0 8px 22px #1c2b2610}
+#term{font:14px/1.55 ui-monospace,monospace;background:#172021;color:#edf2ee;padding:clamp(12px,2vw,25px);border:1px solid #101616}
+#term .faint{color:#b4c4bf}
+#term button{border-color:#607371;border-radius:4px}
+#term .list{display:grid;margin:14px 0 22px;gap:4px}
+#term .row{text-align:left;display:grid;grid-template-columns:1.2fr 1.4fr 2fr;gap:8px;width:100%;border:1px solid transparent}
+#term .row[aria-pressed=true]{background:#293e39;border-color:#7ab19e;color:#c1edda}
+#term .detail{border-top:1px solid #455555;padding:16px 0 4px}
+#term .status{color:#ffcf86}
+#term .good{color:#93ddba}
+#term .approve{background:#a7e3c6;color:#142820;border-color:#a7e3c6}
+#term footer{margin-top:20px}
+#phone{background:white;border:1px solid #d4dbd5;font-size:15px}
+#phone header{color:white;background:#432641;padding:16px 20px}
+#phone article{padding:19px}
+#phone .status{color:#844412}
+#phone .good{color:#146143}
+#phone .approve{background:#146143;color:white;border-color:#146143}
+#phone .faint{color:#526360}
+#phone .bubble{background:#f3f4f6;border-radius:8px;padding:12px;margin-bottom:14px}
+#phone .author{display:flex;align-items:center;gap:9px;margin-bottom:10px}
+#phone .avatar{padding:5px 8px;background:#193e35;color:white;border-radius:8px;font-weight:700}
+.actions{margin:12px 0}
+.actions button{font-weight:600}
+.draft{border-left:3px solid #80aa99;padding:6px 12px;margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+form textarea{display:block;width:100%;resize:vertical;background:white;color:#162422;margin:6px 0}
+form button{margin-right:6px}
+#hint{margin:18px 0;color:#415652}
+@media(max-width:940px){.views{grid-template-columns:1fr}#phone{max-width:460px;width:100%;justify-self:center}}
+@media(max-width:600px){#term .row{grid-template-columns:1fr 1.3fr}#term .row span:last-child{grid-column:1/-1}nav button{margin:0}#term{font-size:13px}.actions button{padding:10px}}
+</style>
+<main>
+<div class="eyebrow">Brain Dongle &nbsp; / &nbsp; Design study 01</div>
+<h1>One decision in two places</h1>
+<p>Revise the task on the phone, then approve it in the terminal. Both views share one decision.</p>
+<nav aria-label="Mock controls">
+<label for="scenario">Try a case</label>
+<select id="scenario">
+<option value="normal">Agent waiting</option>
+<option value="changed">PR changes before approval</option>
+<option value="lost">SSH drops after dispatch</option>
+<option value="limited">Personal Slack allows alerts only</option>
+</select>
+<button id="reset">Reset demo</button>
+</nav>
+<div class="views">
+<section id="term" aria-label="Terminal"></section>
+<section id="phone" aria-label="Personal Slack"></section>
+</div>
+<p id="hint" role="status"></p>
+<small>Offline mockup · Synthetic accounts · Nothing runs or sends · Refresh clears edits</small>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const items = [
+  ['Acme','payments #42','Review task'],
+  ['North','payments #42','Checks passed'],
+  ['Grove','reports','Offline · 24m']
+]
+let row, state, revision, task, dispatches, head, editing
+const initial = 'Investigate the failing upgrade test. Report the cause. Leave files unchanged.'
+function reset(){
+  row=0; state='pending'; revision=1; task=initial; dispatches=0; head='3ac218e'; editing=''
+  render()
+}
+const button=(id,label,style='')=>'<button class="'+style+'" data-do="'+id+'">'+label+'</button>'
+function proposal(view){
+  const phone=view==='phone'
+  if(phone && $('scenario').value==='limited')return '<p>A decision needs your attention.</p><p class="faint">Open the console to see details and respond. This channel allows generic alerts only.</p>'
+  const status={pending:'Waiting for Ryan',denied:'Denied',later:'Saved for later',changed:'Approval expired',lost:'Outcome unknown',running:'Agent acknowledged',done:'Investigation complete'}[state]
+  let html='<div class="bar"><strong class="'+(['running','done'].includes(state)?'good':'status')+'">'+status+'</strong><small>#1842 · v'+revision+'</small></div>'
+  html+='<p><b>Acme / payments · PR #42</b><br>Upgrade test failed · '+head+'</p>'
+  html+='<div class="faint">acme-dev · acme-ryan · Claude 8a71<br>~/work/payments · fix/upgrade</div>'
+  html+='<div class="draft"></div>'
+  const actions={
+    pending:button('approve','Approve v'+revision,'approve')+button('revise','Revise')+button('deny','Deny')+button('later','Later'),
+    later:button('resume','Review again'),
+    changed:button('refresh','Review new head'),
+    running:button('finish','Simulate result'),
+    lost:button('receipt','Check receipt'),
+    denied:'',done:''
+  }
+  const note={
+    pending:'Only this instruction goes to Claude.',
+    later:'No action taken. Review when ready.',
+    changed:'The branch moved to b492d17. Nothing ran. Review the new target.',
+    lost:'The connection dropped. Claude may have received the task. Check before retrying.',
+    running:'Ryan approved v'+revision+'. Claude received the task once.',
+    done:'Claude found a missing upgrade step. No files changed. A fix would need a new decision.',
+    denied:'Ryan declined this proposal. Nothing ran.'
+  }
+  html+='<p>'+note[state]+'</p>'
+  if(editing===view)html+='<form><label>Revised instruction<textarea rows="5" maxlength="360" required></textarea></label><button type="submit">Update proposal</button><button type="button" data-do="cancel">Cancel</button></form>'
+  else if(editing)html+='<p class="faint">Editing in the other view. Approval paused.</p>'
+  else html+='<div class="actions">'+actions[state]+'</div>'
+  return html
+}
+function render(){
+  const term=$('term'), phone=$('phone')
+  const rows=items.map(([company,repo,reason],i)=>'<button aria-pressed="'+(i===row)+'" data-row="'+i+'" class="row"><span>'+(i===row?'› ':'')+company+'</span><span>'+repo+'</span><span>'+(i===0?({pending:editing?'Editing':'Review task',denied:'Denied',running:'Working',lost:'Check receipt',changed:'Review new head',done:'Complete',later:'Later'}[state]):reason)+'</span></button>').join('')
+  const other=row===1?'<h3>North / payments · PR #42</h3><p>north-dev · north-ryan · main</p><p>Checks passed. This PR belongs to North. The phone thread still belongs to Acme.</p>':'<h3>Grove / reports</h3><p>grove-dev · Last seen 24 minutes ago.</p><p>Session state unknown. Reconnect before answering. No other box will take over.</p>'
+  term.innerHTML='<div class="bar"><b>bdongle / Inbox</b><span class="good">2 online · 1 offline</span></div><div class="list">'+rows+'</div><div class="detail">'+(row===0?proposal('term'):other)+'</div><footer class="faint">↑ ↓ Select item &nbsp; Tab Move &nbsp; Enter Activate</footer>'
+  phone.innerHTML='<header><small>Personal Slack · Thread</small><div><b># brain-dongle</b></div></header><article><div class="author"><span class="avatar">BD</span><b>Brain Dongle</b><span class="faint">10:42</span></div>'+(revision>1 && $('scenario').value!=='limited'?'<div class="bubble">Updated proposal · Earlier buttons expired.</div>':'')+proposal('phone')+'</article>'
+  document.querySelectorAll('.draft').forEach(el=>el.textContent=task)
+  $('hint').textContent='Simulated instructions sent to Acme: '+dispatches+' · North: 0 · Grove: 0'
+  const field=document.querySelector('form textarea')
+  if(field){
+    field.value=task+(revision===1?' Also check last week’s migration.':'')
+    field.focus()
+  }
+}
+document.addEventListener('submit',event=>{
+  event.preventDefault()
+  const value=event.target.querySelector('textarea').value.trim()
+  if(!value || !editing)return
+  if(value!==task){task=value;revision++}
+  editing='';render()
+})
+function selectRow(i){
+  if(editing)return
+  row=i;render();document.querySelector('[data-row="'+i+'"]').focus()
+}
+$('term').addEventListener('keydown',e=>{
+  if(editing || !['ArrowDown','ArrowUp'].includes(e.key))return
+  e.preventDefault();selectRow((row+(e.key==='ArrowDown'?1:2))%3)
+})
+document.addEventListener('click',event=>{
+  const el=event.target.closest('button')
+  if(!el)return
+  if(el.dataset.row!==undefined)return selectRow(Number(el.dataset.row))
+  const action=el.dataset.do
+  if(!action)return
+  const view=el.closest('section').id
+  if(action==='revise')editing=view
+  if(action==='cancel')editing=''
+  if(action==='later')state='later'
+  if(action==='deny')state='denied'
+  if(action==='resume')state='pending'
+  if(action==='refresh'){state='pending';head='b492d17';revision++}
+  if(action==='approve' && state==='pending' && !editing){
+    if($('scenario').value==='changed' && head==='3ac218e')state='changed'
+    else{dispatches++;state=$('scenario').value==='lost'?'lost':'running'}
+  }
+  if(action==='receipt')state='running'
+  if(action==='finish')state='done'
+  render()
+  if(!editing){
+    const target=$(view).querySelector('.detail strong, article strong') || $(view)
+    target.tabIndex=-1
+    target.focus({preventScroll:true})
+  }
+})
+$('reset').onclick=reset
+$('scenario').onchange=reset
+reset()
+</script>
+</html>
