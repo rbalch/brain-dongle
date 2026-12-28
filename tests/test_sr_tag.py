@@ -118,7 +118,8 @@ class Terminal:
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, width, 0, 0))
         self.before = termios.tcgetattr(self.slave)
-        argv = ['uv', 'run', 'bdongle', command, 'tag' if command == 'lab' else 'review', *args]
+        subcommand = {'lab': ['tag'], 'decisions': ['review'], 'console': []}[command]
+        argv = ['uv', 'run', 'bdongle', command, *subcommand, *args]
         if predictions is not None:
             argv = [
                 sys.executable,

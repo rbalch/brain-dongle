@@ -1,0 +1,10 @@
+{
+  "feature": "agent-console",
+  "rule": "pin-approved-operation",
+  "occurrence": "answer-kind",
+  "kind": "checkable",
+  "source": "features/agent-console/spec.md",
+  "evidence": "A client could switch from answer to instruction without changing the question ID.",
+  "correction": "Bind kind in the revision and at delivery.",
+  "id": "8b8ac4b7efa6492285452d5d97970308"
+}
