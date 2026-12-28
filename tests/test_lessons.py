@@ -1645,7 +1645,7 @@ def test_promote_judged_holds_when_a_rejection_drops_it_below_the_bar(env: Env) 
     assert lessons.promote_judged(env.db, env.chat, lid, model=MODEL) == 'held: 2 episodes'
     assert status_of(env, lid) == 'candidate'
     assert verdict_of(env.db, lid) == ['shown', 'rejected', 'shown']
-    assert events(env.db, lid) == []
+    assert events(env.db, lid) == [('hold', None, '2 episodes')]
 
 
 def test_promote_judged_skips_a_lesson_hand_edited_after_the_judge(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
