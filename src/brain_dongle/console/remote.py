@@ -23,8 +23,14 @@ def fresh():
 
 def run(*argv, payload=None):
     fresh()
+    env = os.environ.copy()
+    env.pop('BDONGLE_COMPANY_SLACK_TOKEN', None)
+    if argv[0] != 'gh':
+        for key in ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'):
+            env.pop(key, None)
     return subprocess.run(
         argv,
+        env=env,
         input=json.dumps(payload),
         text=True,
         stdout=subprocess.PIPE,
@@ -47,6 +53,9 @@ def slack(method, **params):
         data = json.loads(response.read())
         if not data.get('ok'):
             raise ValueError('Slack unavailable')
+        if method == 'auth.test':
+            scopes = response.getheader('X-OAuth-Scopes', '').split(',')
+            data['can_reply'] = 'chat:write' in {scope.strip() for scope in scopes}
         return data
     finally:
         conn.close()
@@ -57,11 +66,20 @@ def thread_fact(thread, full):
     rows = data['messages']
     if not rows or rows[0]['ts'] != thread['ts'] or data.get('has_more'):
         return {'linked': False}
+    if thread.get('sender'):
+        rows = [row for row in rows if row.get('user') != thread['sender']]
+        if not rows:
+            return {'linked': False}
     url = f'https://github.com/{thread["pr_remote"]}/pull/{thread["pr"]}'
-    linked = any(re.search(r'(?:^|[\s<])' + re.escape(url) + r'(?=$|[\s>|])', row.get('text', '')) for row in rows)
+    linked = any(
+        re.search(r'(?:^|[\s<])' + re.escape(url) + r'(?=$|[\s>|])', row.get('text', '')) for row in data['messages']
+    )
     result = {'linked': linked}
     if full:
-        result['message'] = rows[-1].get('text', '')[:2000]
+        message = rows[-1].get('text', '')
+        if len(message) > 2000:
+            return {'linked': linked, 'incomplete': True}
+        result['message'] = message
         result['message_ts'] = rows[-1]['ts']
     return result
 
@@ -112,7 +130,9 @@ def agent(request):
         if request['full']:
             for field in ('task', 'question_text', 'result'):
                 if isinstance(answer.get(field), str):
-                    info[field] = answer[field][:2000]
+                    if len(answer[field]) > 2000:
+                        return {'state': answer['state'], 'incomplete': True}
+                    info[field] = answer[field]
     return info
 
 
@@ -170,6 +190,7 @@ def read(request):
         who = slack('auth.test')
         if who['team_id'] != thread['workspace'] or who['user_id'] != thread['sender']:
             return {'status': 'changed'}
+        facts['can_reply'] = who.get('can_reply') is True
         facts.update(thread_fact(thread, request['full']))
     if 'question' in request['reads']:
         facts.update(agent(request))
@@ -191,11 +212,28 @@ def write(request):
     target = request['target']
     uid = request['request_id']
     if request['op'] == 'receipt':
+        if kind == 'reply' and request['reply'] and checkout(target):
+            thread = request['thread']
+            who = slack('auth.test')
+            if who['team_id'] == thread['workspace'] and who['user_id'] == thread['sender']:
+                rows = slack('conversations.replies', channel=thread['channel'], ts=thread['ts'], limit=15)['messages']
+                if any(
+                    row.get('client_msg_id') == uid
+                    and row.get('user') == thread['sender']
+                    and row.get('thread_ts') == thread['ts']
+                    for row in rows
+                ):
+                    return {'status': 'received'}
+            return {'status': 'unknown'}
         if kind != 'agent' or not request['agent_write'] or not checkout(target):
             return {'status': 'unknown'}
         receipt = json.loads(run('bdongle-agent', 'receipt', payload={'target': target, 'request_id': uid}))
     else:
-        if not request['full'] or not matches(read(request), request['evidence']):
+        if (
+            request['evidence'].get('incomplete')
+            or not request['full']
+            or not matches(read(request), request['evidence'])
+        ):
             return {'status': 'changed'}
         text = request['text']
         if kind == 'reply':
@@ -203,13 +241,13 @@ def write(request):
                 return {'status': 'manual'}
             thread = request['thread']
             who = slack('auth.test')
-            if who['team_id'] != thread['workspace'] or who['user_id'] != thread['sender']:
+            if not who.get('can_reply') or who['team_id'] != thread['workspace'] or who['user_id'] != thread['sender']:
                 return {'status': 'changed'}
             result = slack(
                 'chat.postMessage',
                 channel=thread['channel'],
                 thread_ts=thread['ts'],
-                text=text,
+                text=text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;'),
                 mrkdwn='false',
                 parse='none',
                 link_names='false',

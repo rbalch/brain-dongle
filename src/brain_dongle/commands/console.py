@@ -82,7 +82,11 @@ def show(w):
         print('Checks', info.get('check', 'unknown'))
     if 'thread' in w['reads']:
         print('Thread linked', info.get('linked', 'unknown'))
-        print('Reply requires review' if info.get('linked') and w['policy'].get('reply') else 'Reply manually in Slack')
+        print(
+            'Reply requires review'
+            if info.get('linked') and info.get('can_reply') and w['policy'].get('reply')
+            else 'Reply manually in Slack'
+        )
     if 'question' in w['reads']:
         print('Agent', info.get('state', 'unknown'))
         if not info.get('bound') or not w['policy'].get('agent_write'):

@@ -22,6 +22,8 @@ def full(w):
 def filtered(w, facts):
     """Check the field allowlist again even when the box claims to have filtered."""
     result = {}
+    if facts.get('incomplete') is True:
+        result['incomplete'] = True
     if 'check' in w['reads']:
         check = facts.get('check')
         result.update(
@@ -39,11 +41,15 @@ def filtered(w, facts):
         )
     if 'thread' in w['reads']:
         result['linked'] = facts.get('linked') is True
+        result['can_reply'] = facts.get('can_reply') is True
     if full(w):
         for key in ('task', 'question_text', 'result', 'message', 'message_ts'):
             value = facts.get(key)
             if ('thread' if key.startswith('message') else 'question') in w['reads'] and isinstance(value, str):
-                result[key] = value.encode(errors='replace').decode().replace('\x00', '')[:2000]
+                if len(value) > 2000 or '\x00' in value:
+                    result['incomplete'] = True
+                else:
+                    result[key] = value.encode(errors='replace').decode()
     return result
 
 
@@ -96,7 +102,7 @@ class Watches(Store):
                 (w['id'], kind),
             )[0]['id']
             revision = 1
-        if not full(w):
+        if evidence.get('incomplete') or not full(w):
             draft = None
         self._revision(key, revision, evidence, draft, 'pending' if allowed and draft else 'manual')
         return key
@@ -197,7 +203,7 @@ class Watches(Store):
         checked = info.get('check', 'unknown')
         merged = 'yes' if info.get('merged') else 'no' if 'merged' in info else 'unknown'
         draft = f'Checks: {checked}. Merged: {merged}. Deployment: unknown.'
-        return self._record(w, 'reply', info, draft, w['policy'].get('reply'))
+        return self._record(w, 'reply', info, draft, w['policy'].get('reply') and info.get('can_reply'))
 
     def propose_reply(self, key, revision):
         with self.conn.transaction():
