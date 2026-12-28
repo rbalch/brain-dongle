@@ -114,6 +114,10 @@ configured model. The nightly decision recap sends only counts to Slack.
 
 ## Try it
 
+Try the [agent console](docs/agent-console.md) with `make demo-console`.
+The offline demo shows how to review work across machines. Use `bdongle console`
+for your own watches. It starts empty.
+
 On a configured server, run these from a project directory. The last command previews
 what the next session would see without logging the preview.
 

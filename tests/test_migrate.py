@@ -417,6 +417,9 @@ TYPES: dict[str, dict[str, str]] = {
 }
 
 UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
+    'console_watch': {('settings',)},
+    'console_item': {('watch', 'kind')},
+    'console_attempt': {('item', 'revision')},
     'practice_prompts': {('content_hash',)},
     'practice_tags': {('case_id', 'revision'), ('case_id', 'reverses')},
     'practice_cases': {('origin', 'host', 'source', 'native_session', 'native_id')},
@@ -442,6 +445,10 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
 }
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
+    'console_watch': ('id',),
+    'console_item': ('id',),
+    'console_revision': ('item', 'revision'),
+    'console_attempt': ('request_id',),
     'practice_prompts': ('id',),
     'practice_predictions': ('id',),
     'practice_tags': ('id',),
