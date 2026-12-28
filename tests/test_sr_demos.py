@@ -48,6 +48,12 @@ def test_walkthrough(tmp_path):
     try:
         initial = read()
         assert 'uv lock --check' in initial and 'DEMO' in initial
+        step(b'5', 'Dreamer', '156 / 240 processed')
+        step(b'2', 'fixture names')
+        step(b'j', 'Held')
+        step(b'\n', 'file name')
+        step(b'\x1b')
+        step(b'\x1b', 'uv lock --check')
         step(b'?', 'Help', 'Tag requests')
         step(b'r', 'reviewer can approve an upgrade', 'prompt. Tag it Ask')
         step(b'x', 'Unwanted allow', 'Extra prompt', 'tests.')
@@ -186,6 +192,7 @@ def test_direct_targets_and_terminal_restore(tmp_path):
         ('demo-coverage', 'Check sources'),
         ('demo-compare', 'Compare prompts'),
         ('demo-feed', 'Side feed'),
+        ('demo-dreamer', 'Dreamer'),
     ]:
         for interrupt in (False, True):
             master, slave = pty.openpty()

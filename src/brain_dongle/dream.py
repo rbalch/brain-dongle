@@ -20,6 +20,7 @@ import psycopg
 
 from brain_dongle import decision_advice, decision_night, decision_screen, embed, lessons, llm, reflect, remember
 from brain_dongle.config import Config
+from brain_dongle.dream_progress import Progress
 
 LOCK_KEY_SQL = "hashtextextended('bdongle dream' || current_schema(), 0)"  # one run at a time per schema
 READY_AFTER = timedelta(hours=24)
@@ -136,6 +137,7 @@ class _Dream:
         embedder: embed.Embedder,
         embed_model: str,
         result: Result,
+        cutoff: datetime | None,
         *,
         judge: bool = False,
         screen: decision_screen.Screen | None = None,
@@ -149,6 +151,7 @@ class _Dream:
         self.embedder = embedder
         self.embed_model = embed_model
         self.result = result
+        self.progress = Progress(conn, result, cutoff)
         self.failure: Exception | None = None
         self.owner: dict[Future[reflect.Reflection], int] = {}  # which episode each worker future reflects
         self.noted = False
@@ -157,6 +160,10 @@ class _Dream:
     def fail(self, exc: Exception) -> None:
         if self.failure is None:
             self.failure = exc
+
+    def fail_attempt(self, exc: Exception) -> None:
+        self.progress.extra_failures += 1
+        self.fail(exc)
 
     def skip(self, episode_id: int, exc: llm.LLMError) -> None:
         """A bad reply is about one episode: record it and go on."""
@@ -176,10 +183,10 @@ class _Dream:
             if reflect.is_bad_reply(exc):
                 self.skip(r.episode_id, exc)
             else:
-                self.fail(exc)
+                self.fail_attempt(exc)
             return
         except embed.EmbedError as exc:
-            self.fail(exc)
+            self.fail_attempt(exc)
             return
         self.streak = 0
         if applied is None:
@@ -210,6 +217,7 @@ class _Dream:
             found = reflect.get(self.conn, episode_id, model)
             if found is not None:
                 self.apply(found)
+                self.progress.report()
             if self.failure is not None:
                 return
 
@@ -232,7 +240,7 @@ class _Dream:
             try:
                 outcome = remember.file(self.conn, self.chat, self.embedder, self.embed_model, row_id)
             except (llm.LLMError, embed.EmbedError) as exc:
-                self.fail(exc)
+                self.fail_attempt(exc)
                 return
             if outcome.startswith('error '):
                 res.remembered_failed += 1
@@ -243,6 +251,7 @@ class _Dream:
             elif outcome != 'skipped':
                 res.remembered_filed += 1
                 self.streak = 0
+            self.progress.report()
 
     def promote_judged(
         self,
@@ -274,12 +283,13 @@ class _Dream:
                     )
             except (llm.LLMError, embed.EmbedError) as exc:
                 if isinstance(exc, llm.LLMError) and reflect.is_bad_reply(exc):
+                    self.progress.extra_failures += 1
                     streak += 1
                     if streak >= BAD_STREAK:
                         self.fail(llm.LLMError(f'{BAD_STREAK} bad replies in a row (last: {exc})'))
                         return
                     continue
-                self.fail(exc)
+                self.fail_attempt(exc)
                 return
             if outcome == 'promoted':
                 res.promoted += 1
@@ -287,6 +297,7 @@ class _Dream:
             elif outcome.startswith('held'):
                 res.held += 1
                 streak = 0
+            self.progress.report()
 
     def finish(self, future: 'Future[reflect.Reflection]') -> None:
         episode_id = self.owner.pop(future)
@@ -296,7 +307,7 @@ class _Dream:
             if reflect.is_bad_reply(exc):
                 self.skip(episode_id, exc)
             else:
-                self.fail(exc)
+                self.fail_attempt(exc)
             return
         if not r.is_correction:  # a correction is a good reply only once its merge pass is too
             self.streak = 0
@@ -307,6 +318,7 @@ class _Dream:
             res.pushback += 1
         if r.is_correction and r.signal == 'pushback':
             res.corrections += 1
+        self.progress.report(len(self.owner))
         if self.failure is None:
             self.apply(r)
 
@@ -315,7 +327,10 @@ class _Dream:
         while True:
             done = {f for f in pending if f.done()}
             if not done and below and len(pending) >= below:
-                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                done, _ = wait(pending, timeout=YIELD_SECONDS, return_when=FIRST_COMPLETED)
+                if not done:
+                    self.progress.report(len(self.owner))
+                    continue
             if not done:
                 return
             for future in done:
@@ -334,13 +349,13 @@ class _Dream:
         """Wait while anyone else uses the server. False when the window closes while waiting."""
         while True:
             seen = busy()
-            if seen is None and not strict:
-                if not self.noted:
+            if (seen is None and not strict) or (seen is not None and seen <= self.chat.open):
+                if seen is None and not self.noted:
                     print(NOT_YIELDING, file=sys.stderr)
                     self.noted = True
+                self.progress.report(len(self.owner))
                 return True
-            if seen is not None and seen <= self.chat.open:
-                return True
+            self.progress.report(len(self.owner), wait='metrics' if seen is None else 'spark')
             sleep(YIELD_SECONDS)
             if until is not None and clock() >= until:
                 return False
@@ -423,23 +438,31 @@ def _run(
     ).fetchone()
     assert row is not None
     result = Result(run_id=row[0])
-    dream = _Dream(conn, Counting(chat), embedder, embed_model, result, judge=judge, screen=screen, advice=advice)
+    dream = _Dream(
+        conn, Counting(chat), embedder, embed_model, result, until, judge=judge, screen=screen, advice=advice
+    )
     limited = False
     try:
+        dream.progress.report(stage='catch_up')
         dream.catch_up(model)
         if dream.failure is None:
+            dream.progress.report(stage='notes')
             dream.file_remembered(busy, sleep, until, clock)
         if judge and dream.failure is None and not result.hit_until:
+            dream.progress.report(stage='judging')
             dream.promote_judged(busy, sleep, until, clock)
         if dream.failure is None and not result.hit_until:
+            dream.progress.report(stage='reflection')
             limited = _submit_all(dream, model, now, until, limit, concurrency, busy, sleep, clock)
         if nightly is not None and dream.failure is None:
+            dream.progress.report(stage='decision')
             window = decision_night.Window(
                 now, until, limit, clock, lambda: dream.wait_for_others(busy, sleep, until, clock, strict=True)
             )
             stopped = decision_night.run(conn, result.run_id, nightly, advice, window)
             result.hit_until = result.hit_until or stopped
         elif advice is not None and dream.failure is None and not result.hit_until:
+            dream.progress.report(stage='decision')
             decision_advice.process(
                 conn,
                 advice,
@@ -448,15 +471,19 @@ def _run(
                 ),
                 until=until,
                 clock=clock,
+                complete=dream.progress.advice_complete,
             )
         result.left = ready_count(conn, model, now)
     except BaseException as exc:
         _store(conn, result, 'failed', type(exc).__name__)
+        dream.progress.report(reason='interrupted' if isinstance(exc, (KeyboardInterrupt, SystemExit)) else 'error')
         raise
     if dream.failure is not None:
         _store(conn, result, 'failed', str(dream.failure))
+        dream.progress.report(reason='embedding' if isinstance(dream.failure, embed.EmbedError) else 'model')
         raise DreamFailed(dream.failure, result) from dream.failure
     _store(conn, result, 'stopped' if result.hit_until or limited else 'ok', None)
+    dream.progress.report(reason='time' if result.hit_until else 'limit' if limited else None)
     return result
 
 
@@ -474,12 +501,15 @@ def _submit_all(
     """Submit ready episodes until the queue, the limit, the window or a failure ends it. True when the limit did."""
     conn, result = dream.conn, dream.result
     queue = ready_ids(conn, model, now)
+    progress = dream.progress
+    progress.planned = progress.queued = len(queue) if limit is None else min(limit, len(queue))
+    progress.report(force=True)
     pending: set[Future[reflect.Reflection]] = set()
     submitted = 0
     limited = False
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         try:
-            for episode_id in queue:
+            for index, episode_id in enumerate(queue, 1):
                 if limit is not None and submitted >= limit:
                     limited = True
                     break
@@ -496,14 +526,20 @@ def _submit_all(
                     result.screen_skipped += 1
                     result.reflected += 1
                     submitted += 1
+                    progress.queued -= 1
+                    progress.report(len(pending))
                     continue
                 ctx = reflect.load(conn, episode_id)
                 if ctx is None:
+                    # A later item can still fill this slot when the limit capped the batch.
+                    progress.queued = min(progress.queued, len(queue) - index)
                     continue
                 future = pool.submit(reflect.reflect, dream.chat, ctx)
                 dream.owner[future] = episode_id
                 pending.add(future)
                 submitted += 1
+                progress.queued -= 1
+                progress.report(len(pending), force=submitted == 1)
         finally:
             while pending:
                 dream.drain(pending, below=1)

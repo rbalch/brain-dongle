@@ -127,6 +127,7 @@ bdongle prime --cwd "$PWD" --dry-run
 
 | To inspect | Run |
 |---|---|
+| Nightly work, lesson changes and recent runs | `bdongle dreamer` |
 | Lessons agents received | `bdongle served` |
 | Notes agents asked to save | `bdongle remembered` |
 | How well the evidence judge did on your labels | `bdongle judge score --misses` |
@@ -134,6 +135,27 @@ bdongle prime --cwd "$PWD" --dry-run
 | What happened after agents received lessons | `bdongle decisions outcomes` |
 | The next decision recap | `bdongle decisions recap --preview` |
 | Saved training sets | `bdongle train sets` |
+
+### Watch a dream
+
+Try `make demo-dreamer` in a checkout, or press **5** in `make demo`.
+The demo uses synthetic examples and needs no database. Press **n** to
+see a wait, a stale report, a failure and a finished run. Press **r** to restart.
+
+On the collector, run `bdongle dreamer` after applying migrations 0038 and
+0039 with `bdongle db migrate`. The viewer reads the local database. It
+never starts or stops a job. Use a private terminal for lesson evidence.
+
+| Key | View | What to look for |
+|---|---|---|
+| **1** | Watch | The batch size stays fixed. Processed counts each saved reflection or screen skip once. After 90 seconds of silence, check the last report time. |
+| **2** | Activity | The five latest changes since the run started can include manual edits. In the demo, select the held fixture rule and press Enter to see why the judge rejected an example. |
+| **3** | Morning | Compare seven finished runs. The queue and seven-day repeat counts always describe current work. |
+
+Use **Tab** to switch views, **j/k** or arrows to select, **Enter** for details,
+**Esc** to return and **Space** to pause refresh. Press **?** for help or **q** to quit.
+For one snapshot, run `bdongle dreamer morning --plain` or redirect output.
+Plain Activity includes rules and counts and omits private exchanges.
 
 ## Setup and upgrades
 

@@ -13,7 +13,6 @@ import sys
 import termios
 import time
 from dataclasses import replace
-from unittest.mock import Mock, patch
 
 import pytest
 from psycopg.types.json import Jsonb
@@ -149,7 +148,7 @@ class Terminal:
     def read(self) -> str:
         data = bytearray()
 
-        def visible_text() -> str:
+        def decoded() -> str:
             return re.sub(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>]', '', data.decode(errors='replace'))
 
         until = time.monotonic() + 4
@@ -159,12 +158,11 @@ class Terminal:
                     data.extend(os.read(self.master, 65536))
                 except OSError:
                     break
-            elif self.process.poll() is not None:
+            # Curses sends setup codes before the first draw. A quiet gap
+            # after those bytes alone does not mean the screen is ready.
+            elif self.process.poll() is not None or (data and (self.output or decoded().strip())):
                 break
-            elif data and (self.output or visible_text().strip()):
-                # Only the first frame must show text. Later keys can just move the cursor.
-                break
-        text = visible_text()
+        text = decoded()
         self.output += text
         return text
 
@@ -185,20 +183,35 @@ class Terminal:
             os.close(self.slave)
 
 
-def test_initial_read_waits_for_visible_text_after_terminal_setup() -> None:
-    terminal = Terminal.__new__(Terminal)
-    terminal.master = 10
-    terminal.process = Mock()
-    terminal.process.poll.return_value = None
-    terminal.output = ''
-    ready = ([terminal.master], [], [])
-    idle = ([], [], [])
-    # Curses can finish setup a full select interval before it paints the first row.
-    with (
-        patch('select.select', side_effect=[ready, idle, ready, idle]),
-        patch('os.read', side_effect=[b'\x1b[?1049h\x1b[?1h\x1b=', b'synthetic-0']),
-    ):
-        assert terminal.read() == 'synthetic-0'
+def test_first_read_waits_for_visible_output(cli_env: CliEnv, monkeypatch) -> None:
+    """Curses may enter the alternate screen before the database finishes loading the batch."""
+    seed(cli_env)
+    launch = subprocess.Popen
+
+    def delayed_start(argv, **kwargs):
+        script = """
+import curses, sys, time
+from brain_dongle import cli
+
+wrapper = curses.wrapper
+def delayed(main):
+    def draw(screen):
+        time.sleep(0.25)
+        return main(screen)
+    return wrapper(draw)
+curses.wrapper = delayed
+sys.exit(cli.main(sys.argv[1:]))
+"""
+        return launch([sys.executable, '-c', script, *argv[3:]], **kwargs)
+
+    monkeypatch.setattr(subprocess, 'Popen', delayed_start)
+    terminal = Terminal(cli_env, '--limit', '5')
+    try:
+        assert 'synthetic-0' in terminal.read()
+        terminal.step(b'q')
+        assert terminal.process.wait(timeout=5) == 0
+    finally:
+        terminal.close()
 
 
 def test_walkthrough(cli_env: CliEnv) -> None:
