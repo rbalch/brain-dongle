@@ -34,7 +34,9 @@ def lines(conn: psycopg.Connection, model: str, now: datetime) -> tuple[list[int
     if not runs:
         return [], []
     ids = [r[0] for r in runs]
-    rows = conn.execute('select distinct lesson_id, action from lesson_events where at >= %s', (runs[0][1],)).fetchall()
+    rows = conn.execute(
+        "select distinct lesson_id, action from lesson_events where at >= %s and action <> 'hold'", (runs[0][1],)
+    ).fetchall()
     by_action: dict[str, set[int]] = {action: set() for action in ACTIONS}
     for lesson_id, action in rows:
         if action not in MAINTENANCE:

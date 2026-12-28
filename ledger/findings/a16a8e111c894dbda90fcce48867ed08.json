@@ -1,0 +1,10 @@
+{
+  "feature": "decision-context",
+  "rule": "preserve-pending-reviews",
+  "occurrence": "legacy-blank-review",
+  "kind": "checkable",
+  "source": "features/decision-context/spec.md",
+  "evidence": "A blank command saved by older versions prevented resume after stricter validation.",
+  "correction": "Filter new reviews before selection and allow skipping unsupported input on resume.",
+  "id": "a16a8e111c894dbda90fcce48867ed08"
+}

@@ -4,34 +4,79 @@ import argparse
 import json
 import os
 import sys
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg.rows import class_row, dict_row
 
-from brain_dongle import alert, clicks, config, db
+from brain_dongle import alert, clicks, config, db, practice_archive
 from brain_dongle.review_menu import PRACTICE_HELP, CoverageMenu
 
 SOURCES = {'claude': 'Claude Code', 'codex': 'Codex', 'pi': 'Pi', 'atuin': 'atuin'}
 OUTCOMES = ('ok', 'error', 'denied', 'interrupted', 'unknown')
 
-# Join through the turn to the session. Each layer can have come from a
-# different file version, but all must agree on the host and source.
-CALL_LINKS = """
-    select c.source_call_id, c.ts, c.outcome, s.host, s.source, s.source_session_id,
-           coalesce(c.source = s.source and t.source = s.source
-             and (cf.host, cf.source) = (s.host, s.source)
-             and (tf.host, tf.source) = (s.host, s.source)
-             and (sf.host, sf.source) = (s.host, s.source), false) as linked
-    from tool_calls c
-    left join turns t on t.id = c.turn_id
-    left join sessions s on s.id = t.session_id
-    left join file_versions cf on cf.id = c.file_version_id
-    left join file_versions tf on tf.id = t.file_version_id
-    left join file_versions sf on sf.id = s.file_version_id
-"""
+# Use the same turn, source and file checks for call totals and practice.
+CALL_LINKS = (
+    'select a.call as source_call_id, ts, outcome, host, source, a.session as source_session_id, linked from ('
+    + practice_archive.CALLS
+    + ') a'
+)
+
+PRACTICE = (
+    """select a.*, (
+        select answer from practice_tags where case_id=a.saved_id order by revision desc limit 1
+    ) as answer from ("""
+    + practice_archive.CALLS
+    + ') a where a.linked and a.ts between %(start)s and %(end)s'
+)
+
+
+@dataclass(frozen=True)
+class _ReviewCall(practice_archive.Call):
+    answer: str | None
+
+
+def _empty_counts() -> dict[str, int]:
+    return dict.fromkeys(
+        (
+            'direct',
+            'wrappers',
+            'other_wrappers',
+            'questions',
+            'unresolved',
+            'other',
+            'saved',
+            'needs_tags',
+            'wrapper_candidates',
+        ),
+        0,
+    )
+
+
+def _practice_counts(conn: psycopg.Connection, bounds: dict[str, datetime]):
+    totals = defaultdict(_empty_counts)
+    with conn.cursor(name='practice_coverage', row_factory=class_row(_ReviewCall)) as rows:
+        rows.itersize = 128
+        rows.execute(PRACTICE, bounds)
+        for row in rows:
+            counts = totals[row.host, row.source]
+            category = row.category()
+            counts[category] += 1
+            if category not in ('direct', 'wrappers') or not row.saved_id:
+                continue
+            if not row.matches(row.snapshot(category)):
+                continue
+            counts['saved'] += 1
+            if row.answer is None:
+                counts['needs_tags'] += 1
+            elif category == 'wrappers':
+                counts['wrapper_candidates'] += 1
+    return totals
+
 
 ACTIVITY = (
     """
@@ -236,6 +281,7 @@ def report(conn: psycopg.Connection, cfg: config.Config, days: int) -> dict:
         activity: dict[tuple[str, str], list[dict]] = {}
         for row in cur.execute(ACTIVITY, bounds):
             activity.setdefault((row['host'], row['source']), []).append(row)
+        practice = _practice_counts(conn, bounds)
         approvals: dict[str, dict[str, int]] = {}
         for host, result, total in conn.execute(APPROVALS, bounds):
             approvals.setdefault(host, {})[result] = total
@@ -271,6 +317,9 @@ def report(conn: psycopg.Connection, cfg: config.Config, days: int) -> dict:
             )
             for source in SOURCES
         ]
+        for row in sources:
+            if row['source'] != 'atuin':
+                row['practice'] = practice[host, row['source']]
         receipt_totals: dict[str, dict[str, int]] = {}
         matched = unmatched = 0
         for row in receipts.get(host, []):
@@ -315,6 +364,10 @@ def _feed(enrolled: bool, has_receipts: bool, unmatched: int) -> tuple[str, str]
     return 'receipts present', 'Check the archived calls for execution outcomes.'
 
 
+def _practice_line(row: dict) -> str:
+    return 'Practice · ' + ', '.join(f'{name.replace("_", " ")} {n}' for name, n in row['practice'].items())
+
+
 def _source_line(row: dict) -> str:
     outcomes = ', '.join(f'{name} {total}' for name, total in row['outcomes'].items())
     activities = f'sessions {row["sessions"]} ({row["undated_sessions"]} undated), calls {row["calls"]}'
@@ -347,7 +400,10 @@ def render(value: dict[str, Any]) -> list[str]:
             f'\n{host["host"]}  {host["status"]}  last pull {host["last_pull"] or "unknown"}'
             f'  last attempt {latest_attempt}'
         )
-        out.extend(f'  {_source_line(source)}' for source in host['sources'])
+        for source in host['sources']:
+            out.append(f'  {_source_line(source)}')
+            if 'practice' in source:
+                out.append(f'    {_practice_line(source)}')
         counts = ', '.join(f'{name.replace("_", " ")} {total}' for name, total in host['approvals'].items())
         out.append(f'  Approval {counts}')
         out.append(f'  Evidence feed {host["feed_status"]}, unmatched reports {host["unmatched_reports"]}')
@@ -378,6 +434,7 @@ def menu_data(value: dict) -> SimpleNamespace:
                     [
                         f'Sessions {source["sessions"]} · {source["undated_sessions"]} undated',
                         f'Tool calls {source["calls"]} · {source["undated_calls"]} undated',
+                        _practice_line(source),
                         'Outcomes ' + ', '.join(f'{name} {n}' for name, n in source['outcomes'].items()),
                     ]
                 )

@@ -1,0 +1,10 @@
+{
+  "feature": "agent-console",
+  "rule": "private-console-logs",
+  "occurrence": "sdk-payload",
+  "kind": "checkable",
+  "source": "features/agent-console/spec.md",
+  "evidence": "Slack SDK debug and error logs could expose content.",
+  "correction": "Disable the private client logger and test the SDK error path.",
+  "id": "f25426a8c4364549bc1a159368759fe9"
+}

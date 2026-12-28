@@ -1,0 +1,10 @@
+{
+  "feature": "decision-context",
+  "rule": "verify-archive-scope",
+  "occurrence": "turn-client-id",
+  "kind": "checkable",
+  "source": "features/decision-context/spec.md",
+  "evidence": "A turn with a different client ID from its session could still supply a model request or wrapper candidate.",
+  "correction": "Require consistent client IDs before collection and use. Pin the private client ID with the evidence and test both agreement and conflict.",
+  "id": "14979eb89a004f53b366dc9e4e2f1241"
+}

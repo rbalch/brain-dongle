@@ -1,0 +1,10 @@
+{
+  "feature": "agent-console",
+  "rule": "watch-expiry",
+  "occurrence": "remote-reads",
+  "kind": "checkable",
+  "source": "features/agent-console/spec.md",
+  "evidence": "A slow checkout allowed another read after expiry.",
+  "correction": "Check the deadline again at each call.",
+  "id": "6678e9fb62824c4c8a9c483a02896839"
+}

@@ -1,0 +1,10 @@
+{
+  "feature": "agent-console",
+  "rule": "scope-company-secrets",
+  "occurrence": "child-env",
+  "kind": "checkable",
+  "source": "features/agent-console/spec.md",
+  "evidence": "The tools on a box inherited unrelated credentials.",
+  "correction": "Strip company Slack and unrelated GitHub tokens from child environments.",
+  "id": "832683e4a18b4684b484095ea5c9e210"
+}

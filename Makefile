@@ -35,8 +35,12 @@ check: ## Run the same checks as CI
 	$(MAKE) preferences-check
 	$(MAKE) test
 
-.PHONY: demo demo-review demo-coverage demo-compare demo-feed
+.PHONY: demo demo-review demo-long demo-coverage demo-compare demo-feed demo-dreamer
 demo: ## Try the synthetic review demo
 	@PYTHONPATH=src python3 -B scripts/demo.py demo
-demo-review demo-coverage demo-compare demo-feed: ## Open a synthetic demo screen
+demo-review demo-long demo-coverage demo-compare demo-feed demo-dreamer: ## Open a synthetic demo screen
 	@PYTHONPATH=src python3 -B scripts/demo.py $(patsubst demo-%,%,$@)
+
+.PHONY: demo-console
+demo-console: ## Try the offline multi-company agent console
+	@PYTHONPATH=src python3 -B scripts/console_demo.py

@@ -9,7 +9,7 @@ from uuid import uuid4
 from psycopg import Connection
 from psycopg.rows import dict_row
 
-from brain_dongle import practice_cases, practice_prompts, practice_sample, review_menu
+from brain_dongle import practice_archive, practice_cases, practice_prompts, practice_sample, review_menu
 from brain_dongle.commands.show import clean
 
 ANSWERS = ('allow', 'ask')
@@ -79,18 +79,7 @@ class Batch:
             self.prompt_id = latest[0]
             self.id = uuid4()
             if sample == 'recent':
-                self.ids = [
-                    row[0]
-                    for row in conn.execute(
-                        """
-                        select c.id from practice_cases c
-                        where (select t.answer from practice_tags t where t.case_id=c.id
-                               order by t.revision desc limit 1) is null
-                        order by c.created_at desc, c.id limit %s
-                        """,
-                        (limit,),
-                    )
-                ]
+                self.ids = practice_sample.recent(conn, limit)
             else:
                 self.ids = practice_sample.select(conn, limit)
             self.position = self.generation = 0
@@ -123,12 +112,16 @@ class Batch:
         if state is None:
             raise TagError('practice review changed in another session; use --resume')
 
-    def _lock_case(self, index: int) -> Revision:
+    def _lock_case(self, index: int, *, answering: bool = False) -> Revision:
         case_id = self.ids[index]
-        row = self.conn.execute('select id from practice_cases where id=%s for update', (case_id,)).fetchone()
+        row = self.conn.execute(
+            'select origin,evidence,source from practice_cases where id=%s for update', (case_id,)
+        ).fetchone()
         latest = _latest(self.conn, case_id)
         if row is None or latest != self.revisions[index]:
             raise TagError('practice case changed in another session; use --resume')
+        if answering and practice_archive.kind(*row) is None:
+            raise TagError('unsupported practice case')
         return latest
 
     def _append(self, index: int, revision: Revision, reverses: int | None = None) -> None:
@@ -149,7 +142,7 @@ class Batch:
         skipped = self.skipped | {case_id} if pick == 2 else self.skipped - {case_id}
         with self.conn.transaction():
             self._lock_state()
-            latest = self._lock_case(index)
+            latest = self._lock_case(index, answering=pick != 2)
             if pick != 2:
                 latest = Revision(latest.revision + 1, ANSWERS[pick], reason)
                 self._append(index, latest)
@@ -272,6 +265,11 @@ class Batch:
         return data, answers, notes, skipped
 
 
+def visible(text: str) -> str:
+    """Preserve line breaks and spell out controls, including bidi overrides."""
+    return ''.join(ch if ch == '\n' or ch.isprintable() else ascii(ch)[1:-1] for ch in text)
+
+
 def case_display(conn: Connection, case_id: str, prediction: str | Prediction | None):
     row = conn.execute(
         'select origin, host, source, native_session, native_id, evidence from practice_cases where id=%s',
@@ -280,7 +278,16 @@ def case_display(conn: Connection, case_id: str, prediction: str | Prediction | 
     if row is None:
         raise TagError('a saved practice case is missing')
     origin, host, source, session, native_id, evidence = row
-    request = evidence.get('input', {}) if origin == 'archive' else evidence
+    kind = practice_archive.kind(origin, evidence, source)
+    if kind is None:
+        return (
+            review_menu.Context(
+                'Unsupported', clean(host), 'unknown', 'unknown', 'unknown', 'unknown', 'unknown', (), ''
+            ),
+            review_menu.CaseDisplay(case_id, '', 'Unsupported request. Press s to skip.', 'Unknown', 'Unknown', ''),
+        )
+    wrapper = kind == 'wrapper'
+    request = evidence['input'] if origin == 'archive' else evidence
     scope = evidence.get('scope', {})
     display = evidence.get('display', {})
     report = practice_cases.linked_report(conn, host, source, session, native_id, evidence)
@@ -292,26 +299,32 @@ def case_display(conn: Connection, case_id: str, prediction: str | Prediction | 
         (clean(item.get('command'), full=True) or 'unknown', clean(item.get('result'), full=True) or 'unknown')
         for item in display.get('previous', ())
     )
+    client = {'codex': 'Codex', 'claude': 'Claude Code', 'pi': 'Pi', 'approval': 'Approval'}.get(
+        source, clean(source) or 'unknown'
+    )
     context = review_menu.Context(
-        client={'codex': 'Codex', 'claude': 'Claude Code', 'pi': 'Pi', 'approval': 'Approval'}.get(
-            source, clean(source) or 'unknown'
-        ),
+        client=f'{client} {kind}',
         host=clean(host) or 'unknown',
         repo=clean(report['project'] if report else request.get('project')) or 'unknown',
         branch=clean(scope.get('branch') or request.get('branch')) or 'unknown',
-        cwd=clean(request.get('cwd'), full=True) or 'unknown',
+        cwd=clean(request.get('cwd')) or 'unknown',
+        session_folder=clean(scope.get('session_cwd')),
         time=clean(request.get('time') or request.get('timestamp')) or 'unknown',
         task=clean(display.get('task'), full=True) or 'unknown',
         history=prior,
         effect=clean(display.get('effect'), full=True),
     )
+    if wrapper:
+        prediction = Prediction('local only')
     if isinstance(prediction, str):
         prediction = Prediction(prediction)
     model, score = (prediction or Prediction('unknown')).display()
     return context, review_menu.CaseDisplay(
         case_id,
         clean(request.get('description'), full=True),
-        clean(request.get('command'), full=True) or 'unknown',
+        visible(request['wrapper'] if wrapper else request['command'])
+        if 'kind' in evidence
+        else clean(request['command'], full=True),
         report_text,
         model,
         score,

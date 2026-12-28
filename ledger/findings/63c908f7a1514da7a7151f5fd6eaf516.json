@@ -1,0 +1,10 @@
+{
+  "feature": "agent-console",
+  "rule": "pin-approved-operation",
+  "occurrence": "clip-question",
+  "kind": "checkable",
+  "source": "features/agent-console/spec.md",
+  "evidence": "A changed question tail could match a clipped revision.",
+  "correction": "Disable approval when the full evidence does not fit.",
+  "id": "63c908f7a1514da7a7151f5fd6eaf516"
+}

@@ -1,0 +1,10 @@
+{
+  "feature": "agent-console",
+  "rule": "group-watch-evidence",
+  "occurrence": "reply-self-alert",
+  "kind": "checkable",
+  "source": "features/agent-console/spec.md",
+  "evidence": "Polling after an approved company reply opened a new reply to the same request.",
+  "correction": "Exclude the verified sender when choosing the latest teammate message.",
+  "id": "4f39cb49709c4392a31bf4db0a5bafb8"
+}

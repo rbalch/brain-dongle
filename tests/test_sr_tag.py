@@ -118,7 +118,8 @@ class Terminal:
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, width, 0, 0))
         self.before = termios.tcgetattr(self.slave)
-        argv = ['uv', 'run', 'bdongle', command, 'tag' if command == 'lab' else 'review', *args]
+        subcommand = {'lab': ['tag'], 'decisions': ['review'], 'console': []}[command]
+        argv = ['uv', 'run', 'bdongle', command, *subcommand, *args]
         if predictions is not None:
             argv = [
                 sys.executable,
@@ -147,6 +148,10 @@ class Terminal:
 
     def read(self) -> str:
         data = bytearray()
+
+        def decoded() -> str:
+            return re.sub(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>]', '', data.decode(errors='replace'))
+
         until = time.monotonic() + 4
         while time.monotonic() < until:
             if select.select([self.master], [], [], 0.05)[0]:
@@ -154,9 +159,11 @@ class Terminal:
                     data.extend(os.read(self.master, 65536))
                 except OSError:
                     break
-            elif data or self.process.poll() is not None:
+            # Curses sends setup codes before the first draw. A quiet gap
+            # after those bytes alone does not mean the screen is ready.
+            elif self.process.poll() is not None or (data and (self.output or decoded().strip())):
                 break
-        text = re.sub(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>]', '', data.decode(errors='replace'))
+        text = decoded()
         self.output += text
         return text
 
@@ -175,6 +182,37 @@ class Terminal:
         finally:
             os.close(self.master)
             os.close(self.slave)
+
+
+def test_first_read_waits_for_visible_output(cli_env: CliEnv, monkeypatch) -> None:
+    """Curses may enter the alternate screen before the database finishes loading the batch."""
+    seed(cli_env)
+    launch = subprocess.Popen
+
+    def delayed_start(argv, **kwargs):
+        script = """
+import curses, sys, time
+from brain_dongle import cli
+
+wrapper = curses.wrapper
+def delayed(main):
+    def draw(screen):
+        time.sleep(0.25)
+        return main(screen)
+    return wrapper(draw)
+curses.wrapper = delayed
+sys.exit(cli.main(sys.argv[1:]))
+"""
+        return launch([sys.executable, '-c', script, *argv[3:]], **kwargs)
+
+    monkeypatch.setattr(subprocess, 'Popen', delayed_start)
+    terminal = Terminal(cli_env, '--limit', '5')
+    try:
+        assert 'synthetic-0' in terminal.read()
+        terminal.step(b'q')
+        assert terminal.process.wait(timeout=5) == 0
+    finally:
+        terminal.close()
 
 
 def test_walkthrough(cli_env: CliEnv) -> None:

@@ -1,0 +1,10 @@
+{
+  "feature": "agent-console",
+  "rule": "group-watch-evidence",
+  "occurrence": "first-linked-reply",
+  "kind": "checkable",
+  "source": "features/agent-console/spec.md",
+  "evidence": "One failure could trigger two decisions.",
+  "correction": "Offer replies separately from an agent investigation.",
+  "id": "443bb3afd5984e469aef3af97f9aa273"
+}

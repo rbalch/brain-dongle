@@ -1,6 +1,6 @@
 """The Slack bot: answers `status` and `help` for allowed users in the configured channel.
 
-Mention text is untrusted: it is only compared with fixed words, never run, logged or echoed back.
+The console checks decision ownership separately. Thread edits never approve work.
 """
 
 import logging
@@ -14,6 +14,7 @@ from slack_bolt import App
 from brain_dongle import db, slack
 from brain_dongle.commands import status
 from brain_dongle.config import Config
+from brain_dongle.console import phone
 
 log = logging.getLogger(__name__)
 MENTION = re.compile(r'<@[^>]*>')
@@ -43,15 +44,23 @@ def reply_for(cfg: Config, channel: str, user: str, text: str, status_lines: Cal
 
 
 def build_app(cfg: Config, bot_token: str, *, verify: bool = True) -> App:
-    app = App(client=slack.client(bot_token), token_verification_enabled=verify, process_before_response=True)
+    app = App(client=slack.client(bot_token), token_verification_enabled=verify, process_before_response=not verify)
 
     def status_lines() -> list[str]:
         with db.connect(cfg.database_url) as conn:
             return status.render(conn, cfg)
 
+    @app.action(re.compile(r'^console_'))
+    def on_decision(ack, request):
+        ack()
+        phone.receive(cfg, request)
+
     @app.event('app_mention')
-    def on_mention(event: dict[str, Any], say: Callable[..., Any]) -> None:
+    def on_mention(request, event: dict[str, Any], say: Callable[..., Any]) -> None:
         user, channel, text = str(event.get('user')), str(event.get('channel')), str(event.get('text', ''))
+        if event.get('thread_ts') and re.match(r'^<@[^>]+> edit ', text):
+            phone.receive(cfg, request, mention=True)
+            return
         reply = reply_for(cfg, channel, user, text, status_lines)
         if reply is None:
             print(f'ignored {user} in {channel}', file=sys.stderr, flush=True)

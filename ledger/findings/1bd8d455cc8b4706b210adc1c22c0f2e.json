@@ -1,0 +1,10 @@
+{
+  "feature": "agent-console",
+  "rule": "console-allowed-fields",
+  "occurrence": "grant-extra-fields",
+  "kind": "checkable",
+  "source": "features/agent-console/spec.md",
+  "evidence": "Unknown watch fields could retain restricted text.",
+  "correction": "Reject unknown keys before storing a grant.",
+  "id": "1bd8d455cc8b4706b210adc1c22c0f2e"
+}

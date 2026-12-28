@@ -1,0 +1,10 @@
+{
+  "feature": "decision-context",
+  "rule": "verify-archive-scope",
+  "occurrence": "mixed-hook-snapshot",
+  "kind": "checkable",
+  "source": "features/decision-context/spec.md",
+  "evidence": "The first bulk join checked the archive shape but accepted a conflicting project or mixed hook input.",
+  "correction": "Validate the observation and archive before linking, compare project fields when both exist, and test malformed and contradictory snapshots.",
+  "id": "d29686dc6ab945c891dfd33479ac6beb"
+}
