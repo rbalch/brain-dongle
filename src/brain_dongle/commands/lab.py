@@ -16,6 +16,7 @@ from brain_dongle import (
     practice_comparison,
     practice_coverage,
     practice_prompts,
+    practice_score,
     practice_tags,
     practice_views,
 )
@@ -23,10 +24,29 @@ from brain_dongle.commands.show import clean
 
 
 def collect(args: argparse.Namespace) -> int:
-    with db.connect(config.load().database_url) as conn:
-        counts, ids, conflicts = practice_cases.collect(conn, args.dry_run)
-        for name in ('source', 'new', 'duplicate', 'conflict', 'unsupported', 'unresolved', 'unmatched_reports'):
-            print(f'{name}: {counts[name]}')
+    try:
+        with db.connect(config.load().database_url) as conn:
+            counts, ids, conflicts = practice_cases.collect(conn, args.dry_run, summary=args.summary)
+    except (Exception, KeyboardInterrupt):
+        if not args.summary:
+            raise
+        print('Practice collection failed.', file=sys.stderr)
+        return 1
+    for name in (
+        'source',
+        'new',
+        'duplicate',
+        'conflict',
+        'unsupported',
+        'unresolved',
+        'unmatched_reports',
+        'direct',
+        'wrappers',
+        'other_wrappers',
+        'questions',
+    ):
+        print(f'{name}: {counts[name]}')
+    if not args.summary:
         for name in sorted(key for key in counts if key.startswith('source:')):
             safe_name = json.dumps(name, ensure_ascii=True)[1:-1].replace('\x7f', '\\u007f')
             print(f'{safe_name}: {counts[name]}')
@@ -84,6 +104,7 @@ def register(subparsers: Any) -> None:
     watch_parser.set_defaults(handler=watch)
     collect_parser = commands.add_parser('collect', help='collect saved requests')
     collect_parser.add_argument('--dry-run', action='store_true')
+    collect_parser.add_argument('--summary', action='store_true', help='print fixed counters only')
     collect_parser.set_defaults(handler=collect)
     show_parser = commands.add_parser('show', help='show one practice case')
     show_parser.add_argument('id')
@@ -102,6 +123,10 @@ def register(subparsers: Any) -> None:
     compare_parser.add_argument('--limit', type=_positive_limit, default=20)
     compare_parser.add_argument('--show', type=int)
     compare_parser.set_defaults(handler=compare)
+    score_parser = commands.add_parser('score', help='score the saved Tag batch or reopen a private run')
+    score_parser.add_argument('--show', type=int, metavar='ID', help='read a saved run without model access')
+    score_parser.add_argument('--json', action='store_true')
+    score_parser.set_defaults(handler=score)
     practice_coverage.register(commands)
     tag_parser = commands.add_parser('tag', help='tag saved requests in private')
     batch = tag_parser.add_mutually_exclusive_group()
@@ -226,4 +251,20 @@ def watch(args: argparse.Namespace) -> int:
     except (psycopg.Error, curses.error, OSError, ValueError) as exc:
         print(f'bdongle lab watch: {exc}', file=sys.stderr)
         return 1
+    return 0
+
+
+def score(args: argparse.Namespace) -> int:
+    try:
+        cfg = config.load()
+        with db.connect(cfg.database_url) as conn:
+            run_id = args.show if args.show is not None else practice_score.run(conn, cfg)
+            report = practice_score.report(conn, run_id)
+    except practice_score.ScoreError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except (psycopg.Error, OSError, ValueError):
+        print('Could not read or save the private score.', file=sys.stderr)
+        return 1
+    print(json.dumps(report, sort_keys=True) if args.json else practice_score.render(report))
     return 0

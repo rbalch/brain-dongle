@@ -262,6 +262,8 @@ let
   failingEmbedPairing = cfg: lib.filter
     (a: lib.hasInfix "embedUrl" a.message && lib.hasInfix "embedModel" a.message)
     (lib.filter (a: !a.assertion) cfg.assertions);
+  noPractice = decisionConfig { practiceCollect = false; };
+  practice = c.systemd.services.bdongle-practice-collect;
   ingestUnit = c.systemd.services.bdongle-ingest;
   ingestOrdering = lib.concatMap (a: lib.toList (ingestUnit.${a} or [ ])) [ "requires" "requisite" "bindsTo" "partOf" ];
   cNoPull = nixosNoPull.config;
@@ -323,7 +325,21 @@ in
     (t "alert unit user" (alertSvc.serviceConfig.User == "testuser"))
     (t "alert unit oneshot" (alertSvc.serviceConfig.Type == "oneshot"))
     (t "alert unit has no timer" (!(c.systemd.timers ? "bdongle-alert@")))
-    (t "ingest OnSuccess alert" (lib.toList svc.unitConfig.OnSuccess == [ "bdongle-alert@success.service" ]))
+    (t "ingest OnSuccess alert and private practice" (
+      lib.splitString " " (toString svc.unitConfig.OnSuccess) == [ "bdongle-alert@success.service" "bdongle-practice-collect.service" ]))
+    (t "practice on by default and independent of ingest" (
+      c.services.bdongle-ingest.practiceCollect
+      && !(lib.elem "bdongle-practice-collect.service" (ingestOrdering ++ svc.wants))
+      && practice.serviceConfig.Type == "oneshot"
+      && practice.serviceConfig.User == "testuser"
+      && practice.serviceConfig.PrivateNetwork
+      && !(practice.serviceConfig ? LoadCredential)
+      && lib.hasSuffix "bdongle lab collect --summary" (toString practice.serviceConfig.ExecStart)
+      && !(practice.unitConfig ? OnFailure)
+      && !(c.systemd.timers ? bdongle-practice-collect)))
+    (t "practice opt-out keeps alert" (
+      !(noPractice.systemd.services ? bdongle-practice-collect)
+      && lib.toList noPractice.systemd.services.bdongle-ingest.unitConfig.OnSuccess == [ "bdongle-alert@success.service" ]))
     (t "ingest OnFailure alert" (lib.toList svc.unitConfig.OnFailure == [ "bdongle-alert@failure.service" ]))
     (t "alert unit after postgres and network" (
       lib.all (u: lib.elem u alertSvc.after) [ "postgresql.service" "network-online.target" ]))

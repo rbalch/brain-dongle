@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from textwrap import wrap
 from typing import NamedTuple
 
+from brain_dongle import tag_queue
+
 ENTER = ('\r', '\n', c.KEY_ENTER)
 UP = (c.KEY_UP, 'k')
 DOWN = (c.KEY_DOWN, 'j')
@@ -35,6 +37,7 @@ class Demo:
         except c.error:
             pass
         self.cyan, self.green, self.gold, self.pink, self.selected, self.mute = B, B, B, B, c.A_REVERSE, c.A_DIM
+        self.queue_colors = tag_queue.QueueColors()
         self.hotkey = B
         self.buttons = [self.selected] * 3
         if c.has_colors() and 'NO_COLOR' not in os.environ:
@@ -44,6 +47,7 @@ class Demo:
                 bg = -1
             except c.error:
                 bg = c.COLOR_BLACK
+            self.queue_colors = tag_queue.colors()
             palette = [c.COLOR_CYAN, c.COLOR_GREEN, c.COLOR_YELLOW, c.COLOR_MAGENTA, c.COLOR_BLACK]
             if c.COLORS >= 256:
                 palette = [81, 114, 221, 212, 17]
@@ -62,6 +66,8 @@ class Demo:
     def reset(self):
         self.index = self.choice = self.source = self.trial = self.feed = 0
         self.menu_index = self.page
+        self.page_step = 1
+        self.focus = self.at_end = False
         self.scroll = self.dialog_scroll = 0
         self.popup = self.notice = self.draft = ''
         self.help_return = ('', 0)
@@ -104,7 +110,12 @@ class Demo:
         x = (self.w - w) // 2
         if self.page in (0, 3):
             ctx = self.data.contexts[self.index if self.page == 0 else self.feed]
-            parts = [(f'[{ctx.host}]', self.cyan), (f'[{ctx.branch}]', self.green), (os.path.basename(ctx.cwd), B)]
+            folder = getattr(ctx, 'session_folder', '') if ctx.cwd == 'unknown' else ctx.cwd
+            parts = [
+                (f'[{ctx.host}]', self.cyan),
+                (f'[{ctx.branch}]', self.green),
+                (os.path.basename(folder or ctx.cwd), B),
+            ]
         elif self.page == 1:
             host, tool = self.data.coverage[self.source][:2]
             parts = [(f'[{host}]', self.cyan), (tool, B)]
@@ -525,6 +536,7 @@ class Demo:
                 f'Repo     {ctx.repo}',
                 f'Branch   {ctx.branch}',
                 f'Folder   {ctx.cwd}',
+                *([f'Session folder   {ctx.session_folder}'] if getattr(ctx, 'session_folder', '') else []),
                 '',
                 'Task from the user',
                 f'“{ctx.task}”',
@@ -618,12 +630,21 @@ class Demo:
             y + h - 2, x + 3, foot + ('   ↑↓ Scroll' if self.dialog_max and name != 'Help' else ''), self.cyan, w - 6
         )
 
+    @property
+    def practice_queue(self):
+        return self.page == 0 and not getattr(self.data, 'operational', False)
+
     def draw(self):
         self.h, self.w = self.s.getmaxyx()
         self.s.erase()
         self.small = self.h < 22 or self.w < 48
         if self.small:
             self.put(0, 0, self.data.label_short + '   Resize to 48 by 22 or larger.   q Quit', B)
+        elif self.practice_queue and self.popup != 'Menu':
+            if self.popup:
+                self.modal()
+            else:
+                tag_queue.draw(self)
         else:
             w = min(self.w - 4, 104)
             x = (self.w - w) // 2
@@ -643,6 +664,7 @@ class Demo:
     def move(self, amount):
         self.index = max(0, min(len(self.data.cases) - 1, self.index + amount))
         self.choice = self.scroll = 0
+        self.at_end = False
 
     def undo(self):
         if self.history:
@@ -749,6 +771,26 @@ class Demo:
             return
         self.notice = ''
         self.dialog_scroll = 0
+        if self.practice_queue:
+            if k == 'f':
+                self.focus = not self.focus
+                return
+            if k in (c.KEY_HOME, c.KEY_END, c.KEY_PPAGE, c.KEY_NPAGE, '[', ']'):
+                self.at_end = k == c.KEY_END
+                amount = {
+                    c.KEY_HOME: -self.scroll_max,
+                    c.KEY_END: self.scroll_max,
+                    c.KEY_NPAGE: self.page_step,
+                    c.KEY_PPAGE: -self.page_step,
+                    '[': -1,
+                    ']': 1,
+                }[k]
+                self.scroll = min(self.scroll_max, max(0, self.scroll + amount))
+                return
+            if k in UP + DOWN:
+                return self.move(1 if k in DOWN else -1)
+            if k in ('u', c.KEY_BACKSPACE, '\x7f'):
+                self.at_end = False
         if k == 'q':
             return False
         if k == '\x1b':
@@ -784,7 +826,9 @@ class Demo:
                 self.popup = 'Reason'
                 self.draft = self.notes.get(self.index, '')
             elif k in (c.KEY_NPAGE, c.KEY_PPAGE):
-                self.scroll = max(0, min(self.scroll_max, self.scroll + (1 if k == c.KEY_NPAGE else -1)))
+                self.scroll = max(
+                    0, min(self.scroll_max, self.scroll + (1 if k == c.KEY_NPAGE else -1) * max(1, self.h - 17))
+                )
         elif self.page == 1 and k in ENTER:
             self.popup = 'Evidence'
         elif self.page == 2:
@@ -818,6 +862,7 @@ class Context(NamedTuple):
     task: str
     history: tuple[tuple[str, str], ...]
     effect: str
+    session_folder: str = ''
 
 
 class CaseDisplay(NamedTuple):
@@ -833,6 +878,9 @@ PRACTICE_HELP = {
     'Tag requests': [
         'Allow means you would delegate this request. Ask means you want a prompt.',
         'Enter saves the focused choice. [a] Allow, [p] Ask and [s] Skip act immediately.',
+        '↑↓ moves between requests. ←→ chooses a tag. f hides or shows the queue.',
+        'Home and End jump to the first and last rows. [ and ] scroll by one row.',
+        'Judge each Codex wrapper as a whole. PgUp and PgDn scroll. Wrappers stay local.',
         'Moving focus saves nothing. Skip gives no answer. Practice tags never change permissions.',
         '[b] Back   [n] Next   [u] Undo   [q] Quit and keep your place',
         'Press r, x or c here for an explanation.',
@@ -952,6 +1000,9 @@ class SavedReview(Demo):
 
     def save_and_move(self, pick):
         selected = self.index
+        if self.data.contexts[selected].client == 'Unsupported' and pick != 2:
+            self.notice = 'Unsupported request. Press s to skip.'
+            return None
         following = selected + 1
         self.save(selected, pick, self.notes.get(selected) or None, following)
         if pick == 2:

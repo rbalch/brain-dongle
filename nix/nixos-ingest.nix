@@ -124,6 +124,14 @@ in
 {
   options.services.bdongle-ingest = {
     enable = lib.mkEnableOption "the nightly bdongle ingest job";
+    practiceCollect = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        After successful ingest and episode build, save private practice cases in local PostgreSQL.
+        This includes earlier archived calls on upgrade. Set false before upgrading to opt out.
+      '';
+    };
     user = lib.mkOption {
       type = lib.types.str;
       default = "ryan";
@@ -404,7 +412,8 @@ in
       # Alert runs whether or not ingest succeeded, so a failed night still alerts. It is its own
       # unit because ExecStopPost has no $CREDENTIALS_DIRECTORY.
       # A template: with both directives on one target, systemd 262 sets no MONITOR_* variables.
-      onSuccess = [ "bdongle-alert@success.service" ];
+      onSuccess = [ "bdongle-alert@success.service" ]
+        ++ lib.optional cfg.practiceCollect "bdongle-practice-collect.service";
       onFailure = [ "bdongle-alert@failure.service" ];
     };
 
@@ -430,6 +439,18 @@ in
       };
     };
     }
+    (lib.mkIf cfg.practiceCollect {
+      systemd.services.bdongle-practice-collect = {
+        description = "Refresh private practice cases from local records";
+        after = [ "postgresql.service" "bdongle-ingest.service" ];
+        serviceConfig = {
+          Type = "oneshot";
+          User = cfg.user;
+          PrivateNetwork = true;
+          ExecStart = "${exe} lab collect --summary";
+        };
+      };
+    })
     (lib.mkIf dreaming {
       # Dreams run in the Ryan-free window only: no Persistent, so a boot never starts a daytime run.
       systemd.services.bdongle-dream = {

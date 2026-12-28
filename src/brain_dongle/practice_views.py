@@ -50,7 +50,7 @@ class Navigation:
         if not app.small and not app.popup:
             if isinstance(app, FeedScreen):
                 renderer.put(3, 0, '[c] Collect  [v] Menu  [1-4] Switch screens')
-            else:
+            elif self.page != 0:
                 renderer.put(2, 2, f'[{self.page + 1}] {NAMES[self.page]}    [v] Menu   [1-4] Switch screens')
             app.s.refresh()
         if not self.menu_open or app.small:
@@ -58,7 +58,7 @@ class Navigation:
         app = renderer
         width, height = min(app.w - 4, 46), 17
         x, y = (app.w - width) // 2, (app.h - height) // 2
-        app.box(y, x, height, width, 'Practice / Switch screen')
+        app.box(y, x, height, width, 'Practice Menu / Switch screen')
         app.put(y + 2, x + 3, 'Press a number to open a screen.')
         for index, name in enumerate(NAMES):
             app.put(y + 4 + index * 2, x + 3, f'[{index + 1}]', app.hotkey)
