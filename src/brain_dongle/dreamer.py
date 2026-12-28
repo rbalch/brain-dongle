@@ -182,7 +182,11 @@ class Viewer:
                 active = i == self.index
                 for j, text in enumerate(row.lines):
                     if y < bottom:
-                        line(y, ('▸ ' if active and j == 0 else '  ') + text, colors.choice if active else colors.panel)
+                        line(
+                            y,
+                            ('▸ ' if active and j == 0 else '  ') + text,
+                            colors.choice if active and j == 0 else colors.panel,
+                        )
                         y += 1
             hint = '↑↓ j/k Select   Enter Details   Tab Switch'
             if self.demo and self.view == 'watch':
