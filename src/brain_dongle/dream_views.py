@@ -144,12 +144,12 @@ def morning(runs: list[Run], metrics: tuple[int, int, int] | None) -> Frame:
     heading = ['Today   Queue and repeats unavailable']
     if metrics:
         ready, repeats, corrections = metrics
-        heading = [f'Today   {ready} ready    Last 7 days   {repeats} repeats / {corrections} corrections']
+        heading = [f'Today   {ready} ready', f'Last 7 days   {repeats} repeats / {corrections} corrections']
     if not runs:
         return Frame([*heading, 'No finished runs yet'], [])
-    heading += ['', '  Start              Finish              Result    Episodes']
+    heading += ['', '  Start             Finish            Result   Episodes']
     if any(run['interrupted'] for run in runs):
-        heading[1] = 'Interrupted runs show last known counts or unknown.'
+        heading[-2] = 'Interrupted runs show last known counts or unknown.'
     rows = []
     for run in runs:
         counts = _totals(run)
@@ -158,7 +158,7 @@ def morning(runs: list[Run], metrics: tuple[int, int, int] | None) -> Frame:
             total = f'{counts["processed"]} last known'
         start, finish = _time(run['started_at']), _time(run['finished_at'])
         result = 'OK' if run['status'] == 'ok' else run['status'].title()
-        line = f'{start[:16]}   {finish[:16]}    {result:<7}   {total}'
+        line = f'{start[:16]}  {finish[:16]}  {result:<7}  {total}'
         details = [
             f'Run #{run["id"]}   {_result(run, counts)}',
             _model(run),
