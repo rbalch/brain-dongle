@@ -34,7 +34,7 @@ def filtered(w, facts):
         if facts.get('operation') in ('instruction', 'answer'):
             result['operation'] = facts['operation']
         result.update(
-            state=state if state in ('waiting', 'working', 'idle', 'ambiguous', 'changed') else 'missing',
+            state=state if state in ('waiting', 'working', 'idle', 'ambiguous', 'changed', 'unknown') else 'missing',
             bound=facts.get('bound') is True,
         )
     if 'thread' in w['reads']:
@@ -145,7 +145,7 @@ class Watches(Store):
                     (
                         status if status in ('ok', 'changed') else 'unknown',
                         Jsonb(info),
-                        ok,
+                        ok and info.get('state') != 'unknown',
                         self.now(),
                         w['id'],
                         w['generation'],

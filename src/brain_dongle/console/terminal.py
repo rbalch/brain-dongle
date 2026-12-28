@@ -1,0 +1,487 @@
+"""Owner console. Screen refreshes read local state only."""
+
+import curses as c
+import os
+import time
+from contextlib import suppress
+from datetime import timedelta
+
+from brain_dongle.tag_queue import QueueColors, clip, colors, wrapped
+
+from .watches import FAILURES
+
+TABS = ('1 Inbox', '2 Agents', '3 Boxes')
+STATES = ('waiting', 'working', 'idle')
+ENTER = ('\r', '\n', c.KEY_ENTER)
+HELP = """1 Inbox   2 Agents   3 Boxes
+← → change tabs. ↑ ↓ select a row.
+[ ] or PgUp/PgDn page. Home/End jump.
+c changes the preview size. i toggles icons.
+r refreshes local records.
+Enter opens details. Esc returns.
+Read the whole draft before approving.
+Tab picks an action. Arrows change it.
+Enter confirms the selected action.
+Ask starts a new draft, for example
+"Which checks failed?" Edit revises it.
+Neither sends until you approve.
+Later pauses a proposal. Review reopens it.
+Reply makes a separate company Slack draft.
+Open an agent for SSH. Use the native
+client for permissions. No keys go to a pane.
+q quits outside the editor."""
+
+
+def clean(value):
+    return ''.join(ch if ch.isprintable() or ch in '\uec82\uec81\uf198' else ' ' for ch in str(value))
+
+
+def box_id(row):
+    t = row['target']
+    return t['company'], t['host'], t['host_id'], t.get('user')
+
+
+def session(row):
+    return (*box_id(row), (row['target'].get('agent'), row['target'].get('session')))
+
+
+def destination(row):
+    if row.get('kind') == 'reply':
+        return 'Slack'
+    if row.get('kind') == 'unmatched':
+        return 'Local'
+    return row['target'].get('agent', 'Agent')
+
+
+def label(row):
+    t = row['target']
+    return f'{destination(row)} {t.get("session", "")}'
+
+
+def stamp(row):
+    return row['id'], row['revision'], row['state'], row['generation'], row['status']
+
+
+def details(row):
+    t = row['target']
+    yield f'{t["company"]}  ·  {t["remote"]}  #{t["pr"]}'
+    yield f'{t.get("user", "")}@{t["host"]}  ·  {t["account"]}'
+    yield f'{t["worktree"]}  ·  {t["branch"]}'
+    yield f'Head  {t["head"]}'
+    yield f'Host key  {t["host_id"]}'
+    if t.get('session'):
+        yield f'Session  {t["session"]}  ·  Request  {t.get("question", "")}'
+    yield f'Read  {row["status"]}  ·  Last success  {row["last_success"] or "never"}'
+    if 'kind' not in row:
+        yield from (f'{name}  {clean(value)}' for name, value in row['roster'].items())
+        return
+    yield f'To {destination(row)}  ·  {row["kind"]}  ·  Revision {row["revision"]}'
+    yield f'Expires  {row["expires"]}'
+    if row['thread']:
+        yield 'Slack  ' + '  '.join(f'{k}={v}' for k, v in row['thread'].items())
+    if row['kind'] == 'unmatched':
+        yield 'Unmatched thread. Check the candidate PR above locally.'
+    for name, value in row['evidence'].items():
+        yield f'{name}  {clean(value)}'
+    yield '── Exact draft ──'
+    yield row['draft'] or 'Review on the company box.'
+    yield '── End draft ──'
+    if row['state'] == 'manual':
+        yield 'Sending unavailable under this policy or client. Use the native client.'
+    if row['state'] == 'unknown':
+        yield 'Outcome unknown. Check the receipt before taking any further action.'
+    for event in row['history']:
+        yield f'{event["decided"]}  {event["actor"]}  v{event["revision"]}  {event["action"]}  {event["outcome"] or ""}'
+
+
+class Console:
+    def __init__(self, screen, service):
+        self.screen = screen
+        self.service = service
+        self.ink = colors() if 'NO_COLOR' not in os.environ and c.has_colors() else QueueColors()
+        self.tab = 0
+        self.starts = [0, 0, 0]
+        self.selected = None
+        self.item_id = None
+        self.compact = self.icons = self.help = False
+        self.notice = ''
+        self.height = self.width = 0
+        self.close()
+        self.refresh()
+        if self.rows:
+            self.select(0)
+
+    def close(self):
+        self.opened = None
+        self.editing = ''
+        self.text = ''
+        self.scroll = self.seen = 0
+        self.menu = None
+        self.actions = []
+        self.help = False
+
+    def refresh(self):
+        watches = self.service.watches()
+        now = self.service.now()
+        self.inbox = self.service.inbox()
+        live = {}
+        boxes = {}
+        for w in sorted(watches, key=lambda r: r['last_success'] or now - timedelta(days=36500)):
+            recent = w['last_success'] and now - w['last_success'] <= timedelta(seconds=2 * w['interval_seconds'])
+            if w['status'] == 'ok' and not recent:
+                w = w | {'status': 'stale'}
+            boxes[box_id(w)] = w
+            if w['state'] == 'active' and w['status'] == 'ok' and w['roster'].get('state') in STATES:
+                live[session(w)] = w
+        self.agents = sorted(live.values(), key=lambda w: STATES.index(w['roster']['state']))
+        self.boxes = list(boxes.values())
+        if self.opened:
+            current = self.current
+            if not current or (not self.tab and stamp(current) != stamp(self.opened)):
+                self.close()
+                self.notice = 'Request changed or gone. Select again.'
+            elif self.tab and current != self.opened:
+                self.close()
+                self.notice = 'Watch changed. Open again.'
+
+    @property
+    def rows(self):
+        return (self.inbox, self.agents, self.boxes)[self.tab]
+
+    @property
+    def current(self):
+        for row in self.rows:
+            if not self.tab and self.item_id == row['id']:
+                return row
+            if self.tab == 1 and self.selected == session(row):
+                return row
+            if self.tab == 2 and self.selected and self.selected[:-1] == box_id(row):
+                return row
+        return None
+
+    def select(self, pos):
+        if not self.rows:
+            return
+        row = self.rows[max(0, min(pos, len(self.rows) - 1))]
+        self.selected = session(row)
+        if not self.tab:
+            self.item_id = row['id']
+        elif not self.item_id_matches():
+            self.item_id = next((i['id'] for i in self.inbox if session(i) == self.selected), None)
+
+    def item_id_matches(self):
+        return any(i['id'] == self.item_id and session(i) == self.selected for i in self.inbox)
+
+    def put(self, y, text, style=0, x=0, width=None):
+        self.screen.addstr(y, x, clip(clean(text), min(width or self.width, self.width - x)), style)
+
+    def draw(self):
+        self.screen.erase()
+        height, width = self.screen.getmaxyx()
+        if (height, width - 1) != (self.height, self.width):
+            self.seen = self.scroll = 0
+            self.menu = None
+        self.height, self.width = height, width - 1
+        if width < 2:
+            self.screen.refresh()
+            return
+        if height < 22 or width < 48:
+            self.put(0, 'Resize to 48x22 or larger. q quit')
+        else:
+            span = self.width // 3
+            for i, name in enumerate(TABS):
+                self.put(1, name.center(span), self.ink.selected if self.tab == i else self.ink.base, i * span)
+            if self.help or self.opened:
+                self.panel()
+            else:
+                self.listing()
+        self.screen.refresh()
+
+    def listing(self):
+        rows = self.rows
+        pos = rows.index(self.current) if self.current else None
+        h, w = self.height, self.width
+        stride = 3 if not self.tab and not self.compact else 1
+        self.capacity = (h - 6 - (4 if self.tab == 2 else 0)) // stride
+        start = min(self.starts[self.tab], max(0, len(rows) - self.capacity))
+        if pos is not None:
+            start = max(pos - self.capacity + 1, min(pos, start))
+        self.starts[self.tab] = start
+        end = min(len(rows), start + self.capacity)
+        self.put(0, f'BRAIN DONGLE   ·   {start + 1 if rows else 0}-{end} of {len(rows)}', self.ink.key)
+        heading = '   '.join(f'{sum(r["roster"]["state"] == s for r in self.agents)} {s}' for s in STATES)
+        if not self.tab:
+            heading = 'Repository    Subject    Destination    State'
+        if self.selected and pos is None:
+            if not self.tab:
+                heading = 'No request for this target'
+            else:
+                self.put(h - 3, 'Target missing or stale')
+        self.put(2, self.notice or heading, self.ink.accent)
+        if not rows:
+            self.put(4, 'No entries. See bdongle console --help.')
+        for i, row in enumerate(rows[start:end], start):
+            y = 3 + (i - start) * stride
+            t = row['target']
+            style = self.ink.choice if i == pos else self.ink.panel
+            self.put(y, '▸ ' if i == pos else '  ', style)
+            if self.tab == 0:
+                ev = row['evidence']
+                topic = 'Reply' if row['kind'] == 'reply' else ev.get('check', row['kind'])
+                name = destination(row)
+                icon = {'Slack': '\uf198', 'Claude': '\uec82', 'Codex': '\uec81'}.get(name, '') if self.icons else ''
+                self.put(y, f'{t["remote"]}  #{t["pr"]} {topic}', style, 2, w - 27)
+                self.put(y, f'To {icon}{name}', self.ink.warning if name == 'Slack' else self.ink.accent, w - 24, 13)
+                self.put(y, row['state'], style, w - 10)
+                if stride == 3:
+                    self.put(y + 1, row['draft'] or ev.get('message', 'Review locally'), style, 3)
+                    self.put(y + 2, '─' * (w - 3), self.ink.frame, 2)
+            elif self.tab == 1:
+                info = row['roster']
+                self.put(y, label(row), style, 2, 15)
+                self.put(y, info['state'], style, 18, 8)
+                location = f'{t["host"]}  {t["remote"]}  ' if w >= 70 else ''
+                self.put(y, location + info.get('task', 'No task text'), style, 27)
+            else:
+                count = sum(box_id(a) == box_id(row) for a in self.agents)
+                self.put(y, f'{t["host"]}  {row["status"]}  {count} live  {row["last_success"] or "never"}', style, 2)
+        if self.tab == 2 and self.current:
+            roster = self.roster(self.current)
+            self.put(h - 7, 'Selected box · Enter for full roster', self.ink.key)
+            for i, line in enumerate(roster[:3]):
+                self.put(h - 6 + i, line)
+        if self.tab == 1 and self.current:
+            t = self.current['target']
+            self.put(h - 3, f'{t["host"]}  {t["remote"]}  {t["branch"]}', self.ink.key)
+        self.put(h - 2, '↑↓ Move   Enter Open   [ ] Page   ←→ Tabs', self.ink.key)
+        self.put(h - 1, 'c Compact  i Icons  r Refresh  ? Help  q Quit', self.ink.key)
+
+    def roster(self, row):
+        agents = [a for a in self.agents if box_id(a) == box_id(row)]
+        agents.sort(key=lambda r: session(r) != self.selected)
+        return [f'{label(a)}  {a["roster"]["state"]}  {a["target"]["remote"]}' for a in agents] or ['No live agents']
+
+    def panel(self):
+        h, w = self.height, self.width
+        row = self.opened or {}
+        if self.editing:
+            self.put(0, self.editing.title() + ' draft', self.ink.key)
+            body = self.text[: self.cursor] + '▏' + self.text[self.cursor :]
+            lines = list(wrapped(body, w - 3))
+            focus = max(i for i, r in enumerate(lines) if r.offset <= self.cursor)
+            first = max(0, focus - h + 6)
+            for i, line in enumerate(lines[first : first + h - 5]):
+                self.put(3 + i, line.text, self.ink.panel, 1)
+            self.put(h - 2, self.notice or '←→ Move   Home/End   Del   Backspace')
+            self.put(h - 1, 'Enter Save draft   Esc Cancel')
+            return
+        body = HELP if self.help else '\n'.join(details(row))
+        if self.tab == 2 and not self.help:
+            body += '\n' + '\n'.join(self.roster(row))
+        lines = list(wrapped(body, w - 3))
+        self.capacity = h - 5
+        self.limit = max(0, len(lines) - self.capacity)
+        self.scroll = min(self.limit, self.scroll)
+        end = min(len(lines), self.scroll + self.capacity)
+        for i, line in enumerate(lines[self.scroll : end]):
+            self.put(3 + i, line.text, self.ink.panel, 1)
+        title = 'Help' if self.help else row['state']
+        self.put(0, f'{title.upper()}    {self.scroll + 1}-{end} of {len(lines)}', self.ink.key)
+        if self.scroll <= self.seen:
+            self.seen = max(self.seen, end)
+        self.actions = [] if self.help else self.options(self.seen >= len(lines))
+        if self.menu is not None and self.actions:
+            self.put(h - 2, '←→ ' + self.actions[self.menu].title() + '   Enter Confirm   Esc Back', self.ink.warning)
+        elif self.actions:
+            caption = 'Tab  ' + ' '.join(a.title() for a in self.actions)
+            if not self.tab and row['state'] == 'pending' and 'approve' not in self.actions:
+                caption = 'Scroll to review  ·  Tab Actions'
+            self.put(h - 2, caption, self.ink.key)
+        elif not self.help:
+            self.put(h - 2, 'No actions available.', self.ink.warning)
+        self.put(h - 1, '↑↓ Scroll  [ ] Page  Esc Back  ? Help  q Quit', self.ink.key)
+
+    def options(self, complete):
+        row = self.opened or {}
+        if self.tab:
+            return ['ssh'] if row['status'] == 'ok' and row['state'] == 'active' else []
+        if row['status'] != 'ok' or row['watch_state'] != 'active':
+            return []
+        actions = []
+        if row['state'] == 'pending':
+            if complete:
+                actions.append('approve')
+            actions += ['edit', 'later', 'deny']
+            if row['kind'] == 'agent':
+                actions.append('ask')
+        elif row['state'] == 'later':
+            actions.append('review')
+        elif row['state'] == 'unknown':
+            actions.append('receipt')
+        if row['kind'] == 'agent' and row['evidence'].get('linked'):
+            actions.append('reply')
+        return actions
+
+    def act(self, action):
+        row = self.opened or {}
+        self.menu = None
+        if action in ('edit', 'ask') and not self.editing:
+            self.overflow = False
+            self.editing = action
+            self.text = row['draft'] if action == 'edit' else ''
+            self.cursor = len(self.text)
+            return
+        key = row['id']
+        if action == 'ssh':
+            self.refresh()
+            if self.opened != row:
+                return
+            c.endwin()
+            try:
+                self.service.box.terminal(row)
+            except FAILURES:
+                self.notice = 'Could not verify or open the box.'
+            finally:
+                self.screen.refresh()
+        elif action == 'receipt':
+            self.service.receipt(key)
+        elif action == 'reply':
+            reply = self.service.propose_reply(key, row['revision'])
+            if reply:
+                self.item_id = reply
+        else:
+            extra = {'text': self.text} if self.editing else {}
+            accepted = self.service.decide(key, row['revision'], action, actor={'terminal': 'owner'}, **extra)
+            if not accepted:
+                self.notice = 'Draft rejected or request changed.'
+        self.close()
+        self.refresh()
+
+    def edit(self, k):
+        if k in ENTER:
+            if not self.overflow:
+                self.act(self.editing)
+            else:
+                self.notice = 'Draft limit reached. Delete to continue.'
+            return
+        if k == '\x1b':
+            self.editing = self.text = ''
+            return
+        p = self.cursor
+        if k == c.KEY_HOME:
+            self.cursor = 0
+        elif k == c.KEY_END:
+            self.cursor = len(self.text)
+        elif k == c.KEY_LEFT:
+            self.cursor = max(0, p - 1)
+        elif k == c.KEY_RIGHT:
+            self.cursor = min(p + 1, len(self.text))
+        elif k == c.KEY_DC:
+            self.text = self.text[:p] + self.text[p + 1 :]
+        elif k in ('\x7f', '\b', c.KEY_BACKSPACE) and p:
+            self.text = self.text[: p - 1] + self.text[p:]
+            self.cursor -= 1
+        elif isinstance(k, str) and k.isprintable():
+            if len(self.text) >= 4000:
+                self.overflow = True
+                self.notice = 'Draft limit reached. Delete to continue.'
+                return
+            self.text = self.text[:p] + k + self.text[p:]
+            self.cursor += 1
+        if len(self.text) < 4000:
+            self.overflow = False
+
+    def key(self, k):
+        self.notice = ''
+        if self.height and (self.width < 47 or self.height < 22):
+            return k != 'q'
+        if self.editing:
+            self.edit(k)
+            return True
+        if k == 'q':
+            return False
+        if k == '\x1b':
+            if self.help:
+                self.help = False
+                self.seen = self.scroll = 0
+            elif self.menu is not None:
+                self.menu = None
+            else:
+                self.close()
+        elif k == '?':
+            self.help = not self.help
+            self.menu = None
+            self.seen = self.scroll = 0
+        elif self.menu is not None:
+            if k in ENTER:
+                self.act(self.actions[self.menu])
+            elif k in (c.KEY_UP, c.KEY_LEFT, c.KEY_RIGHT, c.KEY_DOWN, '\t'):
+                self.menu = (self.menu + (-1 if k in (c.KEY_UP, c.KEY_LEFT) else 1)) % len(self.actions)
+        elif k == '\t' and self.actions:
+            self.menu = 0
+        elif k in ('1', '2', '3', c.KEY_RIGHT, c.KEY_LEFT):
+            self.close()
+            self.tab = int(k) - 1 if isinstance(k, str) else (self.tab + (1 if k == c.KEY_RIGHT else -1)) % 3
+            if not self.selected:
+                self.select(0)
+        elif self.help or self.opened:
+            if k == 'e' and 'edit' in self.actions:
+                self.act('edit')
+            else:
+                self.scroll = self.move(k, self.scroll, self.limit)
+        elif k == 'c':
+            self.compact = not self.compact
+            self.starts[0] = 0
+        elif k == 'i':
+            self.icons = not self.icons
+        elif k == 'r':
+            self.refresh()
+        elif k in ENTER and self.current:
+            current = self.current
+            if self.tab:
+                self.opened = current
+            else:
+                detail = self.service.detail(current['id'])
+                if detail and stamp(detail) == stamp(current):
+                    self.opened = detail.copy()
+                else:
+                    self.notice = 'Request changed or gone. Select again.'
+                    self.refresh()
+        elif k in (c.KEY_UP, c.KEY_DOWN, c.KEY_HOME, c.KEY_END, c.KEY_PPAGE, c.KEY_NPAGE, '[', ']'):
+            pos = self.rows.index(self.current) if self.current else -1
+            self.select(self.move(k, pos, len(self.rows) - 1))
+            if k in (c.KEY_PPAGE, c.KEY_NPAGE, '[', ']'):
+                self.starts[self.tab] = self.move(k, self.starts[self.tab], max(0, len(self.rows) - 1))
+        return True
+
+    def move(self, k, pos, last):
+        if k in (c.KEY_HOME, c.KEY_END):
+            return 0 if k == c.KEY_HOME else last
+        page = getattr(self, 'capacity', 1)
+        delta = {c.KEY_UP: -1, c.KEY_DOWN: 1, c.KEY_PPAGE: -page, c.KEY_NPAGE: page, '[': -page, ']': page}
+        return max(0, min(last, pos + delta.get(k, 0)))
+
+
+def main(screen, service):
+    screen.keypad(True)
+    screen.timeout(1000)
+    c.set_escdelay(35)
+    with suppress(c.error):
+        c.curs_set(0)
+    app = Console(screen, service)
+    updated = time.monotonic()
+    while True:
+        if time.monotonic() - updated >= 2:
+            app.refresh()
+            updated = time.monotonic()
+        app.draw()
+        try:
+            key = screen.get_wch()
+        except c.error:
+            continue
+        if not app.key(key):
+            return
+
+
+def run(service):
+    c.wrapper(main, service)

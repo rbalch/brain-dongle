@@ -195,3 +195,15 @@ def test_reply_is_a_separate_choice(db):
     key = service.propose_reply(first['id'], first['revision'])
     assert service.detail(key)['state'] == 'manual'
     assert service.detail(key)['draft'] == 'Checks: failed. Merged: no. Deployment: unknown.'
+
+
+def test_partial_read(db):
+    box = Box()
+    box.facts = FACTS | {'state': 'unknown', 'bound': False}
+    service = ConsoleService(db, box=box, now=lambda: NOW)
+    grant(service)
+    service.poll()
+    (w,) = service.watches()
+    assert w['roster']['state'] == 'unknown'
+    assert w['roster']['check'] == 'failed'
+    assert w['last_success'] is None

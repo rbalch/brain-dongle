@@ -40,7 +40,19 @@ def test_invalid_pins_never_launch(monkeypatch, field, value):
 
 
 def test_ambiguous_herdr():
-    row = {'session_id': 'agent', 'cwd': '/demo/test', 'status': 'waiting', 'pane_id': 'p1', 'task': 'private'}
+    row = {
+        'agent_session': {'agent': 'Claude', 'kind': 'id', 'value': 'agent', 'source': 'client'},
+        'agent': 'Claude',
+        'cwd': '/demo/test',
+        'agent_status': 'blocked',
+        'pane_id': 'p1',
+        'terminal_id': 't1',
+        'terminal_title': 'private',
+        'revision': 1,
+    }
+    assert remote.herdr(BOX, [row | {'agent_session': None}]) == {'state': 'missing'}
+    assert remote.herdr(BOX, [row | {'foreground_cwd': '/other'}]) == {'state': 'missing'}
+    assert remote.herdr(BOX, [row | {'agent': 'Codex'}]) == {'state': 'missing'}
     assert remote.herdr(BOX, [row, row]) == {'state': 'ambiguous'}
     assert remote.herdr(BOX, [row | {'cwd': '/other'}]) == {'state': 'missing'}
     assert remote.herdr(BOX, [row]) == {'state': 'waiting'}
@@ -135,3 +147,13 @@ def test_kind_at_receiver(monkeypatch):
 def test_compare_only_matching_facts(monkeypatch, facts, evidence):
     monkeypatch.setattr(SSHBox, 'read', lambda self, item: {'status': 'ok', **facts})
     assert SSHBox().verify(WATCH | {'evidence': evidence})
+
+
+def test_herdr_unavailable_does_not_hide_git(monkeypatch):
+    monkeypatch.setattr('shutil.which', lambda name: name == 'herdr')
+
+    def fail(*a):
+        raise OSError
+
+    monkeypatch.setattr(remote, 'run', fail)
+    assert remote.agent(WATCH | {'full': False}) == {'state': 'unknown'}

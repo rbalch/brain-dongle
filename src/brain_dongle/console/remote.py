@@ -67,21 +67,37 @@ def thread_fact(thread, full):
 
 
 def herdr(target, rows):
-    matches = [
-        row for row in rows if row.get('session_id') == target['session'] and row.get('cwd') == target['worktree']
-    ]
+    matches = []
+    for row in rows:
+        ref = row.get('agent_session') or {}
+        if (
+            ref.get('kind') == 'id'
+            and ref.get('value') == target['session']
+            and ref.get('agent') == row.get('agent')
+            and row.get('agent')
+            and (not target.get('agent') or row['agent'].casefold() == target['agent'].casefold())
+            and (row.get('foreground_cwd') or row.get('cwd')) == target['worktree']
+        ):
+            matches.append(row)
     if len(matches) != 1:
         return {'state': 'ambiguous' if matches else 'missing'}
-    state = matches[0].get('status')
-    return {'state': state if state in ('waiting', 'working', 'idle') else 'missing'}
+    state = matches[0].get('agent_status')
+    return {
+        'state': {'working': 'working', 'idle': 'idle', 'blocked': 'waiting', 'unknown': 'unknown'}.get(
+            state, 'missing'
+        )
+    }
 
 
 def agent(request):
     target = request['target']
     info = {'state': 'missing'}
     if shutil.which('herdr'):
-        data = json.loads(run('herdr', 'agent', 'list'))
-        info = herdr(target, data['result']['agents'])
+        try:
+            data = json.loads(run('herdr', 'agent', 'list'))
+            info = herdr(target, data['result']['agents'])
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+            return {'state': 'unknown'}
     if info['state'] == 'ambiguous' or not shutil.which('bdongle-agent'):
         return info
     # A pane cannot prove which question is active. Only a client that

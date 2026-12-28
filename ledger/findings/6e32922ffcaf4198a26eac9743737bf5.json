@@ -1,0 +1,10 @@
+{
+  "feature": "agent-console",
+  "rule": "unknown-on-read-failure",
+  "occurrence": "herdr-offline",
+  "kind": "checkable",
+  "source": "features/agent-console/spec.md",
+  "evidence": "A failed roster read looked like a missing session.",
+  "correction": "Keep the agent state unknown while showing verified Git checks.",
+  "id": "6e32922ffcaf4198a26eac9743737bf5"
+}
