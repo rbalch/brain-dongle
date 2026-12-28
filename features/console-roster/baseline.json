@@ -1,0 +1,17 @@
+{
+  "revision": "98b62face755513d891ca37e1763a214f540265f",
+  "dirty": true,
+  "spec_blob": "2632f058fe334eeb050b4a01f6c4e2ec0278ba5e",
+  "acceptance_blob": "3387039bba40b03654829f3d2d33e69c0e54fe6d",
+  "scenarios": {
+    "test_decline_does_not_read_or_save": "failed",
+    "test_done_agent_without_git_or_session_id": "failed",
+    "test_empty_differs_from_unreachable": "failed",
+    "test_list_remembers_the_box": "failed",
+    "test_next_read_finds_starts_and_exits": "failed",
+    "test_private_fields_stay_on_box": "failed",
+    "test_same_session_follows_new_head": "failed",
+    "test_setup_shows_the_first_agent_without_a_watch": "failed",
+    "test_two_agents_in_one_folder": "failed"
+  }
+}
