@@ -20,6 +20,7 @@ def lines(s, width):
 
 
 class Demo:
+    screens = ('Tag requests', 'Check sources', 'Compare prompts', 'Side feed')
     full_navigation = True
     can_undo = True
     can_compare = True
@@ -140,7 +141,7 @@ class Demo:
         right = x + w - len(hint) - 17
         self.put(2, right, '[v]', self.hotkey)
         self.put(2, right + 4, 'Menu', B)
-        self.put(2, right + 11, '[1-4]', self.hotkey)
+        self.put(2, right + 11, f'[1-{len(self.screens)}]', self.hotkey)
         self.put(2, right + 17, hint, B)
 
     def menu(self):
@@ -148,7 +149,7 @@ class Demo:
         x, y = (self.w - w) // 2, (self.h - h) // 2
         self.box(y, x, h, w, self.data.label_short + '   /   Switch screen', self.cyan)
         self.put(y + 2, x + 3, 'Press a number to open a screen.', B)
-        for i, label in enumerate(('Tag requests', 'Check sources', 'Compare prompts', 'Side feed')):
+        for i, label in enumerate(self.screens):
             self.put(y + 4 + i * 2, x + 3, f'[{i + 1}]', self.hotkey)
             self.row(y + 4 + i * 2, x + 7, w - 10, label, self.menu_index == i)
         self.put(y + 13, x + 3, self.data.descriptions[self.menu_index], self.gold)
@@ -738,9 +739,7 @@ class Demo:
             return
         if self.popup == 'Menu':
             if k in UP + DOWN:
-                self.menu_index = (self.menu_index + (1 if k in DOWN else -1)) % len(
-                    ('Tag requests', 'Check sources', 'Compare prompts', 'Side feed')
-                )
+                self.menu_index = (self.menu_index + (1 if k in DOWN else -1)) % len(self.screens)
             elif k in ENTER:
                 self.page = self.menu_index
                 self.popup = ''
