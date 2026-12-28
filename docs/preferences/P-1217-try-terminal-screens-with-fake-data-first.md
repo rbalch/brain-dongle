@@ -16,3 +16,17 @@ date: '2026-12-17'
   long tasks and small windows. Keep the decision keys visible while scrolling.
   After trying the terminal on 2026-12-25, Ryan asked for subtle colors.
   Use neutral backgrounds with small green, orange and yellow accents.
+  On 2026-12-28 Ryan asked for named screen shortcuts. Show each number
+  with the screen it opens. Keep the current screen clear and use the
+  first practice screen's layout and key guide for the console demo.
+  Use color and a named To field to show whether a draft goes to Slack,
+  Claude or Codex. Keep text labels alongside optional Nerd Font icons.
+  Support arrow keys in menus and draft editors. Ryan requested these
+  changes while trying the console on 2026-12-28.
+  For the agent console, keep Inbox, Agents and Boxes. Put repo and PR
+  details with the agent. Show one short task per row, waiting first,
+  then working and idle. Keep counts visible while scrolling. Open full
+  details with Enter. Ryan chose this after trying the three tabs.
+  Give the inbox the full screen. Show a short preview for each request.
+  Let Ryan scroll or page through a busy inbox and open details with
+  Enter. Keep his place when he returns. He asked for this on 2026-12-28.

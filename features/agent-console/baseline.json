@@ -1,0 +1,22 @@
+{
+  "revision": "1889dcf2733ac44818987107a008cb00f98cc58d",
+  "dirty": true,
+  "spec_blob": "57158d2035a2e13bb9fdeed6a048669ee8eed04e",
+  "acceptance_blob": "94e6069f2cd7c635d32b64ccb6a818b1cafefcbb",
+  "scenarios": {
+    "test_alert_only_omits_context_and_controls": "failed",
+    "test_changed_target_blocks_delivery": "failed",
+    "test_denial_closes_request": "failed",
+    "test_disabled_phone_sends_nothing": "failed",
+    "test_expired_request_cannot_run": "failed",
+    "test_observing_never_dispatches": "failed",
+    "test_personal_button_checks_each_identity": "failed",
+    "test_phone_approval_consumes_terminal_revision": "failed",
+    "test_phone_edit_replaces_draft_and_expires_button": "failed",
+    "test_replaced_question_at_delivery_requires_fresh_review": "failed",
+    "test_same_pr_number_stays_separate_and_repeated_poll_groups": "failed",
+    "test_terminal_approval_delivers_exact_revision_once": "failed",
+    "test_terminal_entry_point": "failed",
+    "test_unknown_outcome_survives_restart_without_replay": "failed"
+  }
+}
