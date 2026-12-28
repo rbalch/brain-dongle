@@ -1,5 +1,5 @@
-from .store import Store
+from .watches import Watches
 
 
-class ConsoleService(Store):
+class ConsoleService(Watches):
     """Owner-only console. The caller authenticates the local or Socket Mode session."""
