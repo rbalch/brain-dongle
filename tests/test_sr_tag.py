@@ -13,6 +13,7 @@ import sys
 import termios
 import time
 from dataclasses import replace
+from unittest.mock import Mock, patch
 
 import pytest
 from psycopg.types.json import Jsonb
@@ -147,6 +148,10 @@ class Terminal:
 
     def read(self) -> str:
         data = bytearray()
+
+        def visible_text() -> str:
+            return re.sub(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>]', '', data.decode(errors='replace'))
+
         until = time.monotonic() + 4
         while time.monotonic() < until:
             if select.select([self.master], [], [], 0.05)[0]:
@@ -154,9 +159,12 @@ class Terminal:
                     data.extend(os.read(self.master, 65536))
                 except OSError:
                     break
-            elif data or self.process.poll() is not None:
+            elif self.process.poll() is not None:
                 break
-        text = re.sub(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>]', '', data.decode(errors='replace'))
+            elif data and (self.output or visible_text().strip()):
+                # Only the first frame must show text. Later keys can just move the cursor.
+                break
+        text = visible_text()
         self.output += text
         return text
 
@@ -175,6 +183,22 @@ class Terminal:
         finally:
             os.close(self.master)
             os.close(self.slave)
+
+
+def test_initial_read_waits_for_visible_text_after_terminal_setup() -> None:
+    terminal = Terminal.__new__(Terminal)
+    terminal.master = 10
+    terminal.process = Mock()
+    terminal.process.poll.return_value = None
+    terminal.output = ''
+    ready = ([terminal.master], [], [])
+    idle = ([], [], [])
+    # Curses can finish setup a full select interval before it paints the first row.
+    with (
+        patch('select.select', side_effect=[ready, idle, ready, idle]),
+        patch('os.read', side_effect=[b'\x1b[?1049h\x1b[?1h\x1b=', b'synthetic-0']),
+    ):
+        assert terminal.read() == 'synthetic-0'
 
 
 def test_walkthrough(cli_env: CliEnv) -> None:
