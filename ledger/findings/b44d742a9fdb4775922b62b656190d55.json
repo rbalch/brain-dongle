@@ -1,0 +1,10 @@
+{
+  "feature": "agent-console",
+  "rule": "match-reviewed-evidence",
+  "occurrence": "unrelated-thread",
+  "kind": "checkable",
+  "source": "features/agent-console/spec.md",
+  "evidence": "Unmatched text and missing agent fields could block independent decisions.",
+  "correction": "Compare the same permitted facts at inspection and delivery.",
+  "id": "b44d742a9fdb4775922b62b656190d55"
+}

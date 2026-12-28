@@ -91,6 +91,8 @@ def agent(request):
         return {'state': 'changed'}
     if answer.get('state') in ('working', 'waiting', 'idle'):
         info = {'state': answer['state'], 'bound': answer.get('kind') in ('instruction', 'answer')}
+        if info['bound']:
+            info['operation'] = answer['kind']
         if request['full']:
             for field in ('task', 'question_text', 'result'):
                 if isinstance(answer.get(field), str):
@@ -158,13 +160,84 @@ def read(request):
     return facts
 
 
+def matches(facts, evidence):
+    current = facts.copy()
+    if 'state' in current:
+        current.setdefault('bound', False)
+    if current.get('linked') is False:
+        current.pop('message', None)
+        current.pop('message_ts', None)
+    return current == {'status': 'ok', **evidence}
+
+
+def write(request):
+    kind = request['kind']
+    target = request['target']
+    uid = request['request_id']
+    if request['op'] == 'receipt':
+        if kind != 'agent' or not request['agent_write'] or not checkout(target):
+            return {'status': 'unknown'}
+        receipt = json.loads(run('bdongle-agent', 'receipt', payload={'target': target, 'request_id': uid}))
+    else:
+        if not request['full'] or not matches(read(request), request['evidence']):
+            return {'status': 'changed'}
+        text = request['text']
+        if kind == 'reply':
+            if not (request['reply'] and request['evidence'].get('linked') and len(text) <= 3000):
+                return {'status': 'manual'}
+            thread = request['thread']
+            who = slack('auth.test')
+            if who['team_id'] != thread['workspace'] or who['user_id'] != thread['sender']:
+                return {'status': 'changed'}
+            result = slack(
+                'chat.postMessage',
+                channel=thread['channel'],
+                thread_ts=thread['ts'],
+                text=text,
+                mrkdwn='false',
+                parse='none',
+                link_names='false',
+                unfurl_links='false',
+                unfurl_media='false',
+                client_msg_id=uid,
+                blocks=json.dumps([{'type': 'section', 'text': {'type': 'plain_text', 'text': text, 'emoji': False}}]),
+            )
+            if result.get('ts') and result.get('channel') == thread['channel']:
+                return {'status': 'received'}
+            return {'status': 'unknown'}
+        if not (
+            kind == 'agent'
+            and request['agent_write']
+            and request['evidence'].get('bound')
+            and request['evidence'].get('state') == 'waiting'
+        ):
+            return {'status': 'manual'}
+        receipt = json.loads(
+            run(
+                'bdongle-agent',
+                'deliver',
+                payload={
+                    'target': target,
+                    'text': text,
+                    'request_id': uid,
+                    'deadline': request['deadline'],
+                    'kind': request['evidence']['operation'],
+                    'protocol': 'bound-question-v1',
+                },
+            )
+        )
+    if receipt.get('request_id') == uid and receipt.get('status') in ('received', 'changed'):
+        return {'status': receipt['status']}
+    return {'status': 'unknown'}
+
+
 def handle(request):
     if time.time() >= request['deadline']:
         return {'status': 'expired'}
-    if request['op'] == 'read':
+    if request['op'] in ('read', 'deliver', 'receipt'):
         token = deadline.set(request['deadline'])
         try:
-            return read(request)
+            return read(request) if request['op'] == 'read' else write(request)
         finally:
             deadline.reset(token)
     return {'status': 'disabled'}

@@ -31,6 +31,8 @@ def filtered(w, facts):
         )
     if 'question' in w['reads']:
         state = facts.get('state')
+        if facts.get('operation') in ('instruction', 'answer'):
+            result['operation'] = facts['operation']
         result.update(
             state=state if state in ('waiting', 'working', 'idle', 'ambiguous', 'changed') else 'missing',
             bound=facts.get('bound') is True,

@@ -93,3 +93,45 @@ def test_expiry_during_checkout(monkeypatch):
     monkeypatch.setattr('subprocess.run', lambda *a, **kw: pytest.fail('unexpected read'))
     with pytest.raises(TimeoutError):
         remote.handle(WATCH | {'op': 'read', 'deadline': 2})
+
+
+def test_kind_at_receiver(monkeypatch):
+    monkeypatch.setattr('shutil.which', lambda name: name == 'bdongle-agent')
+    answer = {'protocol': 'bound-question-v1', 'target': BOX, 'kind': 'answer', 'state': 'waiting'}
+
+    def client(*argv, payload):
+        if 'deliver' in argv:
+            assert payload['kind'] == 'answer'
+            return json.dumps({'status': 'received', 'request_id': 'one'})
+        return json.dumps(answer)
+
+    monkeypatch.setattr(remote, 'run', client)
+    monkeypatch.setattr(remote, 'checkout', lambda target: True)
+    req = WATCH | {
+        'reads': ['question'],
+        'full': True,
+        'op': 'deliver',
+        'text': 'yes',
+        'kind': 'agent',
+        'deadline': 1e12,
+        'request_id': 'one',
+        'agent_write': True,
+    }
+    evidence = remote.agent(req)
+    assert evidence['operation'] == 'answer'
+    req['evidence'] = evidence
+    assert remote.handle(req) == {'status': 'received'}
+    answer['kind'] = 'instruction'
+    assert remote.handle(req) == {'status': 'changed'}
+
+
+@pytest.mark.parametrize(
+    ('facts', 'evidence'),
+    [
+        ({'state': 'missing', 'linked': True}, {'state': 'missing', 'bound': False, 'linked': True}),
+        ({'linked': False, 'message': 'not included', 'message_ts': '12'}, {'linked': False}),
+    ],
+)
+def test_compare_only_matching_facts(monkeypatch, facts, evidence):
+    monkeypatch.setattr(SSHBox, 'read', lambda self, item: {'status': 'ok', **facts})
+    assert SSHBox().verify(WATCH | {'evidence': evidence})

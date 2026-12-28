@@ -9,6 +9,8 @@ import time
 from importlib import resources
 from pathlib import Path
 
+from .remote import matches
+
 
 def check_box(target):
     if not (
@@ -86,3 +88,15 @@ class SSHBox:
         if self.read(watch).get('status') != 'ok':
             raise ValueError('cannot verify box')
         return self._call(watch, 'terminal')
+
+    def verify(self, item):
+        facts = self.read(item)
+        return matches(facts, item['evidence'])
+
+    def dispatch(self, item, request):
+        return self._call(
+            item, 'deliver', kind=item['kind'], text=item['draft'], evidence=item['evidence'], request_id=request
+        ).get('status')
+
+    def receipt(self, item, request):
+        return self._call(item, 'receipt', kind=item['kind'], request_id=request).get('status')
