@@ -11,6 +11,7 @@ from psycopg.types.json import Jsonb
 from brain_dongle import db
 
 from . import ConsoleService, phone
+from .projects import poll_reviews
 from .ssh import SSHBox
 
 INTERVAL = 5
@@ -139,7 +140,7 @@ def _run(cfg, client, stop, review):
 
 
 @contextmanager
-def running(cfg, client, *, review=None):
+def running(cfg, client, *, review=poll_reviews):
     """Keep Slack status/help available even without a single configured console owner."""
     if len(cfg.slack_allowed_users) != 1:
         yield

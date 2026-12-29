@@ -12,7 +12,9 @@ def read_in_background(url, peer, now, key, scheduled):
     # Never share the terminal connection or run watch actions on this worker.
     try:
         with connect(url, connect_timeout=5) as conn:
-            ConsoleService(conn, box=peer, now=now).read_box(key, scheduled=scheduled)
+            service = ConsoleService(conn, box=peer, now=now)
+            if service.read_box(key, scheduled=scheduled):
+                poll_reviews(service, key)
     except psycopg.Error:
         # No retry here. A claimed read already cleared its snapshot.
         return
@@ -107,3 +109,9 @@ def live_details(row):
         if row['status'] != 'ok':
             yield REASONS.get(row['reason'], 'No current roster.')
         yield f'Host key  {t["host_id"]}'
+
+
+def poll_reviews(service, key):
+    for grant in service.feedback_coverage():
+        if grant['box'] == key and not grant['paused'] and grant['source'] and grant['status'] != 'paused':
+            service.poll_feedback(grant['id'])

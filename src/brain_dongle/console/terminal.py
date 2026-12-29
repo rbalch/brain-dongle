@@ -29,7 +29,11 @@ hand off to another agent or close it.
 Review the destination and text first.
 Tab shows actions such as Give work.
 A reply or choice answers immediately.
-Connect clients from a box's details.
+From Boxes, connect clients and set up
+Private Slack or Planner settings. Choose
+Start work for a read-only plan. Choose
+PR feedback to review current coverage.
+f shows coverage for all projects.
 Press Enter on a project to see its tabs.
 Open in Herdr uses a verified SSH login.
 Choose the session yourself on the box.
@@ -53,7 +57,7 @@ def clean(value):
 
 def box_id(row):
     t = row['target']
-    if row.get('entry') in ('question', 'job'):
+    if row.get('entry') in ('question', 'job', 'review'):
         return ('registered', t['box'])
     if 'entry' in row:
         return ('registered', row['id'])
@@ -63,7 +67,7 @@ def box_id(row):
 def session(row):
     if row.get('entry') == 'job':
         return (*box_id(row), ('job', row['id']))
-    if row.get('entry') == 'question':
+    if row.get('entry') in ('question', 'review'):
         a = row['target']
         return (*box_id(row), (a['herdr_session'], a['agent'], a.get('session'), a['pane_id']))
     if row.get('entry') == 'project':
@@ -98,7 +102,7 @@ def agent_state(row):
 
 
 def details(row):
-    if row.get('entry') in ('question', 'job', 'new job'):
+    if row.get('entry') in ('question', 'job', 'new job', 'review'):
         yield from connected.details(row)
         return
     if 'entry' in row:
@@ -195,6 +199,7 @@ class Console:
         questions = self.service.questions()
         if isinstance(questions, list):
             self.inbox = [*(r | {'entry': 'question'} for r in questions), *self.inbox]
+        self.inbox.extend(connected.reviews(self.service))
         self.jobs = connected.jobs(self.service, self.agents) if self.show_jobs else []
         if self.by_project and not self.registered:
             self.by_project = False
@@ -211,7 +216,7 @@ class Console:
                     return
             if (
                 not current
-                or (self.opened.get('entry') == 'question' and current != self.opened)
+                or (self.opened.get('entry') in ('question', 'review') and current != self.opened)
                 or (not self.tab and 'entry' not in self.opened and stamp(current) != stamp(self.opened))
             ):
                 self.close()
@@ -323,7 +328,13 @@ class Console:
             t = row['target']
             style = self.ink.choice if i == pos else self.ink.panel
             self.put(y, '▸ ' if i == pos else '  ', style)
-            if row.get('entry') == 'question':
+            if row.get('entry') == 'review':
+                status = {'pending': 'Review post', 'posted': 'Posted', 'post_unknown': 'Outcome unknown'}[row['state']]
+                self.put(y, f'{status} · {row["company"]} · {row["repo"]} #{row["pr"]}', style, 2)
+                if stride == 3:
+                    self.put(y + 1, row['receipt'] or row['text'] or 'Check receipt', style, 3)
+                    self.put(y + 2, '─' * (w - 3), self.ink.frame, 2)
+            elif row.get('entry') == 'question':
                 name = {'answer': 'Question', 'feedback': 'Proposal', 'assignment': 'Work'}.get(row['kind'], 'Request')
                 self.put(y, f'{name} · {t["company"]} · {t["agent"]} · {t["alias"]}', style, 2, w - 13)
                 self.put(y, row['state'], style, w - 10)
@@ -421,6 +432,8 @@ class Console:
             body = 'Goal · ' + self.review + '\n' + body
         elif self.review and not self.help:
             title = 'Hand off' if row['entry'] == 'job' else 'Give work'
+            if row['entry'] == 'review':
+                title = 'Follow up'
             body = '\n'.join(
                 [title, *connected.recipient(self.recipient), '── Exact text ──', self.review, '── End ──']
             )
@@ -670,6 +683,9 @@ class Console:
             self.starts[0] = 0
         elif k == 'i':
             self.icons = not self.icons
+        elif k == 'f' and self.registered:
+            connected.tools_menu(self, None, 'pr feedback')
+            self.refresh()
         elif k == 'r':
             self.refresh()
             self.refresh_boxes(scheduled=False)
@@ -697,7 +713,7 @@ class Console:
             self.toggle_projects()
         elif k in ENTER and self.current:
             current = self.current
-            if self.tab or current.get('entry') == 'question':
+            if self.tab or current.get('entry') in ('question', 'review'):
                 self.opened = deepcopy(current)
             else:
                 detail = self.service.detail(current['id'])

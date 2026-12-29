@@ -279,3 +279,10 @@ def test_replacement_after_launch_cannot_get_goal(setup, monkeypatch):
     monkeypatch.setattr(peer, 'launch', replaced)
     assert start(setup)['status'] == 'changed'
     assert not peer.sent
+
+
+def test_unrelated_database_lock_does_not_block_box(setup, cli_env):
+    _, key, _ = setup
+    with connect(cli_env.url) as other:
+        other.execute('select pg_advisory_lock(%s)', (-key,))
+        assert start(setup)['status'] == 'received'

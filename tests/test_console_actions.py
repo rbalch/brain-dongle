@@ -289,3 +289,11 @@ def test_refresh_during_goal_review_requires_new_confirmation(app, replacement):
         assert not app.service.box.sent
         choose(app, 'send')
         assert app.service.box.sent[0]['text'] == 'Check retries'
+
+
+@pytest.mark.parametrize('menu', ['start work', 'planner settings', 'private slack', 'pr feedback'])
+def test_connected_box_choices(app, menu):
+    app.key('3')
+    app.key('\n')
+    draw(app)
+    assert menu in app.actions

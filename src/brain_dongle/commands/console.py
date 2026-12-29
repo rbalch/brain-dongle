@@ -123,7 +123,7 @@ def show_box(row):
     print(f'{len(row["roster"])} agents')
     if row['policy'].get('connected'):
         print(WARNING)
-        print('Slack', row['policy']['phone'])
+        print('Slack', 'posts' if row['policy'].get('phone_posts') else row['policy']['phone'])
     for agent in row['roster']:
         print('  ', *(agent[k] for k in ('agent', 'state', 'herdr_session', 'workspace_id', 'tab_id', 'pane_id')))
         if agent.get('connection'):
@@ -214,10 +214,13 @@ def connect_clients(service, args):
     target = row['target']
     print(f'{row["company"]} · {target["alias"]} · {target["user"]}@{target["host"]}:{target["port"]}')
     print('User files in ~/.local/share/brain-dongle/console/ on this box: bridge.py, client.py and grant.json.')
+    labels = getattr(args, 'labels', False) or row['policy'].get('labels', False)
     if args.undo:
         print('Remove these files and purge connected questions, jobs and review coverage. Keep read-only discovery.')
     else:
         print(WARNING)
+        if labels:
+            print('Read and keep workspace and tab labels with the current layout.')
         print('Only sessions launched with the connector receive work or replies. Keep other tabs as they are.')
         print(
             f'Read questions and short updates, send work and answers, and keep selected jobs until {row["expires"]}.'
@@ -246,7 +249,7 @@ def connect_clients(service, args):
             print('Removed. Run console list for the new read-only box ID.')
             return 0
         if not service.enable_clients(
-            row['id'], actor={'terminal': 'owner'}, history=True, questions=True, updates=True
+            row['id'], actor={'terminal': 'owner'}, history=True, questions=True, updates=True, labels=labels
         ):
             return 1
     print('Start a connected client in a Herdr project tab with one of these commands.')
@@ -282,6 +285,11 @@ def setup_phone(service, cfg, key, mode):
     if not row or not row['policy'].get('connected'):
         print('Connect a box first.', file=sys.stderr)
         return 1
+    if mode not in ('posts', 'review', 'alert', 'off'):
+        return 1
+    posts = mode == 'posts'
+    if posts:
+        mode = 'review'
     personal = {}
     if mode != 'off':
         if len(cfg.slack_allowed_users) != 1 or not cfg.slack_channel:
@@ -294,8 +302,12 @@ def setup_phone(service, cfg, key, mode):
             print(
                 'Share question text, choices, company and destination. The first valid choice or thread reply sends immediately.'
             )
+            print('With planning enabled, a new message starting with start BOX PROJECT GOAL launches a plan.')
         else:
             print('Send alerts without details or controls.')
+        if posts:
+            print('Also share PR destinations, account, commit, review text and receipts in this private channel.')
+            print('A separate Post button publishes that exact GitHub review. A reply can only follow up.')
         print(f'The Slack bot checks this box over SSH every {INTERVAL}s even with the console closed.')
         print(WARNING)
         if input('Type approve to continue > ') != 'approve':
@@ -305,6 +317,14 @@ def setup_phone(service, cfg, key, mode):
             print('Could not verify the private channel, members or scopes.', file=sys.stderr)
             return 1
     policy = row['policy'] | {'phone': mode, 'archive': mode == 'review', 'audience': mode == 'review'}
+    policy['phone_posts'] = posts
+    changed_scope = (
+        row['personal'] != personal
+        or mode != row['policy']['phone']
+        or row['policy'].get('phone_posts', False) != posts
+    )
+    if changed_scope:
+        policy['phone_since'] = service.now().timestamp()
     with service.conn.transaction():
         changed = service.conn.execute(
             """update console_box set policy=%s,personal=%s,generation=generation+1
@@ -314,9 +334,9 @@ def setup_phone(service, cfg, key, mode):
         if not changed.rowcount:
             print('Box changed during setup. Check console list.', file=sys.stderr)
             return 1
-        if row['personal'] != personal or row['policy']['phone'] != mode:
+        if changed_scope:
             service.conn.execute(
-                """update console_request set prompt=null,phone_bot=null,phone_state=null
+                """update console_request set prompt=null,phone_bot=null,phone_state=null,phone_review=null
                 where box=%s and state='pending'""",
                 (key,),
             )
@@ -383,6 +403,7 @@ def handle(args):
                     show(w)
             elif action == 'poll':
                 service.poll()
+                service.poll_feedback()
                 if any(
                     w['policy']['phone'] != 'off' and w['state'] == 'active'
                     for w in [*service.watches(), *service.boxes()]
@@ -436,10 +457,12 @@ def register(subparsers: Any):
     )
     connect = actions.add_parser('connect', help='review optional client integration')
     connect.add_argument('id', type=int, metavar='BOX')
-    connect.add_argument('--undo', action='store_true')
+    options = connect.add_mutually_exclusive_group()
+    options.add_argument('--undo', action='store_true')
+    options.add_argument('--labels', action='store_true', help='include workspace and tab labels')
     phone = actions.add_parser('phone', help='set private Slack delivery for a connected box')
     phone.add_argument('id', type=int, metavar='BOX')
-    phone.add_argument('mode', choices=['off', 'alert', 'review'])
+    phone.add_argument('mode', choices=['off', 'alert', 'review', 'posts'])
     actions.add_parser('jobs', help='show tracked jobs and their history')
     actions.add_parser('refresh', help='read and list current box rosters')
     actions.add_parser('poll', help='run due checks and send permitted alerts')

@@ -9,7 +9,7 @@ from .connected import WARNING
 from .jobs import OWNER, same_owner
 from .watches import FAILURES
 
-EDITORS = ('give work', 'track job', 'close job', 'reply', 'suggest changes', 'change draft')
+EDITORS = ('follow up', 'give work', 'track job', 'close job', 'reply', 'suggest changes', 'change draft')
 
 
 def agent_target(row):
@@ -89,7 +89,38 @@ def recipient(t):
     yield WARNING
 
 
+def reviews(service):
+    items = service.review_evidence()
+    if not isinstance(items, list):
+        return []
+    result = []
+    for item in items:
+        if item['state'] not in ('accepted', 'posted', 'post_unknown') or item.get('paused'):
+            continue
+        uid = ('review', item['coverage'], item['pr'], item['head'])
+        result.append(
+            item | {'entry': 'review', 'id': uid, 'state': 'pending' if item['state'] == 'accepted' else item['state']}
+        )
+    return result
+
+
 def details(row):
+    if row['entry'] == 'review':
+        yield from recipient(row['target'])
+        yield f'{row["account"]} · {row["url"]}'
+        yield 'Commit ' + row['head']
+        if row['state'] == 'posted':
+            yield 'Feedback posted · ' + row['receipt']
+            if row.get('current_head', True):
+                yield 'Follow up sends a new message to the same session.'
+            else:
+                yield 'PR changed. Follow-up unavailable.'
+        elif row['state'] == 'post_unknown':
+            yield 'Posting outcome unknown. Refresh to check the receipt.'
+        else:
+            yield 'Draft accepted. Nothing posted. Review the destination and exact text separately.'
+            yield row['text']
+        return
     if row['entry'] == 'new job':
         yield 'Choose a job owner. Tracking sends no work.'
         for n, target in enumerate(row['targets'], 1):
@@ -135,10 +166,18 @@ def options(row, complete):
         if a.get('session'):
             choices.append('open in herdr')
         return choices
-    if row['entry'] == 'box' and row['state'] == 'active' and row['status'] == 'ok':
-        return ['disconnect' if row['policy'].get('connected') else 'connect']
+    if row['entry'] in ('box', 'project') and row['state'] == 'active':
+        if row['policy'].get('connected'):
+            if row['entry'] == 'project':
+                return ['start work', 'pr feedback']
+            return ['start work', 'planner settings', 'private slack', 'pr feedback', 'disconnect']
+        return ['connect', 'connect with labels'] if row['entry'] == 'box' else []
     if not complete:
         return []
+    if row['entry'] == 'review':
+        if not row.get('current_head', True):
+            return []
+        return {'pending': ['review post'], 'posted': ['follow up']}.get(row['state'], [])
     if row['entry'] == 'question':
         if row['state'] == 'unknown':
             return ['receipt']
@@ -162,16 +201,39 @@ def request_status(service, key):
     return rows[0]['state'] if rows else 'unknown'
 
 
-def connect(app, key, undo):
+def connect(app, key, undo, labels=False):
     from brain_dongle.commands.console import connect_clients
 
     curses.endwin()
     try:
-        result = connect_clients(app.service, SimpleNamespace(id=key, undo=undo))
+        result = connect_clients(app.service, SimpleNamespace(id=key, undo=undo, labels=labels))
         app.notice = 'Connection setup failed.' if result else 'Refresh to check the box.'
         input('Press Enter to return to Boxes.')
     except (EOFError, KeyboardInterrupt, *FAILURES):
         app.notice = 'Check the connector state on the box.'
+    finally:
+        app.screen.refresh()
+
+
+def tools_menu(app, row, action):
+    from .starts import box_action
+
+    curses.endwin()
+    try:
+        if action == 'review post':
+            from .review_menu import post_review
+
+            post_review(app.service, row)
+        elif action == 'pr feedback':
+            from .review_menu import review_menu
+
+            review_menu(app.service, row)
+        else:
+            app.notice = box_action(app.service, row, action)
+            print(app.notice)
+        input('Press Enter to return.')
+    except (KeyboardInterrupt, EOFError, *FAILURES):
+        app.notice = 'Interrupted. Check the current state before retrying.'
     finally:
         app.screen.refresh()
 
@@ -194,6 +256,8 @@ def act(app, action):
                 return
             app.text = draft['text']
             app.recipient = target
+        elif action == 'follow up':
+            app.recipient = row['target']
         elif action == 'give work':
             app.recipient = agent_target(row)
         elif action == 'change draft':
@@ -205,15 +269,23 @@ def act(app, action):
     if app.editing and not valid_text(app.text):
         app.notice = 'Enter nonempty text.'
         return
-    if action in ('give work', 'change draft', 'new job') or action.startswith('hand off '):
+    if action in ('give work', 'change draft', 'new job', 'follow up') or action.startswith('hand off '):
         app.review = app.text
         app.editing = ''
         app.actions = []
         app.scroll = app.seen = 0
         return
     outcome = None
-    if action in ('connect', 'disconnect'):
-        connect(app, key, action == 'disconnect')
+    if row['entry'] == 'review' and action == 'send':
+        uid = uuid4()
+        sent = service.follow_up_review(
+            row['coverage'], row['pr'], row['head'], app.review, actor=OWNER, request_id=uid
+        )
+        outcome = request_status(service, uid) if sent else 'changed'
+    elif action in ('review post', 'start work', 'planner settings', 'private slack', 'pr feedback'):
+        tools_menu(app, row, action)
+    elif action in ('connect', 'connect with labels', 'disconnect'):
+        connect(app, key, action == 'disconnect', action == 'connect with labels')
     elif action == 'track job' or action.startswith('track '):
         target = agent_target(row) if action == 'track job' else row['targets'][int(action.split()[-1]) - 1]
         job = service.track(target=target, goal=app.text)

@@ -68,8 +68,8 @@ def join_clients(row, facts, result):
 
 
 class Connected(Requests):
-    def enable_clients(self, key, *, actor, history=False, questions=False, updates=False):
-        if actor != OWNER or not all(type(flag) is bool for flag in (history, questions, updates)):
+    def enable_clients(self, key, *, actor, history=False, questions=False, updates=False, labels=False):
+        if actor != OWNER or not all(type(flag) is bool for flag in (history, questions, updates, labels)):
             return False
         with self.conn.transaction():
             rows = self.rows(
@@ -85,6 +85,7 @@ class Connected(Requests):
                 'history': history,
                 'questions': questions,
                 'updates': updates,
+                'labels': labels,
                 'connected': True,
             }
             if box['policy'].get('connected') and policy != box['policy']:

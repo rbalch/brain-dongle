@@ -126,7 +126,8 @@ def start(service, key, *, actor, project, goal, request_id, checkout=None, repe
         return {'status': 'invalid'}
     # Hold a session lock, never a database transaction, across SSH. A box may
     # contain aliases or linked worktrees for the same project.
-    if not service.rows('select pg_try_advisory_lock(%s) as ok', (-key,))[0]['ok']:
+    lock = service.rows("select hashtextextended('console_launch'::regclass::oid::text, %s) as key", (key,))[0]['key']
+    if not service.rows('select pg_try_advisory_lock(%s) as ok', (lock,))[0]['ok']:
         return {'status': 'busy'}
     try:
         result = _start(service, key, actor, project, goal, uid, checkout, repeat)
@@ -134,7 +135,7 @@ def start(service, key, *, actor, project, goal, request_id, checkout=None, repe
     except (*FAILURES, OverflowError, RecursionError):
         return {'request_id': str(uid), 'status': 'unknown'}
     finally:
-        service.conn.execute('select pg_advisory_unlock(%s)', (-key,))
+        service.conn.execute('select pg_advisory_unlock(%s)', (lock,))
 
 
 def _start(service, key, actor, project, goal, uid, checkout, repeat):

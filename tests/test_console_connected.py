@@ -303,3 +303,39 @@ def test_phone_setup_calls_out_missing_live_poller(session, monkeypatch, capsys)
     monkeypatch.setattr('builtins.input', lambda prompt: 'approve')
     assert setup_phone(service, cfg, key, 'review') == 0
     assert 'No recent poll' in capsys.readouterr().out
+
+
+def test_private_post_action_requires_separate_scope(session, monkeypatch):
+    from types import SimpleNamespace
+
+    from brain_dongle.commands.console import setup_phone
+    from tests.test_console import PERSONAL
+
+    service, _peer, key, _target = session
+    cfg = SimpleNamespace(slack_channel=PERSONAL['channel'], slack_allowed_users=(PERSONAL['user'],))
+    monkeypatch.setattr('brain_dongle.commands.console.phone_destination', lambda cfg: PERSONAL)
+    monkeypatch.setattr('builtins.input', lambda prompt: 'approve')
+    for mode, enabled in [('review', False), ('posts', True), ('alert', False), ('off', False)]:
+        assert setup_phone(service, cfg, key, mode) == 0
+        policy = service.boxes()[0]['policy']
+        assert policy.get('phone_posts') is enabled
+        assert policy['phone'] == ('review' if enabled else mode)
+
+
+def test_labels_require_explicit_connected_setup(cli_env, monkeypatch, db):
+    from datetime import UTC, datetime
+
+    from brain_dongle import cli
+
+    peer = Connected()
+    peer.response['workspaces'][0]['label'] = 'Payments'
+    monkeypatch.setattr(peer, 'install_clients', lambda *a, **kw: True, raising=False)
+    monkeypatch.setattr('brain_dongle.commands.console.SSHBox', lambda: peer)
+    service = ConsoleService(db, box=peer)
+    key = service.register_box(target=TARGET, policy=POLICY, personal={}, until=datetime.now(UTC) + timedelta(hours=1))
+    service.read_box(key)
+    assert 'Payments' not in str(service.boxes())
+    monkeypatch.setattr('builtins.input', lambda prompt: 'approve')
+    assert cli.main(['console', 'connect', str(key), '--labels']) == 0
+    service.read_box(key)
+    assert service.boxes()[0]['layout']['workspaces'][0]['label'] == 'Payments'
