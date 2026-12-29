@@ -20,7 +20,7 @@ Acme   acme-dev          4 projects                   2 need you
   Docs       Preview     No agent             Terminal open
 ```
 
-## The test that matters
+## Two ways to start
 
 Add Acme and North. Each already has a payments tab. Give Acme's Codex
 a goal from the console. Close the console. Answer its question in Slack.
@@ -28,9 +28,14 @@ Reopen the console and see that **the same Codex session on Acme**
 received the answer and continued. North received nothing. No return
 to Herdr, manual poll, separate watch or clipboard step was necessary.
 
+Now try a box with no open projects. Ryan says “Let's update the catalog
+on acme-dev.” Brain Dongle finds `~/code/catalog`, opens a workspace
+and starts a plan. Ryan can see the same tabs in Herdr. Repeating the
+request after a lost connection creates no duplicate tabs or agents.
+
 ## Where the work runs
 
-- Run the work in the selected company's existing client on its box,
+- Run the work in the selected company's client on its box,
   using its own account, subscription, tools and credentials. This includes
   planning, coding, tests and delegated follow-ups. A company name alone
   cannot prove which account will pay. Verify the client and account on
@@ -119,11 +124,71 @@ North / north-dev / docs
   that agent. Let the agent record the decision in Seshat. Never treat
   an observation as a right to change task state. For a review without
   a connected request, show what needs attention and where to review it.
-- Later, learn repo-specific defaults from layouts Ryan keeps and
-  corrections he makes. Start with Planner, Seshat and Watch as a
-  preference for repos that use that workflow. Apply approved defaults
-  when setting up a project. For this follow-up, reflect the existing
-  layout without creating, clearing or rearranging tabs.
+
+## Start a project from a goal
+
+**Start work** takes a goal in ordinary language from the console or
+the verified owner's approved personal Slack conversation. In Slack,
+require an explicit start action and box. In the console, also accept
+the selected box. Keep starts separate from replies to open questions.
+Discovery, polling, reboot and text from a repo, an agent or another
+Slack user cannot initiate a launch.
+
+1. On the named box, check Herdr first. Match the project against the
+   actual checkout, including the worktree. Use labels as hints only.
+   Reuse a unique match even if Ryan renamed the workspace. Never create
+   a second workspace just because the planner is busy.
+2. Otherwise look for the named project in that box's configured code
+   folder (default `~/code/` on the remote login). Limit lookup to direct
+   children. Verify the resolved directory and repo on the box. Reject
+   traversal, symlink escapes and command fragments. A fuzzy match,
+   conflicting worktrees or several candidates need a choice with paths.
+   If none match, offer to change the folder or pick another project.
+   Never clone, initialize or modify a repo during lookup.
+3. Reuse a healthy Herdr session even if it has unrelated workspaces.
+   Select the approved session before creating anything. After a reboot,
+   start a stopped server only for an approved start when the box allows it.
+   Verify support for unattended startup first. If access fails, report
+   the problem. A missing socket alone does not prove Herdr is stopped.
+   Never recreate every old workspace, replay an old job or restore
+   approval from the previous session.
+4. Check launch rights before any change. In a new workspace, use its
+   first shell for **Work**, then add three tabs in order. Use the
+   verified folder for all four. Preserve focus.
+
+| Tab | On creation | Later |
+| --- | --- | --- |
+| Work | A shell for Ryan | Never use it for automation. |
+| Planner | Start the configured client in read-only mode | Bring the plan and questions to Inbox and permitted Slack. |
+| Seshat | Reserve the tab | Start an agent to coordinate implementation only when needed and approved. |
+| Watch | Show `seshat watch` where available and authorized | Otherwise show why progress is unavailable. No extra agent. |
+
+5. In an existing workspace, add only the roles this task needs. Keep
+   custom layouts. A verified Orchestrator can serve the Seshat role.
+   Never rename tabs or assume a tab's duties from its name. Respect
+   the repo's own workflow if it does not use Seshat.
+6. **Keep the current client.** If the right role already runs Claude
+   Code and Ryan configured Codex, leave Claude running. Route a request
+   only to the verified, available agent. If busy, blocked or uncertain,
+   report its state without interrupting it or launching a substitute.
+   Only for a vacant role, check Ryan's saved repo override, then his
+   box default. Let Ryan set these in Boxes. Ignore repo-supplied settings.
+   Never guess from installed programs or fall back to another client.
+   Explain a missing setting, unavailable client or account mismatch.
+7. Show the resolved destination and action. An explicit goal with one
+   clear match and approved launch rights starts planning right away.
+   Bind the request to the company, box, checkout and role. Verify the
+   live client, account and read-only mode before delivering the goal.
+   Leave an incompatible client alone and explain why. Pass the goal
+   as data, never as shell input or client launch arguments. Require Ryan's
+   go-ahead and the repo's normal approvals before implementation.
+
+Recheck rights and the live layout before each change. Keep a request ID and the
+created workspace, tab and session IDs. Serialize starts for one checkout.
+After a timeout, reconcile the actual state and finish missing steps only.
+Never send the goal again without proof it did not arrive. Stop on an
+unexpected occupant. Report partial setup and leave existing work intact.
+Learning layouts from past projects can come later.
 
 ## Turn on PR feedback where Ryan wants it
 
@@ -166,8 +231,9 @@ action before Ryan approves. A quick answer applies to a question only.
 
 From any available agent choose **Give work**, enter the goal and
 review the exact destination and text before sending. Use the current
-session without starting another. No saved job required. Confirm receipt
-and show later progress separately. Keep **Track job** optional.
+session. Use **Start work** to create a workspace and launch agents.
+Confirm receipt and show later progress separately. Keep **Track job**
+optional.
 
 ### Review feedback without reconnecting
 
@@ -290,8 +356,8 @@ resolution or expiry. Show when a Slack copy can outlive the local one.
 ## Discovery and direct access
 
 - Read existing Herdr sessions with the fixed Python helper over SSH.
-  Use `herdr api snapshot` where available. Never scan the filesystem,
-  read pane contents or start a server to discover sessions. No GitHub
+  Use `herdr api snapshot` where available. During discovery never scan
+  for repos, read pane contents or start a server. No GitHub
   login needed. Show agents without Git or session IDs, including two
   sharing a checkout. Derive checkout, branch and HEAD from the foreground
   folder or pane when possible. A changed commit updates the display.
@@ -345,7 +411,11 @@ Run `seshat feature verify console-roster --json` in the Nix shell.
 The [examples](acceptance.py) use disposable PostgreSQL. They replace
 SSH resolution, host verification and roster reads, exercise the remote
 helper with fake Herdr and Git, and drive the shared service with a fake
-receiver. Keep comparisons separate from `make check`.
+receiver. The `plan_start` examples exercise project selection before
+any action. The caller supplies verified workspaces, a lookup limited
+to the box's code folder and a way to read Ryan's default client. Only
+a matching unfinished start may supply pending tabs. Keep comparisons
+separate from `make check`.
 
 First extend `make demo-console` with the two screens above. Keep
 `make demo` working. Try 80×24 and 48×22. Then test these cases with
@@ -354,6 +424,14 @@ fake services and disposable profiles before private use.
 - Decline and repeat setup. Change the alias, key, login and billing
   account separately. Test one mixed login, no Git and an old watch.
   Check that no work reaches another company, account or central model.
+- Run Start work against an empty session and a custom workspace. Check
+  the exact tab order, untouched Work shell and one planning prompt.
+  Try a busy planner, a renamed Orchestrator, missing config, missing
+  Seshat and a stopped server. Reject an escaping path and a forged Slack
+  request. Interrupt after each step, including before the caller saves
+  a new ID. Retry and race two starts. Try a client with write access
+  that cannot enforce read-only planning.
+  Confirm one workspace, one planner and no code changes before approval.
 - Move Planner, rename Watch and open another tab. Check that Watch
   stays visible without counting as an agent. Try a named session,
   unavailable Seshat, two worktrees and another project without Seshat.

@@ -264,6 +264,46 @@ def exercise_cli():
             cluster.close()
 
 
+def workspace_checks():
+    """Exercise the launch plan before it can touch Herdr or send a goal."""
+    from brain_dongle import console
+
+    if not hasattr(console, 'plan_start'):
+        return {}
+    repo = '/demo/code/catalog'
+    session = '0bd146c0-4d14-4872-8c11-5cc92a3db657'
+    workspace = {'id': 'w7', 'label': 'Store', 'checkout': repo, 'tabs': ['Work', 'Orchestrator']}
+    planner = {'agent': 'Claude', 'session': session, 'state': 'idle', 'mode': 'plan'}
+
+    def plan(*workspaces, paths=(repo,), client='Codex'):
+        calls = []
+
+        def lookup(project):
+            calls.append(['lookup', project])
+            return list(paths)
+
+        def default_client():
+            calls.append(['default'])
+            return client
+
+        result = console.plan_start(
+            project='catalog', workspaces=list(workspaces), lookup=lookup, default_client=default_client
+        )
+        return {**result, 'calls': calls}
+
+    running = workspace | {'tabs': [*workspace['tabs'], 'Planner'], 'planner': planner}
+    return {
+        'fresh': plan(),
+        'custom': plan(workspace),
+        'reuse': plan(running),
+        'busy': plan(running | {'planner': planner | {'state': 'working'}}),
+        'retry': plan(running | {'tabs': ['Work', 'Planner'], 'pending_tabs': ['Seshat', 'Watch']}),
+        'ambiguous': plan(workspace, workspace | {'id': 'w8', 'checkout': '/demo/other/catalog'}),
+        'no_default': plan(client=None),
+        'missing': plan(paths=()),
+    }
+
+
 def snapshot():
     from brain_dongle.console import remote
 
@@ -326,6 +366,7 @@ def snapshot():
         patch.object(remote.pwd, 'getpwuid', return_value=type('User', (), {'pw_name': 'worker'})),
         patch.object(subprocess, 'Popen', side_effect=AssertionError('unexpected process')),
     ):
+        data['workspace'] = workspace_checks()
         data['first'] = read()
         rows.pop(1)
         rows[0] = rows[0] | {'pane_id': 'w2:p1', 'workspace_id': 'w2', 'tab_id': 'w2:t1'}
@@ -356,6 +397,67 @@ class Acceptance(unittest.TestCase):
     def observed(self, field):
         self.assertIn(field, self.data, 'The console has no box registration for connected agents')
         return self.data[field]
+
+    def start(self, case):
+        plans = self.data['workspace']
+        if case not in plans:
+            self.fail('The console cannot plan a workspace from a project goal')
+        return plans[case]
+
+    def test_new_workspace_plans_with_the_configured_client(self):
+        plan = self.start('fresh')
+        self.assertEqual(plan['calls'], [['lookup', 'catalog'], ['default']])
+        self.assertEqual(plan['checkout'], '/demo/code/catalog')
+        self.assertEqual(plan['add_tabs'], ['Work', 'Planner', 'Seshat', 'Watch'])
+        self.assertEqual(plan['launch'], {'role': 'Planner', 'client': 'Codex', 'mode': 'plan'})
+
+    def test_existing_planner_precedes_folder_lookup_and_default(self):
+        plan = self.start('reuse')
+        self.assertEqual(plan['calls'], [])
+        self.assertEqual(plan['session'], '0bd146c0-4d14-4872-8c11-5cc92a3db657')
+        self.assertEqual(plan['add_tabs'], [])
+        self.assertIsNone(plan['launch'])
+
+    def test_custom_workspace_needs_only_a_planner(self):
+        plan = self.start('custom')
+        self.assertEqual(plan['calls'], [['default']])
+        self.assertEqual(plan['workspace'], 'w7')
+        self.assertEqual(plan['add_tabs'], ['Planner'])
+        self.assertEqual(plan['launch']['client'], 'Codex')
+
+    def test_partial_setup_does_not_duplicate_tabs(self):
+        plan = self.start('retry')
+        self.assertEqual(plan['session'], '0bd146c0-4d14-4872-8c11-5cc92a3db657')
+        self.assertEqual(plan['calls'], [])
+        self.assertIsNone(plan['launch'])
+        self.assertEqual(plan['workspace'], 'w7')
+        self.assertEqual(plan['add_tabs'], ['Seshat', 'Watch'])
+
+    def test_busy_planner_stays_in_place(self):
+        plan = self.start('busy')
+        self.assertEqual(plan['status'], 'busy')
+        self.assertEqual(plan['calls'], [])
+        self.assertEqual(plan['add_tabs'], [])
+        self.assertIsNone(plan['launch'])
+
+    def test_ambiguous_workspace_needs_a_choice(self):
+        plan = self.start('ambiguous')
+        self.assertEqual(plan['status'], 'choose')
+        self.assertEqual(plan['calls'], [])
+        self.assertEqual(plan['add_tabs'], [])
+        self.assertIsNone(plan['launch'])
+
+    def test_no_config_does_not_guess_a_client(self):
+        plan = self.start('no_default')
+        self.assertEqual(plan['status'], 'configure')
+        self.assertIsNone(plan['launch'])
+
+    def test_missing_repo_does_not_launch(self):
+        plan = self.start('missing')
+        self.assertEqual(plan['calls'], [['lookup', 'catalog']])
+        self.assertEqual(plan['status'], 'missing')
+        self.assertEqual(plan['add_tabs'], [])
+        self.assertIsNone(plan['launch'])
 
     def test_assign_to_existing_codex_without_tracking(self):
         self.assertEqual(
