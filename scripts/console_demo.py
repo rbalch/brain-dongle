@@ -191,6 +191,242 @@ def sessions(item):
     return [main, *ROSTERS.get(item.host, ())]
 
 
+class Projects:
+    """One shared set of examples for the console and the phone."""
+
+    def __init__(self):
+        self.selected = 0
+        self.feedback = 'Please test two retries after a timeout.'
+        self.revision = 1
+        self.stage = 'Proposed feedback'
+        self.goal = ''
+        self.show_work = False
+        self.answer = False
+        self.rollout = False
+        self.catalog = ''
+        self.draft = ''
+        self.composing = ''
+
+    @property
+    def pending(self):
+        return self.stage in ('Proposed feedback', 'Approve post')
+
+    @property
+    def waiting(self):
+        return bool(self.goal and not self.answer)
+
+    def rows(self):
+        return [
+            ('Payments', self.stage, 'PR #42'),
+            ('Web', 'Working' if self.rollout else 'Waiting', 'Rollout date'),
+            ('Reports', 'Working', '3 of 5 tasks complete'),
+            ('Docs', 'No agent', 'Preview open'),
+            ('Payments', 'Idle', 'No assignment'),
+            ('Catalog', 'Planning', 'Read-only') if self.catalog else ('Empty box', 'No projects', 'Start work'),
+        ]
+
+    def list_view(self, app, h):
+        ink = app.ink
+        app.box(2, h - 4, 'PROJECTS', '↑↓ Move   Enter Open')
+        count = self.pending + self.waiting + (not self.rollout)
+        groups = {
+            0: f'Acme   acme-dev   4 projects   {count} need you',
+            4: 'North   north-dev   1 project',
+            5: 'Acme   acme-new   ' + ('1 project' if self.catalog else '0 projects'),
+        }
+        y = 2
+        for n, (repo, status, task) in enumerate(self.rows()):
+            if n in groups:
+                y += 2
+                app.put(y, 2, groups[n], ink.accent | B, app.width - 3)
+            y += 1
+            active = n == self.selected
+            style = ink.choice if active else ink.panel
+            app.put(y, 1, ('▸ ' if active else '  ').ljust(app.width - 2), style)
+            app.put(y, 3, repo, style | B)
+            app.put(y, 14, status, style if active else app.status_ink(status))
+            if app.width >= 60:
+                app.put(y, 35, task, style, app.width - 38)
+            if not n and self.goal:
+                y += 1
+                app.put(y, 4, 'Codex c129  ·  ' + ('Waiting for answer' if self.waiting else 'Working'), ink.warning)
+        app.put(h - 2, 0, '↑↓ Select   Enter Open   p Watch demo', ink.key)
+        app.put(h - 1, 0, '0 Reset   ? Help   q Quit', ink.key)
+
+    def content(self):
+        """Return the exact target, details and actions for this screen."""
+        if self.selected == 1:
+            return (
+                'Acme/web · acme-dev',
+                [
+                    'Planner   Claude 2cdd   main',
+                    'To Claude 2cdd',
+                    'Choose a rollout date.',
+                    'Answer received. Working.' if self.rollout else 'First reply answers this question.',
+                ],
+                '' if self.rollout else 'r Reply',
+            )
+        if self.selected == 2:
+            return (
+                'Acme/reports · acme-dev',
+                [
+                    'Planner   Claude 36af   Idle',
+                    'Seshat    Codex 326a    Working',
+                    'Watch     3 of 5 tasks complete',
+                    'One task in review. Check the CSV tests.',
+                ],
+                '',
+            )
+        if self.selected == 3:
+            return 'Acme/docs · acme-dev', ['Preview   Terminal open', 'No agent'], ''
+        if self.selected == 4:
+            return 'North/payments · north-dev', ['Planner   Codex 5b02   Idle', 'No assignment'], ''
+        if self.selected == 5:
+            title = 'Acme · acme-new'
+            if self.catalog:
+                return (
+                    title,
+                    [
+                        'Work     Your shell',
+                        'Planner  Codex d712   read-only',
+                        'Seshat   Reserved',
+                        'Watch    Waiting for tasks',
+                        '~/code/catalog  ·  main',
+                        'Goal received once',
+                        self.catalog,
+                    ],
+                    '',
+                )
+            lines = [
+                'Start work   ·   No open projects',
+                'Found ~/code/catalog  ·  main',
+                'To Codex  ·  Acme account',
+                'Open a read-only plan.',
+            ]
+            return title, [*lines, self.draft], 'y Start plan   n Cancel' if self.draft else 'g Start work'
+        title = 'Acme/payments #42 · acme-dev'
+        if self.draft or self.show_work:
+            lines = ['Seshat   Codex c129   fix/retry', 'To Codex c129  ·  Acme account']
+            if self.draft:
+                return title, [*lines, 'Give work', self.draft], 'y Send   n Cancel'
+            lines += ['Goal received', self.goal]
+            if self.waiting:
+                return (
+                    title,
+                    [*lines, 'Reuse the payments table?', 'First reply answers this question.'],
+                    'r Reply  v View feedback',
+                )
+            return (
+                title,
+                [*lines, 'Answer received by Codex c129.', 'Working  ·  Checking retry limits'],
+                'v View feedback',
+            )
+        lines = [
+            'Planner   Claude 8a71   fix/retry',
+            'Seshat    Codex c129    ' + ('Waiting' if self.waiting else 'Working' if self.goal else 'Idle'),
+            'Watch     3 of 5 tasks complete',
+            'To Claude 8a71',
+            f'{self.stage}  ·  v{self.revision}',
+        ]
+        keys = ''
+        if self.stage == 'Proposed feedback':
+            keys = 'y Yes  n No  e Suggest changes'
+        elif self.stage == 'Approve post':
+            lines.append('Post to github.com/Acme/payments #42')
+            keys = 'a Approve post  n Cancel'
+        elif self.stage == 'Feedback posted':
+            keys = 'f Follow up'
+        if self.stage in ('Feedback posted', 'Follow-up received'):
+            lines.append('GitHub review receipt 301')
+        else:
+            lines.append('Nothing posted yet.')
+        lines.append(self.feedback)
+        if self.goal:
+            keys += '  v Work'
+        elif self.stage != 'Approve post':
+            keys += '  g Give work'
+        return title, lines, keys
+
+    def save(self, text):
+        if self.composing == 'Suggest changes':
+            self.feedback += '\n' + text
+            self.revision += 1
+        elif self.composing == 'Follow up':
+            self.stage = 'Follow-up received'
+        elif self.composing == 'Reply':
+            if self.selected == 1:
+                self.rollout = True
+            else:
+                self.answer = True
+        else:
+            self.draft = text
+        self.composing = ''
+
+    def key(self, app, k):
+        if k == '?' or (k == '\x1b' and app.help):
+            app.help = not app.help
+        elif k in (c.KEY_UP, c.KEY_DOWN, 'j', 'k'):
+            step = 1 if k in (c.KEY_DOWN, 'j') else -1
+            if app.focus or app.help:
+                app.scroll = max(0, min(app.limit, app.scroll + step))
+            else:
+                self.selected = (self.selected + step) % len(self.rows())
+            return
+        elif app.help:
+            return
+        elif k == '\x1b' and app.slack:
+            app.slack = False
+        elif k == '\x1b' and app.focus:
+            app.focus = False
+            self.draft = ''
+        elif not app.focus:
+            if k in ENTER:
+                app.focus = True
+            elif k in (c.KEY_HOME, c.KEY_END):
+                self.selected = 0 if k == c.KEY_HOME else len(self.rows()) - 1
+            elif k in ('p', '\x1b', '1', '2', '3', c.KEY_RIGHT, c.KEY_LEFT):
+                app.projects = None
+                app.switch({'1': 0, '2': 1, '3': 2, c.KEY_RIGHT: 2, c.KEY_LEFT: 0}.get(k, 0))
+        elif k == 's':
+            app.slack = not app.slack
+        elif app.scroll < app.limit:
+            return
+        elif self.draft:
+            if k == 'y':
+                if self.selected == 5:
+                    self.catalog = self.draft
+                else:
+                    self.goal = self.draft
+                    self.show_work = True
+            if k in ('n', 'y'):
+                self.draft = ''
+        elif not self.selected and self.goal and k == 'v':
+            self.show_work = not self.show_work
+        elif k == 'r' and (
+            (self.selected == 1 and not self.rollout) or (not self.selected and self.show_work and self.waiting)
+        ):
+            self.composing = 'Reply'
+        elif self.selected == 5 and not self.catalog and k == 'g':
+            self.composing = 'Start work'
+        elif not self.selected and not self.show_work:
+            if k == 'g' and not self.goal and self.stage != 'Approve post':
+                self.composing = 'Give work'
+            elif self.stage == 'Proposed feedback' and k == 'e':
+                self.composing = 'Suggest changes'
+            elif self.stage == 'Proposed feedback' and k == 'y':
+                self.stage = 'Approve post'
+            elif self.pending and k == 'n':
+                self.stage = 'Rejected'
+            elif self.stage == 'Approve post' and k == 'a':
+                self.stage = 'Feedback posted'
+            elif self.stage == 'Feedback posted' and k == 'f':
+                self.composing = 'Follow up'
+        if self.composing:
+            app.edit = ''
+            app.cursor = 0
+        app.scroll = 0
+
+
 class Console:
     def __init__(self, screen):
         self.screen = screen
@@ -200,6 +436,8 @@ class Console:
         self.reset()
 
     def reset(self):
+        self.projects = None
+        self.roster_demo = Projects()
         self.items = examples()
         self.messages = {(n, 0): item for n, item in enumerate(self.items)}
         by_agent = {
@@ -265,7 +503,7 @@ class Console:
             self.put(1, 0, 'Personal Slack   /   #brain-dongle'.center(w), self.tints['Slack'])
             return
         self.put(0, 0, '◢  BRAIN DONGLE', ink.key | B)
-        if w >= 68:
+        if w >= 68 and not self.projects:
             count = sum(i.state == 'Review' for i in self.messages.values())
             summary = f'{count} to review   ·   1 offline'
             if self.page == 1:
@@ -324,9 +562,9 @@ class Console:
         toggle = 'c Expanded' if self.compact else 'c Compact'
         self.put(h - 2, 0, '↑↓ Move   Enter Open   ' + toggle, ink.key | B)
         self.put(h - 2, w - 8, '[ ] Page', ink.key)
-        self.put(h - 1, 0, '←→ Tabs  s Phone preview', ink.key)
-        if w >= 60:
-            self.put(h - 1, 27, 'i Icons  0 Reset', ink.key)
+        self.put(h - 1, 0, 'p Projects   s Phone preview', ink.key)
+        if w >= 61:
+            self.put(h - 1, 30, 'i Icons  0 Reset', ink.key)
         self.put(h - 1, w - 14, '? Help  q Quit', ink.key | B)
 
     def status_ink(self, state):
@@ -529,6 +767,8 @@ class Console:
     def overview(self, y, h):
         if self.page == 1:
             self.live_counts(2)
+            if self.width >= 49:
+                self.put(2, self.width - 10, 'p Projects', self.ink.key)
             if self.focus:
                 self.agent_detail(3, h - 4)
             else:
@@ -595,8 +835,28 @@ class Console:
         i = self.item
         ink = self.ink
         reply = i.slack_reply
+        if self.projects:
+            if self.help:
+                return 'PROJECT HELP', [
+                    ('↑↓ Select a project. Enter opens it.', ink.accent),
+                    ('Payments · Give work to Codex, then press s and r to reply from personal Slack.', ink.panel),
+                    ('e Suggest changes to Claude. Yes accepts a proposal. Only a posts the exact review.', ink.panel),
+                    ('Start work · Select acme-new to plan a catalog update in a new workspace.', ink.panel),
+                    ('Esc returns. Press p from Projects to leave these examples. Nothing sends.', ink.panel),
+                ]
+            title, contents, self.project_keys = self.projects.content()
+            lines = [(line, ink.panel) for line in contents]
+            if self.projects.composing == 'Give work':
+                lines = [('To Codex c129  ·  Acme account', ink.panel), ('~/code/payments  ·  fix/retry', ink.panel)]
+            for n, (line, _) in enumerate(lines[:4]):
+                if line.startswith(('To Claude ', 'To Codex ')):
+                    lines[n] = (line, self.tints[line.split()[1]])
+            if self.edit is not None:
+                lines.extend([(self.projects.composing, ink.accent), ('', ink.panel)])
+            return title, lines
         if self.help and self.page:
             return 'AGENTS AND BOXES', [
+                ('p   Projects   ·   Give work or start a plan', ink.accent | B),
                 ('2   Agents   ·   Waiting first', ink.accent | B),
                 ('[ Previous page    ] Next page. Home and End jump to the first and last agent.', ink.panel),
                 ('One row per live session. Select it to see its repo, PR, branch and current task.', ink.panel),
@@ -610,6 +870,7 @@ class Console:
             ]
         if self.help:
             return 'KEY GUIDE', [
+                ('p   Projects   ·   Give work or start a plan', ink.accent | B),
                 ('←→ or 1-3   Switch tabs', ink.accent | B),
                 ('Keep the same company selected across views. Use ↑↓ to change rows.', ink.panel),
                 ('c   Compact or expanded inbox', ink.accent | B),
@@ -687,7 +948,11 @@ class Console:
         text = self.edit
         n = self.cursor
         if k == '\x1b' or (k in ENTER and text.strip()):
-            if k in ENTER and self.item.task != text.strip():
+            if self.projects:
+                if k in ENTER:
+                    self.projects.save(text.strip())
+                self.projects.composing = ''
+            elif k in ENTER and self.item.task != text.strip():
                 self.item.task = text.strip()
                 self.item.revision += 1
             self.edit = None
@@ -719,7 +984,7 @@ class Console:
     def detail(self, y, h):
         ink = self.ink
         title, parts = self.body(h - 2)
-        state = '' if self.help or self.slack else self.item.state
+        state = '' if self.help or self.slack or self.projects else self.item.state
         self.box(y, h, title, state)
         lines = [(row.text, style) for text, style in parts for row in wrapped(text, self.width - 6)]
         caret = None
@@ -790,6 +1055,30 @@ class Console:
             self.screen.addstr(n, 0, ' ' * (w - 1), ink.base)
         self.header()
         y = 3 if h >= 26 else 2
+        if self.projects:
+            if self.focus or self.help:
+                self.detail(2, h - 5)
+                actions = self.project_keys if not self.help else '↑↓ Scroll'
+                if self.edit is not None:
+                    actions = (
+                        'Enter Send   Esc Cancel'
+                        if self.projects.composing in ('Suggest changes', 'Reply', 'Follow up')
+                        else 'Enter Review   Esc Cancel'
+                    )
+                elif self.scroll < self.limit:
+                    actions = '↓ Scroll to review the rest'
+                self.put(h - 3, 0, actions, ink.key | B)
+                if self.edit is not None:
+                    self.put(h - 2, 0, f'←→ ↑↓ Cursor   {cells(self.edit)}/360 cells', ink.key)
+                    self.put(h - 1, 0, 'Esc Cancel', ink.key)
+                else:
+                    if not self.help:
+                        self.put(h - 2, 0, 's Console' if self.slack else 's Phone preview', ink.key)
+                    self.put(h - 1, 0, 'Esc Back    ? Help    q Quit', ink.key)
+            else:
+                self.projects.list_view(self, h)
+            self.screen.refresh()
+            return
         if self.page and not self.help:
             self.overview(y, h)
             self.screen.refresh()
@@ -848,6 +1137,16 @@ class Console:
             return k != 'q'
         if self.edit is not None:
             self.edit_key(k)
+            return True
+        if self.projects:
+            if k == '0':
+                self.reset()
+            elif k != 'q':
+                self.projects.key(self, k)
+            return k != 'q'
+        if k == 'p' and not (self.help or self.slack or self.focus):
+            self.projects = self.roster_demo
+            self.switch(1)
             return True
         if k == '[':
             k = c.KEY_PPAGE
