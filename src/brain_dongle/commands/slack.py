@@ -53,7 +53,7 @@ def serve(args: argparse.Namespace) -> int:
     try:
         app = slackbot.build_app(cfg, found.slack_bot_token)
         print('connected', file=sys.stderr, flush=True)
-        handler = SocketModeHandler(app, found.slack_app_token)
+        handler = SocketModeHandler(app, found.slack_app_token, slack.PRIVATE_LOGGER)
         with worker.running(cfg, handler.client):
             handler.start()
     except (BoltError, *slack.FAILURES) as exc:

@@ -69,12 +69,15 @@ def test_unknown_user_and_channel_get_none(cfg: config.Config) -> None:
     assert not calls
 
 
-def test_status_failure_names_only_the_type(cfg: config.Config) -> None:
+def test_status_failure_names_only_the_type(cfg: config.Config, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level('DEBUG')
+
     def boom() -> list[str]:
         raise psycopg.OperationalError('secret detail')
 
     reply = slackbot.reply_for(cfg, CHANNEL, USER, f'<@{BOT}> status', boom)
     assert reply == 'status failed: OperationalError'
+    assert 'secret detail' not in caplog.text
     assert 'secret detail' not in (reply or '')
 
 
@@ -240,3 +243,57 @@ def test_serve_start_failure_reports_only_the_code(
     finally:
         f.close()
     assert capsys.readouterr().err == 'connected\nbdongle slack: invalid_auth\n'
+
+
+def test_private_socket_frames_and_failures_stay_out_of_debug_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeSlack, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level('DEBUG')
+    serve_env(tmp_path, monkeypatch, BOTH, GOOD_CFG)
+    monkeypatch.setenv('BDONGLE_SLACK_API_URL', fake.url)
+    frames: list[str] = []
+
+    def start(self: SocketModeHandler) -> None:
+        try:
+            monkeypatch.setattr(self.client, 'enqueue_message', frames.append)
+            self.client._on_message('{"private":"synthetic frame"}')
+            self.client._on_error(RuntimeError('synthetic socket failure'))
+        finally:
+            self.client.close()
+
+    monkeypatch.setattr(SocketModeHandler, 'start', start)
+    assert cli.main(['slack', 'serve']) == 0
+    assert frames == ['{"private":"synthetic frame"}']
+    assert 'synthetic frame' not in caplog.text
+    assert 'synthetic socket failure' not in caplog.text
+
+
+def test_private_events_and_errors_stay_out_of_debug_logs(
+    cfg: config.Config, monkeypatch: pytest.MonkeyPatch, fake: FakeSlack, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level('DEBUG')
+    app = slackbot.build_app(cfg, 'xoxb-synthetic', verify=False)
+    seen: list[str] = []
+
+    def fail(cfg: config.Config, request: BoltRequest) -> None:
+        seen.append(request.body['event']['text'])
+        raise RuntimeError('synthetic listener detail')
+
+    monkeypatch.setattr(slackbot.phone, 'receive', fail)
+    body = event_body('synthetic private message')
+    body['event']['type'] = 'message'
+    app.dispatch(BoltRequest(body=body, mode='socket_mode'))
+    assert seen == ['synthetic private message']
+    assert 'synthetic private message' not in caplog.text
+    assert 'synthetic listener detail' not in caplog.text
+    assert 'Slack event failed' in caplog.messages
+
+
+def test_private_web_api_calls_stay_out_of_debug_logs(
+    cfg: config.Config, fake: FakeSlack, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level('DEBUG')
+    app = slackbot.build_app(cfg, 'xoxb-synthetic', verify=False)
+    app.client.chat_postMessage(channel=CHANNEL, text='synthetic private answer')
+    assert posts(fake)[0]['text'] == 'synthetic private answer'
+    assert 'synthetic private answer' not in caplog.text

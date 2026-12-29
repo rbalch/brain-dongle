@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "private-console-logs",
+  "occurrence": "socket-frame",
+  "evidence": "The Socket Mode adapter could log private event frames before filtering.",
+  "correction": "Silence the transport and handle failures without logging event bodies.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "c93fc5bf24f746a394731015959aa6ae"
+}
