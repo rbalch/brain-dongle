@@ -16,14 +16,19 @@ def workflow(name):
     return yaml.safe_load((ROOT / '.github/workflows' / name).read_text())
 
 
-def test_workflow_builds_before_publication():
+def test_ci_runs_make_check_only_on_pull_requests():
     ci = workflow('ci.yml')
+    assert ci[True] == {'pull_request': None}
+    assert 'nix' not in ci['jobs']
+    steps = ci['jobs']['gate']['steps']
+    assert sum(step.get('run', '').startswith('make check') for step in steps) == 1
+
+
+def test_workflow_builds_before_publication():
     release = workflow('release.yml')
-    assert set(ci[True]) == {'pull_request', 'push'}
     assert set(release[True]) == {'pull_request', 'push'}
     assert release[True]['pull_request']['branches'] == ['main']
     assert release[True]['push']['branches'] == ['main']
-    assert 'gate' in ci['jobs'] and 'nix' not in ci['jobs']
     assert release['permissions']['contents'] == 'read'
     jobs = release['jobs']
     build = jobs['build']
@@ -291,9 +296,7 @@ def test_exact_second_tag_calls(publication):
 
 
 def test_exact_workflow_guards():
-    ci = workflow('ci.yml')
     release = workflow('release.yml')
-    assert ci[True]['push']['branches'] == ['main', 'develop']
     build = release['jobs']['build']
     assert all(not step.get('continue-on-error', False) for step in build['steps'])
     publish = release['jobs']['publish']
