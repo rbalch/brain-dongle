@@ -289,3 +289,17 @@ def test_manual_login_follows_connected_agent_only(session, monkeypatch):
     peer.client.update(connection=str(uuid4()))
     assert not service.open_agent(key, target)
     login.assert_called_once()
+
+
+def test_phone_setup_calls_out_missing_live_poller(session, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from brain_dongle.commands.console import setup_phone
+    from tests.test_console import PERSONAL
+
+    service, _peer, key, _target = session
+    cfg = SimpleNamespace(slack_channel=PERSONAL['channel'], slack_allowed_users=(PERSONAL['user'],))
+    monkeypatch.setattr('brain_dongle.commands.console.phone_destination', lambda cfg: PERSONAL)
+    monkeypatch.setattr('builtins.input', lambda prompt: 'approve')
+    assert setup_phone(service, cfg, key, 'review') == 0
+    assert 'No recent poll' in capsys.readouterr().out

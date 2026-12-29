@@ -33,3 +33,22 @@ client, the poller and the running Socket Mode bot with a synthetic
 question. Check one answer from the owner, an expired thread, a second
 reply and a missing receipt. The app token alone cannot prove the bot
 is running.
+
+## Turn on delivery
+
+Run `bdongle slack serve` on Brain Dongle under the account that can
+reach the approved SSH logins. If the NixOS Slack service already runs
+this command, use that instance. Check that it has the updated package
+and can read the same SSH settings as the console.
+
+Use the ID from `bdongle console list`. Run `bdongle console phone 1 review`
+to review the destination and allow replies on box 1. Use `alert` for
+a generic alert or `off` to stop forwarding. The worker checks due
+boxes every five seconds. Each box schedules a read every minute.
+The bot polls only connected boxes with an active phone grant for its
+workspace, channel and owner. Existing watch timers stay separate.
+
+Setup and `bdongle console list` report a recent poll only for a
+connected Socket Mode session that finished checking its boxes within
+30 seconds. A sleeping box can make this check fail. Slack event
+subscriptions still need the private reply test above.

@@ -9,6 +9,7 @@ from slack_bolt.error import BoltError
 from slack_sdk.errors import SlackApiError
 
 from brain_dongle import config, secrets, slack, slackbot
+from brain_dongle.console import worker
 
 
 def _fail(message: str) -> int:
@@ -52,7 +53,9 @@ def serve(args: argparse.Namespace) -> int:
     try:
         app = slackbot.build_app(cfg, found.slack_bot_token)
         print('connected', file=sys.stderr, flush=True)
-        SocketModeHandler(app, found.slack_app_token).start()
+        handler = SocketModeHandler(app, found.slack_app_token)
+        with worker.running(cfg, handler.client):
+            handler.start()
     except (BoltError, *slack.FAILURES) as exc:
         # Bolt's own error text holds the auth.test response; report only the code or the type.
         cause = exc.__context__ if exc.__context__ is not None else exc

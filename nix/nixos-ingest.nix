@@ -493,6 +493,7 @@ in
     (lib.mkIf (cfg.secretsFile != null && cfg.slackChannel != null && cfg.slackAllowedUsers != [ ]) {
       systemd.services.bdongle-slack = {
         description = "braindongle Slack bot (Socket Mode)";
+        path = [ pkgs.openssh ];
         wantedBy = [ "multi-user.target" ];
         after = [ "postgresql.service" "network-online.target" ];
         wants = [ "postgresql.service" "network-online.target" ];

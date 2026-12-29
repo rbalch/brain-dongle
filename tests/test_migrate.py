@@ -453,6 +453,7 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     'console_coverage': ('id',),
     'console_review': ('coverage', 'pr', 'head'),
     'console_review_event': ('coverage', 'event'),
+    'console_worker': ('workspace', 'channel', 'owner'),
     'console_item': ('id',),
     'console_revision': ('item', 'revision'),
     'console_attempt': ('request_id',),

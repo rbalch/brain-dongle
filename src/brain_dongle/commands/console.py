@@ -121,13 +121,25 @@ def show_box(row):
         print(REASONS.get(row['reason'], 'No current roster.'))
         return
     print(f'{len(row["roster"])} agents')
+    if row['policy'].get('connected'):
+        print(WARNING)
+        print('Slack', row['policy']['phone'])
     for agent in row['roster']:
         print('  ', *(agent[k] for k in ('agent', 'state', 'herdr_session', 'workspace_id', 'tab_id', 'pane_id')))
+        if agent.get('connection'):
+            print(
+                '    Connected',
+                agent['mode'],
+                'Can answer' if agent['can_answer'] else 'Questions off',
+                'Can take work' if agent['can_assign'] and agent['state'] == 'idle' else 'Busy',
+            )
         if agent.get('worktree'):
             print('    ', agent['worktree'], agent.get('branch', ''), agent.get('head', ''))
     for tab in row['layout'].get('tabs', []):
         print('  Tab', tab['workspace_id'], tab['tab_id'], tab.get('label', ''))
     for pane in row['layout'].get('panes', []):
+        if 'update' in pane:
+            print('  Update', pane['pane_id'], json.dumps(pane['update']))
         if 'progress' in pane:
             print('  Seshat', pane['pane_id'], json.dumps(pane['progress']))
 
@@ -284,7 +296,8 @@ def setup_phone(service, cfg, key, mode):
             )
         else:
             print('Send alerts without details or controls.')
-        print('Check bot access now. Verify the poller and Socket Mode separately before relying on replies.')
+        print(f'The Slack bot checks this box over SSH every {INTERVAL}s even with the console closed.')
+        print(WARNING)
         if input('Type approve to continue > ') != 'approve':
             return 0
         personal = phone_destination(cfg)
@@ -292,13 +305,29 @@ def setup_phone(service, cfg, key, mode):
             print('Could not verify the private channel, members or scopes.', file=sys.stderr)
             return 1
     policy = row['policy'] | {'phone': mode, 'archive': mode == 'review', 'audience': mode == 'review'}
-    return int(
-        not service.conn.execute(
+    with service.conn.transaction():
+        changed = service.conn.execute(
             """update console_box set policy=%s,personal=%s,generation=generation+1
-        where id=%s and generation=%s and expires>%s""",
+            where id=%s and generation=%s and expires>%s and state='active'""",
             (Jsonb(policy), Jsonb(personal), key, row['generation'], service.now()),
-        ).rowcount
-    )
+        )
+        if not changed.rowcount:
+            print('Box changed during setup. Check console list.', file=sys.stderr)
+            return 1
+        if row['personal'] != personal or row['policy']['phone'] != mode:
+            service.conn.execute(
+                """update console_request set prompt=null,phone_bot=null,phone_state=null
+                where box=%s and state='pending'""",
+                (key,),
+            )
+    if personal:
+        from brain_dongle.console.worker import ready
+
+        if ready(service, cfg, workspace=personal['workspace']):
+            print('Recent bot poll found. Check a synthetic question and reply before relying on delivery.')
+        else:
+            print('No recent poll. Check bdongle slack serve and SSH access before relying on delivery.')
+    return 0
 
 
 def handle(args):
@@ -339,6 +368,14 @@ def handle(args):
                 boxes = service.boxes()
                 for box in boxes:
                     show_box(box)
+                    if box['policy']['phone'] != 'off':
+                        from brain_dongle.console.worker import ready
+
+                        print(
+                            'Recent bot poll'
+                            if ready(service, cfg, workspace=box['personal']['workspace'])
+                            else 'No recent poll'
+                        )
                 watches = service.watches()
                 if not watches and not boxes:
                     print('Use bdongle console setup SSH-NAME or bdongle console setup FILE.')

@@ -286,15 +286,24 @@ def question_blocks(item):
     return result
 
 
-def notify_questions(service, cfg):
+def notify_questions(service, cfg, *, connected_only=False, workspace=None):
+    if connected_only and (not workspace or len(cfg.slack_allowed_users) != 1):
+        return
+    destination = (
+        {'workspace': workspace, 'channel': cfg.slack_channel, 'user': cfg.slack_allowed_users[0]}
+        if connected_only
+        else {}
+    )
     service.purge()
     items = service.rows(
         """select r.*,b.personal from console_request r join console_box b on b.id=r.box
         where r.kind in ('answer','feedback') and r.expires>%s and b.state='active'
         and b.policy->>'phone' in ('alert','review') and b.personal->>'channel'=%s
+        and (not %s or (b.policy @> '{"connected":true}' and b.personal=%s
+            and b.status='ok' and b.due>%s and b.expires>%s))
         and ((r.state='pending' and r.phone_state is null and r.prompt is null)
             or (r.prompt is not null and r.phone_state<>r.state))""",
-        (service.now(), cfg.slack_channel),
+        (service.now(), cfg.slack_channel, connected_only, Jsonb(destination), service.now(), service.now()),
     )
     for previous in items:
         try:
@@ -311,7 +320,12 @@ def notify_questions(service, cfg):
                 if not item or item['phone_state'] or item['prompt']:
                     continue
                 box, _ = service._live(item)
-                if not box or box['personal'] != personal or box['policy']['phone'] == 'off':
+                if (
+                    not box
+                    or box['personal'] != personal
+                    or box['policy']['phone'] == 'off'
+                    or (connected_only and not box['policy'].get('connected'))
+                ):
                     continue
                 content = question_blocks(item) if phone_allowed(box) else None
                 service.conn.execute(
