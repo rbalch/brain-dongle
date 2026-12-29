@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "pin-ssh-login",
+  "occurrence": "client-endpoint",
+  "evidence": "A shared home could expose a connected client to another endpoint with the same login and company.",
+  "correction": "Pin all six identity fields at installation and on each client operation.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "5575d45ccbc54a11ac9ed146fbd9132f"
+}

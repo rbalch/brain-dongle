@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "repeat-client-setup",
+  "occurrence": "start-retry",
+  "evidence": "A new ID after a partial start could bypass the record of earlier work.",
+  "correction": "Reconcile an identical owner goal under the existing lock before sending again.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "7d091e6acf00472a8d1d5e37b0134b95"
+}

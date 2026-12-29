@@ -48,7 +48,7 @@ def app(monkeypatch):
     service.watches.return_value = watches
     service.inbox.return_value = items
     service.detail.side_effect = lambda i: next((r for r in items if r['id'] == i), {})
-    return Console(Mock(), service)
+    return Console(Mock(), service, Mock())
 
 
 def draw(app, width=80, height=24):

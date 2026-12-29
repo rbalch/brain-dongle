@@ -61,6 +61,22 @@ class Store:
         with self.conn.cursor(row_factory=dict_row) as cursor:
             return cursor.execute(sql, params).fetchall()
 
+    def check_login(self, target):
+        """Serialize changes to both registries, including alternate SSH names."""
+        self.conn.execute('lock table console_watch,console_box in share row exclusive mode')
+        self.purge()
+        for row in self.rows(
+            "select settings->'target' as target from console_watch union all select target from console_box"
+        ):
+            old = row['target']
+            same_host = old['host'].lower() == target['host'].lower() and old.get('port', 22) == target.get('port', 22)
+            same_user = old.get('user') == target.get('user')
+            same_key = old['host_id'] == target['host_id']
+            if same_host and not same_key:
+                raise ValueError('conflicting box registration')
+            if same_user and same_key and old['company'] != target['company']:
+                raise ValueError('conflicting box registration')
+
     def add_watch(self, *, target, thread, reads, interval_seconds, until, policy, personal, once=False):
         now = self.now()
         if not (
@@ -81,7 +97,7 @@ class Store:
             'once': once,
         }
         with self.conn.transaction():
-            self.conn.execute('lock table console_watch in share row exclusive mode')
+            self.check_login(target)
             for w in self.watches():
                 old = w['target']
                 if old['company'] == target['company'] and w['policy'] != policy:
@@ -99,6 +115,7 @@ class Store:
 
     def purge(self):
         self.conn.execute('delete from console_watch where expires<=%s', (self.now(),))
+        self.conn.execute('delete from console_box where expires<=%s', (self.now(),))
 
     def watches(self):
         self.purge()
@@ -108,7 +125,9 @@ class Store:
         ]
 
     def revoke(self, company):
-        self.conn.execute('delete from console_watch where company=%s', (company,))
+        with self.conn.transaction():
+            self.conn.execute('delete from console_watch where company=%s', (company,))
+            self.conn.execute('delete from console_box where company=%s', (company,))
 
     def control(self, key, action):
         with self.conn.transaction():

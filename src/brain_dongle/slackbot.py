@@ -36,15 +36,24 @@ def reply_for(cfg: Config, channel: str, user: str, text: str, status_lines: Cal
         return HELP
     try:
         lines = status_lines()
-    except Exception as exc:
-        log.exception('status command failed')
+    except Exception as exc:  # noqa: BLE001 -- report only the type and keep private status details out of logs
+        log.error('status command failed')
         return f'status failed: {type(exc).__name__}'
     body = '\n'.join(lines).replace('```', "'''")
     return f'```\n{body}\n```'
 
 
 def build_app(cfg: Config, bot_token: str, *, verify: bool = True) -> App:
-    app = App(client=slack.client(bot_token), token_verification_enabled=verify, process_before_response=not verify)
+    app = App(
+        client=slack.client(bot_token),
+        logger=slack.PRIVATE_LOGGER,
+        token_verification_enabled=verify,
+        process_before_response=not verify,
+    )
+
+    @app.error
+    def on_error() -> None:
+        log.error('Slack event failed')
 
     def status_lines() -> list[str]:
         with db.connect(cfg.database_url) as conn:
@@ -53,6 +62,10 @@ def build_app(cfg: Config, bot_token: str, *, verify: bool = True) -> App:
     @app.action(re.compile(r'^console_'))
     def on_decision(ack, request):
         ack()
+        phone.receive(cfg, request)
+
+    @app.event('message')
+    def on_message(request) -> None:
         phone.receive(cfg, request)
 
     @app.event('app_mention')

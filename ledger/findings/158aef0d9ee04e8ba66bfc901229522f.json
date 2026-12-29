@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "pin-ssh-login",
+  "occurrence": "loopback-host-auth",
+  "evidence": "An SSH setting could skip host authentication on loopback after enrollment.",
+  "correction": "Force host checks for localhost as well as remote hosts. Recheck the actual key and login.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "158aef0d9ee04e8ba66bfc901229522f"
+}

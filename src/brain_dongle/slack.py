@@ -1,6 +1,7 @@
 """The Slack Web API client. Errors never carry the token or any response text."""
 
 import http.client
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -8,6 +9,10 @@ from typing import Any
 
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError, SlackClientError
+
+# The SDK logs message bodies, socket frames and raw exceptions even before our handlers run.
+PRIVATE_LOGGER = logging.getLogger('brain_dongle.slack.private')
+PRIVATE_LOGGER.disabled = True
 
 TIMEOUT = 10
 ERROR_CODE = re.compile(r'[a-z_]{1,64}')
@@ -28,8 +33,10 @@ class Identity:
 def client(token: str) -> WebClient:
     base = os.environ.get('BDONGLE_SLACK_API_URL')
     if base:
-        return WebClient(token=token, base_url=base if base.endswith('/') else base + '/', timeout=TIMEOUT)
-    return WebClient(token=token, timeout=TIMEOUT)
+        return WebClient(
+            token=token, base_url=base if base.endswith('/') else base + '/', timeout=TIMEOUT, logger=PRIVATE_LOGGER
+        )
+    return WebClient(token=token, timeout=TIMEOUT, logger=PRIVATE_LOGGER)
 
 
 def short_error(exc: Exception) -> str:

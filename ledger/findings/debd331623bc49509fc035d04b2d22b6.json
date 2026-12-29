@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "repeat-client-setup",
+  "occurrence": "expired-connector",
+  "evidence": "A changed expiry prevented setup after a missed renewal.",
+  "correction": "Use atomic installation and allow an approved new expiry for unchanged files.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "debd331623bc49509fc035d04b2d22b6"
+}

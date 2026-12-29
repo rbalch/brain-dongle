@@ -1,0 +1,12 @@
+{
+  "rule": "pin-approved-operation",
+  "source": "features/console-roster/spec.md",
+  "decision": "Keep the existing watch checks for changed operations and clipped text. Reuse the new client prompt comparison in the normal test suite to catch the same mistakes along with changes to choices, expiry and reply rights.",
+  "findings": [
+    "63c908f7a1514da7a7151f5fd6eaf516",
+    "8b8ac4b7efa6492285452d5d97970308",
+    "1032ef9a0c7a4cd99e73ee051813a893"
+  ],
+  "target": "src/brain_dongle/console_scope.py",
+  "proof": "tests/test_console_scope.py"
+}

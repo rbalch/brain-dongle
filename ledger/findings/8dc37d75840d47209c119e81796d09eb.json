@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "bound-client-checkout",
+  "occurrence": "same-folder-revision",
+  "evidence": "A branch or commit could change inside the approved directory before delivery.",
+  "correction": "Check current Git identity at the receiver.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "8dc37d75840d47209c119e81796d09eb"
+}

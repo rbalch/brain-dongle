@@ -21,3 +21,7 @@ date: '2026-12-28'
   each repo's tools. Offer PR feedback across selected projects and
   reuse existing reviewers. Send important results to Inbox and Slack.
   Ryan clarified this after reviewing console setup on 2026-12-28.
+  Use opt-in connections to send work and answers. A connected Claude
+  session can use a different interface. Keep ordinary tabs visible and
+  leave them alone. Use the approved login to identify the company.
+  Ryan chose this during the console roster build on 2026-12-29.

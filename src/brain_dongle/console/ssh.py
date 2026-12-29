@@ -9,6 +9,7 @@ import time
 from importlib import resources
 from pathlib import Path
 
+from .connection import Connection
 from .remote import matches
 
 
@@ -24,7 +25,7 @@ def check_box(target):
         raise ValueError('invalid SSH identity or repo')
 
 
-class SSHBox:
+class SSHBox(Connection):
     def _call(self, watch, op, **args):
         target = watch['target']
         check_box(target)

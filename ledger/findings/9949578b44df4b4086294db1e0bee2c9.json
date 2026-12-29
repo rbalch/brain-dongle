@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "bind-review-source",
+  "occurrence": "removed-proposal",
+  "evidence": "Removing coverage between claim and delivery could turn a proposal reply into an ordinary answer.",
+  "correction": "Keep the assignment ID through claim and recheck it on dispatch.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "9949578b44df4b4086294db1e0bee2c9"
+}

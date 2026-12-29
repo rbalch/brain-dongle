@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "herdr-protocol",
+  "occurrence": "snapshot-version",
+  "evidence": "The helper checked only the sample protocol and rejected the installed Herdr 0.8.2 protocol.",
+  "correction": "Check both supported protocol values and reject unknown layouts.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "7684be125f0d44129989ce51a198dc99"
+}

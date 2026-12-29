@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "return-plan-to-owner",
+  "occurrence": "planner-final-text",
+  "evidence": "A planner could leave the plan in unshared final output.",
+  "correction": "Tell both planners to use the owner decision tool for the proposed plan and give limits in the tool schemas.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "86f74b8220bc4d0e92c3c1233d471ad6"
+}
