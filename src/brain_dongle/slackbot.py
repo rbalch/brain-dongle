@@ -55,6 +55,10 @@ def build_app(cfg: Config, bot_token: str, *, verify: bool = True) -> App:
         ack()
         phone.receive(cfg, request)
 
+    @app.event('message')
+    def on_message(request) -> None:
+        phone.receive(cfg, request)
+
     @app.event('app_mention')
     def on_mention(request, event: dict[str, Any], say: Callable[..., Any]) -> None:
         user, channel, text = str(event.get('user')), str(event.get('channel')), str(event.get('text', ''))

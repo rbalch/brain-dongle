@@ -6,11 +6,13 @@ import re
 from html import escape
 
 import psycopg
+from psycopg.types.json import Jsonb
 from slack_sdk import WebClient
 
 from brain_dongle import db, secrets, slack
 
 from . import NOTICE, ConsoleService, reviewable, usable, valid_text
+from .requests import phone_allowed
 from .ssh import SSHBox
 
 BUTTONS = ('approve', 'deny', 'later')
@@ -70,6 +72,7 @@ def blocks(item):
 
 def notify(service, cfg):
     """Reserve each notice before the call. A missing receipt leaves review local."""
+    notify_questions(service, cfg)
     pending = [item for item in service.inbox() if due(item, cfg)]
     if not pending:
         return
@@ -172,9 +175,15 @@ def receive(cfg, request, *, mention=False):
         return
     body = request.body
     try:
+        message = body.get('event', {}).get('type') == 'message'
+        choice = body.get('type') == 'block_actions' and body['actions'][0]['action_id'].startswith('console_question_')
+        if message and not plain_reply(body, cfg, auth.team_id):
+            return
         with db.connect(cfg.database_url) as conn:
             service = ConsoleService(conn, box=SSHBox())
-            if mention:
+            if message or choice:
+                route_question(service, cfg, body, auth.team_id, auth.bot_user_id, message)
+            elif mention:
                 if (
                     body['team_id'] == auth.team_id
                     and not body.get('is_ext_shared_channel')
@@ -184,5 +193,276 @@ def receive(cfg, request, *, mention=False):
                     notify(service, cfg)
             else:
                 click(service, cfg, body, auth.team_id, auth.bot_user_id)
-    except (psycopg.Error, IndexError, *slack.FAILURES):
+    except (psycopg.Error, secrets.SecretsError, IndexError, *slack.FAILURES):
         return
+
+
+def private_channel(cfg, personal):
+    """Check current membership and access before disclosing any part of a question."""
+    channel = personal['channel']
+    if channel != cfg.slack_channel:
+        return None
+    keys = secrets.load(cfg)
+    if not keys.slack_bot_token or not keys.slack_app_token:
+        return None
+    logger = logging.getLogger('brain_dongle.console.private_slack')
+    logger.disabled = True
+    web = WebClient(token=keys.slack_bot_token, timeout=slack.TIMEOUT, retry_handlers=[], logger=logger)
+    auth = web.auth_test()
+    bot = auth['user_id']
+    scopes = {s.strip() for s in auth.headers.get('x-oauth-scopes', '').split(',')}
+    if not (
+        auth['team_id'] == personal['workspace']
+        and bot
+        and auth['bot_id']
+        and {'groups:history', 'groups:read', 'chat:write'} <= scopes
+    ):
+        return None
+    info = web.conversations_info(channel=channel)['channel']
+    if not (
+        info['id'] == channel
+        and info['is_private'] is True
+        and info['is_member'] is True
+        and all(info[k] is False for k in ('is_shared', 'is_ext_shared', 'is_org_shared', 'is_archived'))
+        and not info.get('is_pending_ext_shared')
+        and not info.get('is_mpim')
+        and not info.get('is_im')
+    ):
+        return None
+    members = web.conversations_members(channel=channel, limit=3)
+    if (
+        bot == personal['user']
+        or set(members['members']) != {bot, personal['user']}
+        or members.get('response_metadata', {}).get('next_cursor')
+    ):
+        return None
+    return web, bot, auth['bot_id']
+
+
+def question_blocks(item):
+    body = item['body']
+    target = item['target']
+    ref = f'question_{item["id"]}_{item["revision"]}'
+    feedback = item['kind'] == 'feedback'
+    title = 'Proposed feedback · Nothing posted' if feedback else 'Question'
+    choices = ['Yes', 'No'] if feedback else body['choices']
+    if not body.get('free_reply', True):
+        action = 'Choose one button to send immediately. Typed replies are off.'
+    elif feedback:
+        action = 'Yes accepts the proposal. No rejects it. Your first reply requests changes. This cannot publish.'
+    else:
+        action = 'Your first plain thread reply or choice sends immediately to this agent.'
+    parts = [
+        f'{title} · {target["company"]} · {target["alias"]} · {target["agent"]} · {target["session"]}',
+        body['text'],
+        action + ' Slack may retain this thread after local expiry. Expires ' + item['expires'].isoformat(),
+    ]
+    if choices:
+        parts.append('\n'.join(f'{i}. {text}' for i, text in enumerate(choices, 1)))
+    result = []
+    for i, part in enumerate(parts):
+        text = escape(part, quote=False)
+        if len(text) > 3000:
+            return None
+        result.append(
+            {'type': 'section', 'block_id': f'{ref}_{i}', 'text': {'type': 'plain_text', 'text': text, 'emoji': False}}
+        )
+    if choices:
+        result.append(
+            {
+                'type': 'actions',
+                'block_id': ref,
+                'elements': [
+                    {
+                        'type': 'button',
+                        'action_id': f'console_question_{i}',
+                        'value': f'{ref}_{i}',
+                        'text': {'type': 'plain_text', 'text': str(i + 1)},
+                    }
+                    for i in range(len(choices))
+                ],
+            }
+        )
+    return result
+
+
+def notify_questions(service, cfg):
+    service.purge()
+    items = service.rows(
+        """select r.*,b.personal from console_request r join console_box b on b.id=r.box
+        where r.kind in ('answer','feedback') and r.expires>%s and b.state='active'
+        and b.policy->>'phone' in ('alert','review') and b.personal->>'channel'=%s
+        and ((r.state='pending' and r.phone_state is null and r.prompt is null)
+            or (r.prompt is not null and r.phone_state<>r.state))""",
+        (service.now(), cfg.slack_channel),
+    )
+    for previous in items:
+        try:
+            personal = previous['personal']
+            checked = private_channel(cfg, personal)
+            if not checked:
+                continue
+            client, bot, _ = checked
+            if previous['state'] != 'pending':
+                finish_phone(service, client, bot, previous)
+                continue
+            with service.conn.transaction():
+                item = service._pending(previous['id'], previous['revision'])
+                if not item or item['phone_state'] or item['prompt']:
+                    continue
+                box, _ = service._live(item)
+                if not box or box['personal'] != personal or box['policy']['phone'] == 'off':
+                    continue
+                content = question_blocks(item) if phone_allowed(box) else None
+                service.conn.execute(
+                    "update console_request set phone_state='pending',phone_bot=%s where id=%s",
+                    (bot, item['id']),
+                )
+            if service.now() >= item['expires']:
+                continue
+            extras = {'blocks': content} if content else {}
+            result = client.chat_postMessage(
+                channel=cfg.slack_channel,
+                text=NOTICE,
+                mrkdwn=False,
+                parse='none',
+                link_names=False,
+                unfurl_links=False,
+                unfurl_media=False,
+                **extras,
+            )
+            if content and result['channel'] == cfg.slack_channel and STAMP.fullmatch(result['ts']):
+                service.bind_prompt(item['id'], item['revision'], **personal, thread=result['ts'], message=result['ts'])
+        except (secrets.SecretsError, *slack.FAILURES):
+            continue
+
+
+def finish_phone(service, client, bot, item):
+    if item['phone_bot'] != bot or item['expires'] <= service.now():
+        return
+    state = item['state']
+    changed = service.conn.execute(
+        'update console_request set phone_state=%s where id=%s and state=%s and phone_state=%s',
+        (state, item['id'], state, item['phone_state']),
+    )
+    if changed.rowcount:
+        title = {
+            'received': 'Agent confirmed receipt.',
+            'unknown': 'Outcome unknown. Check the console.',
+            'replaced': 'Question replaced.',
+        }.get(state, 'Question closed.')
+        client.chat_update(channel=item['personal']['channel'], ts=item['prompt']['thread'], text=title, blocks=[])
+
+
+def plain_reply(body, cfg, team):
+    event = body['event']
+    return (
+        body['type'] == 'event_callback'
+        and body['team_id'] == team == event.get('team', team)
+        and not body.get('is_ext_shared_channel')
+        and event['channel'] == cfg.slack_channel
+        and event.get('channel_type') == 'group'
+        and isinstance(event.get('user'), str)
+        and event['user']
+        and not {'subtype', 'edited', 'bot_id', 'bot_profile', 'files', 'attachments', 'app_id'}.intersection(event)
+        and STAMP.fullmatch(event.get('thread_ts', ''))
+        and STAMP.fullmatch(event['ts'])
+        and event['ts'] > event['thread_ts']
+        and valid_text(event['text'])
+        and '<@' not in event['text']
+    )
+
+
+def same_blocks(actual, expected):
+    """Slack can add presentation fields. Check every displayed label, question and action."""
+    if not isinstance(actual, list) or len(actual) != len(expected):
+        return False
+    for a, b in zip(actual, expected, strict=True):
+        if a['type'] != b['type'] or a['block_id'] != b['block_id']:
+            return False
+        if b['type'] == 'section':
+            if (
+                a['text']['type'] != 'plain_text'
+                or a['text']['text'] != b['text']['text']
+                or a.keys() & {'fields', 'accessory'}
+            ):
+                return False
+        else:
+            for left, right in zip(a['elements'], b['elements'], strict=True):
+                if (
+                    left['text']['type'] != 'plain_text'
+                    or left['text']['text'] != right['text']['text']
+                    or any(left[k] != right[k] for k in ('action_id', 'type', 'value'))
+                ):
+                    return False
+    return True
+
+
+def route_question(service, cfg, body, team, bot, message):
+    if message:
+        event = body['event']
+        user, root = event['user'], event['thread_ts']
+    else:
+        msg, container = body['message'], body['container']
+        if not (
+            len(body['actions']) == 1
+            and body['team']['id'] == team == body['user']['team_id']
+            and body['channel']['id'] == cfg.slack_channel == container['channel_id']
+            and container['type'] == 'message'
+            and container['message_ts'] == msg['ts']
+            and container.get('thread_ts', msg['ts']) == msg.get('thread_ts', msg['ts']) == msg['ts']
+            and msg['user'] == bot
+            and msg['app_id'] == body['api_app_id']
+        ):
+            return
+        user, root = body['user']['id'], msg['ts']
+    personal = {'workspace': team, 'channel': cfg.slack_channel, 'user': user}
+    actor = personal | {'thread': root, 'message': root}
+    rows = service.rows(
+        """select * from console_request where prompt=%s and state='pending'
+        and phone_state='pending' and phone_bot=%s and expires>%s""",
+        (Jsonb(actor), bot, service.now()),
+    )
+    if not rows:
+        return
+    item = rows[0]
+    box, _ = service._live(item)
+    if not box or not phone_allowed(box) or box['personal'] != personal:
+        return
+    checked = private_channel(cfg, personal)
+    if not checked or checked[1] != bot:
+        return
+    client, _, bot_id = checked
+    history = client.conversations_history(channel=cfg.slack_channel, oldest=root, latest=root, inclusive=True, limit=1)
+    [parent] = history['messages']
+    blocks = question_blocks(item)
+    if not (
+        blocks
+        and parent['user'] == bot
+        and parent['bot_id'] == bot_id
+        and parent['app_id'] == body['api_app_id']
+        and parent['ts'] == root
+        and 'edited' not in parent
+        and same_blocks(parent['blocks'], blocks)
+    ):
+        return
+    if message:
+        if not item['body'].get('free_reply', True):
+            return
+        text = event['text'].replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
+    else:
+        action = body['actions'][0]
+        buttons = blocks[-1]
+        if buttons['type'] != 'actions' or action['block_id'] != buttons['block_id']:
+            return
+        matches = [
+            i
+            for i, b in enumerate(buttons['elements'])
+            if all(action[k] == b[k] for k in ('type', 'action_id', 'value'))
+        ]
+        if len(matches) != 1:
+            return
+        choices = item['body'].get('choices', ['Yes', 'No'])
+        text = choices[matches[0]]
+    if service.answer(item['id'], item['revision'], actor=actor, text=text):
+        notify_questions(service, cfg)
