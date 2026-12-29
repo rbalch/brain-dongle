@@ -69,7 +69,7 @@ class Web:
 def setup(db, cli_env, monkeypatch):
     web = Web()
     svc = ConsoleService(db, box=Receiver(), now=lambda: NOW)
-    cfg = config.Config(database_url=cli_env.url, slack_channel=CHANNEL)
+    cfg = config.Config(database_url=cli_env.url, slack_channel=CHANNEL, slack_allowed_users=(USER,))
     monkeypatch.setattr(secrets, 'load', lambda cfg: secrets.Secrets(slack_bot_token='demo', slack_app_token='app'))
     monkeypatch.setattr(phone, 'WebClient', lambda **kw: web)
     monkeypatch.setattr(phone, 'ConsoleService', lambda *a, **kw: svc)
@@ -234,3 +234,22 @@ def test_unknown_post_never_retried(setup, monkeypatch):
     phone.notify(svc, cfg)
     assert len(web.posts) == 1
     assert not svc.questions()[0]['prompt']
+
+
+@pytest.mark.parametrize('users', [(), ('OTHER',), (USER, 'OTHER')])
+def test_owner_change_disables_old_question(setup, users):
+    from dataclasses import replace
+
+    svc, cfg, _web = setup
+    ask(setup)
+    phone.receive(replace(cfg, slack_allowed_users=users), request())
+    assert not svc.box.sent
+
+
+def test_outcome_cannot_move_to_another_channel(setup):
+    svc, cfg, web = setup
+    item = ask(setup)
+    assert svc.answer(item['id'], 1, actor=OWNER, text='Yes')
+    svc.conn.execute("""update console_request set prompt=prompt||'{"channel":"COTHER"}'""")
+    phone.notify_questions(svc, cfg)
+    assert not web.edits

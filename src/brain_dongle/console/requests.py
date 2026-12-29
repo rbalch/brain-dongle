@@ -151,7 +151,7 @@ class Requests(Jobs):
     def assign(self, *, target, text, actor, request_id=None):
         return self._assign(target=target, text=text, actor=actor, request_id=request_id, review_assignment=None)
 
-    def _assign(self, *, target, text, actor, request_id, review_assignment):
+    def _assign(self, *, target, text, actor, request_id, review_assignment, thread=None):
         if actor != OWNER or not valid_text(text) or self.conn.info.transaction_status:
             return False
         key = uuid4() if request_id is None else request_id
@@ -169,7 +169,10 @@ class Requests(Jobs):
             )
             if not claim.rowcount:
                 return False
-        self._send(key, target, text, 'assignment', until)
+        if thread:
+            self._send(key, target, text, 'assignment', until, thread=thread)
+        else:
+            self._send(key, target, text, 'assignment', until)
         return True
 
     def answer(self, key, revision, *, actor, text):
@@ -192,7 +195,9 @@ class Requests(Jobs):
         self._send(key, target, text, item['kind'], item['expires'], revision)
         return True
 
-    def _send(self, key, target, text, kind, until, revision=1):
+    def _send(self, key, target, text, kind, until, revision=1, *, thread=None):
+        if thread:
+            return
         result = deliver(self, target, text, str(key), kind, until, revision)
         self._finish_request(key, result)
 

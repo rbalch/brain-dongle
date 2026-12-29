@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "recheck-thread-grant",
+  "occurrence": "publication-after-claim",
+  "evidence": "A Slack post or follow-up could outlive its authorization between claim and dispatch.",
+  "correction": "Carry the original thread, grant and expiry into the send transaction.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "f7d2d1c22c8548be8cf2f20bc4a245a4"
+}

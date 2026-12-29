@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
@@ -78,6 +79,53 @@ def save_events(service, key, pr, head, events):
                 values(%s,%s,%s,%s,%s) on conflict do nothing""",
             (key, event, pr, head, service.now()),
         )
+
+
+@dataclass(frozen=True)
+class ThreadDecision:
+    proposal: UUID
+    personal: dict
+    prompt: dict
+    claim: dict
+
+    def deadline(self, service, coverage, stage):
+        if self.claim.get('stage') != stage:
+            return None
+        rows = service.rows(
+            """select r.expires from console_request r join console_box b on r.box=b.id
+            join console_review v on v.proposal=r.id
+            join console_coverage c on c.id=v.coverage and c.box=b.id
+            where r.id=%s and r.state='received' and r.phone_review=%s and r.prompt=%s
+            and r.expires>%s and b.personal=%s and b.state='active' and b.expires>%s
+            and b.policy @> '{"phone_posts":true,"phone":"review","archive":true,"audience":true,"connected":true}'
+            and b.policy->'phone_since'=%s and c.id=%s and v.current_head and not c.paused
+            for share of b,r,c,v""",
+            (
+                self.proposal,
+                Jsonb(self.claim),
+                Jsonb(self.prompt),
+                service.now(),
+                Jsonb(self.personal),
+                service.now(),
+                Jsonb(self.claim['grant']),
+                coverage,
+            ),
+        )
+        return rows[0]['expires'] if rows else None
+
+
+def authorized(service, row, actor, stage):
+    if not row:
+        return False
+    if actor == OWNER:
+        return True
+    if not isinstance(actor, ThreadDecision):
+        return False
+    end = actor.deadline(service, row['id'], stage)
+    if not end:
+        return False
+    row['expires'] = min(row['expires'], end)
+    return True
 
 
 class Reviews(Requests):
@@ -263,17 +311,17 @@ class Reviews(Requests):
         return None
 
     def approve_post(self, preview, *, actor):
-        if (
-            actor != OWNER
-            or self.conn.info.transaction_status
-            or not isinstance(preview, dict)
-            or not positive(preview.get('coverage'))
-        ):
+        if self.conn.info.transaction_status or not isinstance(preview, dict) or not positive(preview.get('coverage')):
             return 'changed'
         key = preview['coverage']
+        if isinstance(actor, ThreadDecision) and actor.proposal != preview.get('proposal'):
+            return 'changed'
         with self.conn.transaction():
             row = active(self, key)
-            if not row or self.review_post(key, preview.get('pr'), preview.get('head'), preview.get('text')) != preview:
+            if (
+                not authorized(self, row, actor, 'accepted')
+                or self.review_post(key, preview.get('pr'), preview.get('head'), preview.get('text')) != preview
+            ):
                 return 'changed'
             uid = uuid4()
             item = self.rows(
@@ -285,7 +333,7 @@ class Reviews(Requests):
                 return 'changed'
         with self.conn.transaction():
             row = active(self, key)
-            if not row or not self.rows(
+            if not authorized(self, row, actor, 'accepted') or not self.rows(
                 """select 1 from console_review where post_id=%s and current_head
                     and state='post_unknown'""",
                 (uid,),
@@ -294,13 +342,13 @@ class Reviews(Requests):
             return self._result(row, item[0], 'post')
 
     def follow_up_review(self, coverage, pr, head, text, *, actor, request_id):
-        if actor != OWNER or not positive(coverage) or not positive(pr) or not isinstance(request_id, UUID):
+        if not positive(coverage) or not positive(pr) or not isinstance(request_id, UUID):
             return False
         if self.conn.info.transaction_status or not isinstance(head, str) or not re.fullmatch(HEAD, head):
             return False
         with self.conn.transaction():
             row = active(self, coverage)
-            if not row:
+            if not authorized(self, row, actor, 'posted'):
                 return False
             posts = self.rows(
                 """select assignment from console_review where coverage=%s and pr=%s and head=%s
@@ -311,7 +359,12 @@ class Reviews(Requests):
             if not posts or not target or not self._provider(row, 'verify', pr=pr, head=head):
                 return False
         return self._assign(
-            target=target, text=text, actor=actor, request_id=request_id, review_assignment=posts[0]['assignment']
+            target=target,
+            text=text,
+            actor=OWNER,
+            request_id=request_id,
+            review_assignment=posts[0]['assignment'],
+            thread=actor if isinstance(actor, ThreadDecision) else None,
         )
 
     def feedback(self, *, target, state, text, until, replaces=None, job=None, receipt=None, assignment=None):
@@ -407,7 +460,7 @@ class Reviews(Requests):
             return False
         return bool(self._provider(row, 'verify', pr=review['pr'], head=review['head']))
 
-    def _send(self, key, target, text, kind, until, revision=1):
+    def _send(self, key, target, text, kind, until, revision=1, *, thread=None):
         # Claiming clears the body. Keep the assignment independently of the
         # proposal so a concurrent pause or removal cannot change the route.
         requests = self.rows(
@@ -424,6 +477,16 @@ class Reviews(Requests):
             if not self._verified_review(assignment, key, kind):
                 self._finish_request(key, 'changed')
                 return
+            if thread:
+                rows = self.rows(
+                    'select coverage from console_review where assignment=%s and proposal=%s',
+                    (assignment, thread.proposal),
+                )
+                end = thread.deadline(self, rows[0]['coverage'], 'posted') if rows else None
+                if not end:
+                    self._finish_request(key, 'changed')
+                    return
+                until = min(until, end)
             if kind == 'feedback':
                 state = {'Yes': 'accepting', 'No': 'declined'}.get(text, 'revising')
                 if not self.conn.execute(

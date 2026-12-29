@@ -11,7 +11,7 @@ from slack_sdk import WebClient
 
 from brain_dongle import db, secrets, slack
 
-from . import NOTICE, ConsoleService, reviewable, usable, valid_text
+from . import NOTICE, ConsoleService, phone_reviews, reviewable, usable, valid_text
 from .requests import phone_allowed
 from .ssh import SSHBox
 
@@ -177,11 +177,17 @@ def receive(cfg, request, *, mention=False):
     try:
         message = body.get('event', {}).get('type') == 'message'
         choice = body.get('type') == 'block_actions' and body['actions'][0]['action_id'].startswith('console_question_')
-        if message and not plain_reply(body, cfg, auth.team_id):
+        review = body.get('type') == 'block_actions' and body['actions'][0]['action_id'] == 'console_review_post'
+        command = message and explicit_start(body, cfg, auth.team_id)
+        if message and not command and not plain_reply(body, cfg, auth.team_id):
             return
         with db.connect(cfg.database_url) as conn:
             service = ConsoleService(conn, box=SSHBox())
-            if message or choice:
+            if command:
+                route_start(service, cfg, body, auth.team_id, auth.bot_user_id, command)
+            elif review:
+                phone_reviews.route(service, cfg, body, auth.team_id, auth.bot_user_id, False)
+            elif message or choice:
                 route_question(service, cfg, body, auth.team_id, auth.bot_user_id, message)
             elif mention:
                 if (
@@ -200,7 +206,7 @@ def receive(cfg, request, *, mention=False):
 def private_channel(cfg, personal):
     """Check current membership and access before disclosing any part of a question."""
     channel = personal['channel']
-    if channel != cfg.slack_channel:
+    if channel != cfg.slack_channel or tuple(cfg.slack_allowed_users) != (personal['user'],):
         return None
     keys = secrets.load(cfg)
     if not keys.slack_bot_token or not keys.slack_app_token:
@@ -296,13 +302,16 @@ def notify_questions(service, cfg, *, connected_only=False, workspace=None):
     )
     service.purge()
     items = service.rows(
-        """select r.*,b.personal from console_request r join console_box b on b.id=r.box
+        """select r.*,b.personal,v.state as review_state from console_request r join console_box b on b.id=r.box
+        left join console_review v on v.proposal=r.id and v.current_head
         where r.kind in ('answer','feedback') and r.expires>%s and b.state='active'
         and b.policy->>'phone' in ('alert','review') and b.personal->>'channel'=%s
         and (not %s or (b.policy @> '{"connected":true}' and b.personal=%s
             and b.status='ok' and b.due>%s and b.expires>%s))
         and ((r.state='pending' and r.phone_state is null and r.prompt is null)
-            or (r.prompt is not null and r.phone_state<>r.state))""",
+            or (r.prompt is not null and r.phone_state<>r.state)
+            or (r.phone_review is not null and r.state='received'
+                and v.state in ('accepted','post_unknown','posted') and r.phone_review->>'stage'<>v.state))""",
         (service.now(), cfg.slack_channel, connected_only, Jsonb(destination), service.now(), service.now()),
     )
     for previous in items:
@@ -313,7 +322,14 @@ def notify_questions(service, cfg, *, connected_only=False, workspace=None):
                 continue
             client, bot, _ = checked
             if previous['state'] != 'pending':
-                finish_phone(service, client, bot, previous)
+                if (
+                    previous['phone_review']
+                    and previous['state'] == 'received'
+                    and previous['review_state'] in ('accepted', 'posted', 'post_unknown')
+                ):
+                    phone_reviews.update(service, previous, checked)
+                else:
+                    finish_phone(service, client, bot, previous)
                 continue
             with service.conn.transaction():
                 item = service._pending(previous['id'], previous['revision'])
@@ -346,7 +362,11 @@ def notify_questions(service, cfg, *, connected_only=False, workspace=None):
                 **extras,
             )
             if content and result['channel'] == cfg.slack_channel and STAMP.fullmatch(result['ts']):
-                service.bind_prompt(item['id'], item['revision'], **personal, thread=result['ts'], message=result['ts'])
+                bound = service.bind_prompt(
+                    item['id'], item['revision'], **personal, thread=result['ts'], message=result['ts']
+                )
+                if bound and previous['review_state'] == 'proposed' and box['policy'].get('phone_posts') is True:
+                    phone_reviews.bind(service, item, box, checked, result['ts'], content)
         except (secrets.SecretsError, *slack.FAILURES):
             continue
 
@@ -354,10 +374,25 @@ def notify_questions(service, cfg, *, connected_only=False, workspace=None):
 def finish_phone(service, client, bot, item):
     if item['phone_bot'] != bot or item['expires'] <= service.now():
         return
+    prompt = item['prompt']
+    if not prompt or prompt != item['personal'] | {'thread': prompt['thread'], 'message': prompt['thread']}:
+        return
     state = item['state']
     changed = service.conn.execute(
-        'update console_request set phone_state=%s where id=%s and state=%s and phone_state=%s',
-        (state, item['id'], state, item['phone_state']),
+        """update console_request r set phone_state=%s from console_box b
+        where r.id=%s and r.state=%s and r.phone_state=%s and r.prompt=%s and r.box=b.id
+        and b.personal=%s and b.state='active' and b.expires>%s and r.expires>%s
+        and b.policy @> '{"phone":"review","archive":true,"audience":true}'""",
+        (
+            state,
+            item['id'],
+            state,
+            item['phone_state'],
+            Jsonb(prompt),
+            Jsonb(item['personal']),
+            service.now(),
+            service.now(),
+        ),
     )
     if changed.rowcount:
         title = {
@@ -438,6 +473,8 @@ def route_question(service, cfg, body, team, bot, message):
         (Jsonb(actor), bot, service.now()),
     )
     if not rows:
+        if message:
+            phone_reviews.route(service, cfg, body, team, bot, True)
         return
     item = rows[0]
     box, _ = service._live(item)
@@ -480,3 +517,103 @@ def route_question(service, cfg, body, team, bot, message):
         text = choices[matches[0]]
     if service.answer(item['id'], item['revision'], actor=actor, text=text):
         notify_questions(service, cfg)
+
+
+def start_plan(service, key, **kwargs):
+    from .launch import start
+
+    return start(service, key, **kwargs)
+
+
+def explicit_start(body, cfg, team):
+    event = body['event']
+    return (
+        body['type'] == 'event_callback'
+        and body['team_id'] == team == event.get('team', team)
+        and not body.get('is_ext_shared_channel')
+        and event['channel'] == cfg.slack_channel
+        and event.get('channel_type') == 'group'
+        and tuple(cfg.slack_allowed_users) == (event.get('user'),)
+        and not {
+            'thread_ts',
+            'subtype',
+            'edited',
+            'bot_id',
+            'bot_profile',
+            'files',
+            'attachments',
+            'app_id',
+        }.intersection(event)
+        and STAMP.fullmatch(event['ts'])
+        and valid_text(event['text'])
+        and re.fullmatch(
+            r'start ([a-zA-Z0-9][a-zA-Z0-9_.-]{0,252}) ([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}) (.+)',
+            event['text'],
+            re.DOTALL,
+        )
+    )
+
+
+def route_start(service, cfg, body, team, bot, command):
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from .connected import WARNING
+    from .starts import outcome
+
+    alias, project, goal = command.groups()
+    event = body['event']
+    stamp = event['ts']
+    personal = {'workspace': team, 'channel': cfg.slack_channel, 'user': event['user']}
+
+    def allowed():
+        rows = [
+            r
+            for r in service.boxes()
+            if r['target']['alias'] == alias
+            and r['state'] == 'active'
+            and r['personal'] == personal
+            and r['policy'].get('connected')
+            and phone_allowed(r)
+            and r['policy'].get('phone_since', float('inf')) <= float(stamp)
+        ]
+        if len(rows) == 1 and 0 <= service.now().timestamp() - float(stamp) < 60:
+            return rows[0]['id']
+        return None
+
+    key = allowed()
+    if not key:
+        return
+    checked = private_channel(cfg, personal)
+    if not checked or checked[1] != bot:
+        return
+    web = checked[0]
+    [record] = web.conversations_history(
+        channel=cfg.slack_channel, oldest=stamp, latest=stamp, inclusive=True, limit=1
+    )['messages']
+    if any(record.get(k) != event[k] for k in ('ts', 'text', 'user')) or any(
+        k in record for k in ('edited', 'subtype', 'files', 'attachments', 'bot_id', 'thread_ts')
+    ):
+        return
+    with service.conn.transaction():
+        if key != allowed():
+            return
+        service.conn.execute('delete from console_start_message where expires<=%s', (service.now(),))
+        if not service.conn.execute(
+            'insert into console_start_message(box,stamp,expires) values (%s,%s,%s) on conflict do nothing',
+            (key, stamp, service.now() + timedelta(minutes=1)),
+        ).rowcount:
+            return
+    text = goal.replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&')
+    result = start_plan(service, key, actor=personal, project=project, goal=text, request_id=uuid4())
+    if key == allowed() and private_channel(cfg, personal):
+        web.chat_postMessage(
+            channel=cfg.slack_channel,
+            thread_ts=stamp,
+            text=outcome(result) + ' ' + WARNING,
+            mrkdwn=False,
+            parse='none',
+            link_names=False,
+            unfurl_links=False,
+            unfurl_media=False,
+        )
