@@ -202,7 +202,17 @@ def handle(args):
                     setup(service, Path(args.path))
                 else:
                     try:
-                        return setup_box(service, args.path)
+                        code = setup_box(service, args.path)
+                        if (
+                            not code
+                            and sys.stdin.isatty()
+                            and sys.stdout.isatty()
+                            and any(row['target']['alias'] == args.path for row in service.boxes())
+                        ):
+                            from brain_dongle.console.terminal import run
+
+                            run(service)
+                        return code
                     except (subprocess.SubprocessError, OSError, ValueError):
                         print(SSH_HELP, file=sys.stderr)
                         return 1

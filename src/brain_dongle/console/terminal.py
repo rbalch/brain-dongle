@@ -1,13 +1,15 @@
-"""Owner console. Screen refreshes read local state only."""
+"""Owner console with background roster reads."""
 
 import curses as c
 import os
 import time
 from contextlib import suppress
 from datetime import timedelta
+from threading import Thread
 
 from brain_dongle.tag_queue import QueueColors, clip, colors, wrapped
 
+from .projects import catalog, live_details, read_in_background, summary
 from .watches import FAILURES
 
 TABS = ('1 Inbox', '2 Agents', '3 Boxes')
@@ -17,7 +19,11 @@ HELP = """1 Inbox   2 Agents   3 Boxes
 ← → change tabs. ↑ ↓ select a row.
 [ ] or PgUp/PgDn page. Home/End jump.
 c changes the preview size. i toggles icons.
-r refreshes local records.
+a adds a box from Boxes. r refreshes boxes.
+p switches Projects and Agents.
+Press Enter on a project to see its tabs.
+Open in Herdr uses a verified SSH login.
+Choose the session yourself on the box.
 Enter opens details. Esc returns.
 Read the whole draft before approving.
 Tab picks an action. Arrows change it.
@@ -38,10 +44,17 @@ def clean(value):
 
 def box_id(row):
     t = row['target']
+    if 'entry' in row:
+        return ('registered', row['id'])
     return t['company'], t['host'], t['host_id'], t.get('user')
 
 
 def session(row):
+    if row.get('entry') == 'project':
+        return (*box_id(row), ('workspace', row['workspace']))
+    if row.get('entry') == 'agent':
+        a = row['agent']
+        return (*box_id(row), (a['herdr_session'], a['agent'], a.get('session'), a['pane_id']))
     return (*box_id(row), (row['target'].get('agent'), row['target'].get('session')))
 
 
@@ -54,6 +67,8 @@ def destination(row):
 
 
 def label(row):
+    if row.get('entry') == 'agent':
+        return row['agent']['agent']
     t = row['target']
     return f'{destination(row)} {t.get("session", "")}'
 
@@ -62,7 +77,14 @@ def stamp(row):
     return row['id'], row['revision'], row['state'], row['generation'], row['status']
 
 
+def agent_state(row):
+    return row.get('agent', row['roster'])['state']
+
+
 def details(row):
+    if 'entry' in row:
+        yield from live_details(row)
+        return
     t = row['target']
     yield f'{t["company"]}  ·  {t["remote"]}  #{t["pr"]}'
     yield f'{t.get("user", "")}@{t["host"]}  ·  {t["account"]}'
@@ -100,6 +122,9 @@ class Console:
         self.service = service
         self.ink = colors() if 'NO_COLOR' not in os.environ and c.has_colors() else QueueColors()
         self.tab = 0
+        self.workers = {}
+        self.requested = set()
+        self.by_project = False
         self.starts = [0, 0, 0]
         self.selected = None
         self.item_id = None
@@ -108,6 +133,12 @@ class Console:
         self.height = self.width = 0
         self.close()
         self.refresh()
+        if not any(item['state'] == 'pending' for item in self.inbox):
+            if self.registered:
+                self.tab = 1
+                self.by_project = True
+            elif not self.boxes:
+                self.tab = 2
         if self.rows:
             self.select(0)
 
@@ -133,8 +164,14 @@ class Console:
             boxes[box_id(w)] = w
             if w['state'] == 'active' and w['status'] == 'ok' and w['roster'].get('state') in STATES:
                 live[session(w)] = w
-        self.agents = sorted(live.values(), key=lambda w: STATES.index(w['roster']['state']))
-        self.boxes = list(boxes.values())
+        registered = self.service.boxes()
+        self.registered, self.projects, agents = catalog(registered if isinstance(registered, list) else [])
+        self.agents = sorted(
+            [*agents, *live.values()], key=lambda row: (*STATES, 'done', 'unknown').index(agent_state(row))
+        )
+        self.boxes = [*self.registered, *boxes.values()]
+        if self.by_project and not self.registered:
+            self.by_project = False
         if self.opened:
             current = self.current
             if not current or (not self.tab and stamp(current) != stamp(self.opened)):
@@ -146,7 +183,7 @@ class Console:
 
     @property
     def rows(self):
-        return (self.inbox, self.agents, self.boxes)[self.tab]
+        return (self.inbox, self.projects if self.by_project else self.agents, self.boxes)[self.tab]
 
     @property
     def current(self):
@@ -189,7 +226,10 @@ class Console:
             self.put(0, 'Resize to 48x22 or larger. q quit')
         else:
             span = self.width // 3
+            pending = sum(row['state'] == 'pending' for row in self.inbox)
             for i, name in enumerate(TABS):
+                if i == 0 and pending:
+                    name += f' ({pending})'
                 self.put(1, name.center(span), self.ink.selected if self.tab == i else self.ink.base, i * span)
             if self.help or self.opened:
                 self.panel()
@@ -209,7 +249,11 @@ class Console:
         self.starts[self.tab] = start
         end = min(len(rows), start + self.capacity)
         self.put(0, f'BRAIN DONGLE   ·   {start + 1 if rows else 0}-{end} of {len(rows)}', self.ink.key)
-        heading = '   '.join(f'{sum(r["roster"]["state"] == s for r in self.agents)} {s}' for s in STATES)
+        heading = '   '.join(f'{sum(agent_state(r) == s for r in self.agents)} {s}' for s in STATES)
+        if self.tab == 1 and self.by_project:
+            heading = 'Projects  ·  p All agents'
+        elif self.tab == 2:
+            heading = 'a Add box   ·   r Refresh'
         if not self.tab:
             heading = 'Repository    Subject    Destination    State'
         if self.selected and pos is None:
@@ -219,7 +263,16 @@ class Console:
                 self.put(h - 3, 'Target missing or stale')
         self.put(2, self.notice or heading, self.ink.accent)
         if not rows:
-            self.put(4, 'No entries. See bdongle console --help.')
+            self.put(
+                4,
+                (
+                    'No current projects. See 3 Boxes.'
+                    if self.tab == 1 and self.by_project
+                    else 'Press a to add an SSH box.'
+                    if self.tab == 2
+                    else 'No entries. See bdongle console --help.'
+                ),
+            )
         for i, row in enumerate(rows[start:end], start):
             y = 3 + (i - start) * stride
             t = row['target']
@@ -236,6 +289,11 @@ class Console:
                 if stride == 3:
                     self.put(y + 1, row['draft'] or ev.get('message', 'Review locally'), style, 3)
                     self.put(y + 2, '─' * (w - 3), self.ink.frame, 2)
+            elif row.get('entry') == 'project':
+                self.put(y, summary(row), style, 2)
+            elif row.get('entry') == 'agent':
+                a = row['agent']
+                self.put(y, f'{a["agent"]}  {a["state"]:<7} {t["alias"]}  {a["workspace_id"]}  {a["tab_id"]}', style, 2)
             elif self.tab == 1:
                 info = row['roster']
                 self.put(y, label(row), style, 2, 15)
@@ -244,7 +302,12 @@ class Console:
                 self.put(y, location + info.get('task', 'No task text'), style, 27)
             else:
                 count = sum(box_id(a) == box_id(row) for a in self.agents)
-                self.put(y, f'{t["host"]}  {row["status"]}  {count} live  {row["last_success"] or "never"}', style, 2)
+                self.put(
+                    y,
+                    f'{t.get("alias", t["host"])}  {row["status"]}  {count} live  {row["last_success"] or "never"}',
+                    style,
+                    2,
+                )
         if self.tab == 2 and self.current:
             roster = self.roster(self.current)
             self.put(h - 7, 'Selected box · Enter for full roster', self.ink.key)
@@ -252,14 +315,21 @@ class Console:
                 self.put(h - 6 + i, line)
         if self.tab == 1 and self.current:
             t = self.current['target']
-            self.put(h - 3, f'{t["host"]}  {t["remote"]}  {t["branch"]}', self.ink.key)
+            self.put(h - 3, f'{t["host"]}  {t.get("remote", t["company"])}  {t.get("branch", "")}', self.ink.key)
         self.put(h - 2, '↑↓ Move   Enter Open   [ ] Page   ←→ Tabs', self.ink.key)
-        self.put(h - 1, 'c Compact  i Icons  r Refresh  ? Help  q Quit', self.ink.key)
+        keys = 'p Projects' if self.tab == 1 and self.registered else 'c Compact  i Icons'
+        if self.tab == 1 and self.by_project:
+            keys = 'p All agents'
+        if self.tab == 2:
+            keys = 'a Add box'
+        self.put(h - 1, keys + '  r Refresh  ? Help  q Quit', self.ink.key)
 
     def roster(self, row):
         agents = [a for a in self.agents if box_id(a) == box_id(row)]
         agents.sort(key=lambda r: session(r) != self.selected)
-        return [f'{label(a)}  {a["roster"]["state"]}  {a["target"]["remote"]}' for a in agents] or ['No live agents']
+        return [
+            f'{label(a)}  {agent_state(a)}  {a.get("workspace") or a["target"].get("remote", "")}' for a in agents
+        ] or ['No live agents']
 
     def panel(self):
         h, w = self.height, self.width
@@ -303,6 +373,10 @@ class Console:
 
     def options(self, complete):
         row = self.opened or {}
+        if 'entry' in row:
+            if row['entry'] == 'agent' and row['agent'].get('session'):
+                return ['open in herdr']
+            return []
         if self.tab:
             return ['ssh'] if row['status'] == 'ok' and row['state'] == 'active' else []
         if row['status'] != 'ok' or row['watch_state'] != 'active':
@@ -332,13 +406,17 @@ class Console:
             self.cursor = len(self.text)
             return
         key = row['id']
-        if action == 'ssh':
+        if action in ('ssh', 'open in herdr'):
             self.refresh()
             if self.opened != row:
                 return
             c.endwin()
             try:
-                self.service.box.terminal(row)
+                if action == 'open in herdr':
+                    if not self.service.open_agent(key, row['agent']):
+                        self.notice = 'Session changed or unavailable.'
+                else:
+                    self.service.box.terminal(row)
             except FAILURES:
                 self.notice = 'Could not verify or open the box.'
             finally:
@@ -391,6 +469,73 @@ class Console:
         if len(self.text) < 4000:
             self.overflow = False
 
+    def refresh_boxes(self, *, scheduled):
+        self.workers = {k: worker for k, worker in self.workers.items() if worker.is_alive()}
+        active = {row['id'] for row in self.registered if row['state'] == 'active'}
+        self.requested.intersection_update(active)
+        if not scheduled:
+            self.requested.update(active - self.workers.keys())
+        for box in self.registered:
+            key = box['id']
+            due_only = key not in self.requested
+            if key in self.workers or key not in active or (due_only and box['due'] > self.service.now()):
+                continue
+            if len(self.workers) >= 8:
+                break
+            worker = Thread(
+                target=read_in_background,
+                args=(self.service.conn.info.dsn, self.service.box, self.service.now, key, due_only),
+                daemon=True,
+            )
+            self.requested.discard(key)
+            self.workers[key] = worker
+            worker.start()
+
+    def add_box(self):
+        from brain_dongle.commands.console import SSH_HELP, is_file, setup_box
+
+        c.endwin()
+        try:
+            alias = input('Add box · SSH name > ').strip()
+            if not alias:
+                return
+            if is_file(alias):
+                self.notice = 'Enter a plain SSH name.'
+                return
+            if setup_box(self.service, alias):
+                self.notice = 'Setup failed. Check the box details.'
+                return
+            self.refresh()
+            added = next((r for r in self.registered if r['target']['alias'] == alias), None)
+            if added:
+                self.tab = 1
+                self.by_project = True
+                self.selected = None
+                self.select(next((i for i, r in enumerate(self.projects) if r['id'] == added['id']), 0))
+        except (EOFError, KeyboardInterrupt):
+            self.notice = 'Setup interrupted.'
+        except FAILURES:
+            self.notice = SSH_HELP
+        finally:
+            self.screen.refresh()
+
+    def toggle_projects(self):
+        current = self.current
+        self.by_project = not self.by_project
+        self.selected = None
+        self.starts[1] = 0
+        index = 0
+        if current and current.get('workspace'):
+            index = next(
+                (
+                    i
+                    for i, r in enumerate(self.rows)
+                    if box_id(r) == box_id(current) and r.get('workspace') == current['workspace']
+                ),
+                0,
+            )
+        self.select(index)
+
     def key(self, k):
         self.notice = ''
         if self.height and (self.width < 47 or self.height < 22):
@@ -422,7 +567,7 @@ class Console:
         elif k in ('1', '2', '3', c.KEY_RIGHT, c.KEY_LEFT):
             self.close()
             self.tab = int(k) - 1 if isinstance(k, str) else (self.tab + (1 if k == c.KEY_RIGHT else -1)) % 3
-            if not self.selected:
+            if not self.selected or (not self.current and self.registered):
                 self.select(0)
         elif self.help or self.opened:
             if k == 'e' and 'edit' in self.actions:
@@ -436,6 +581,11 @@ class Console:
             self.icons = not self.icons
         elif k == 'r':
             self.refresh()
+            self.refresh_boxes(scheduled=False)
+        elif k == 'a' and self.tab == 2:
+            self.add_box()
+        elif k == 'p' and self.tab == 1 and self.registered:
+            self.toggle_projects()
         elif k in ENTER and self.current:
             current = self.current
             if self.tab:
@@ -473,6 +623,7 @@ def main(screen, service):
     while True:
         if time.monotonic() - updated >= 2:
             app.refresh()
+            app.refresh_boxes(scheduled=True)
             updated = time.monotonic()
         app.draw()
         try:
