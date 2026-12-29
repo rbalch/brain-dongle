@@ -2,8 +2,9 @@
 
 from uuid import uuid4
 
+from .boxes import Boxes
 from .store import fields
-from .watches import CURRENT, FAILURES, Watches, full, unpack
+from .watches import CURRENT, FAILURES, full, unpack
 
 NOTICE = 'A decision needs your attention.'
 
@@ -35,7 +36,7 @@ def identity(item, actor):
     return None
 
 
-class ConsoleService(Watches):
+class ConsoleService(Boxes):
     def phone_preview(self, key):
         item = self.detail(key)
         if not usable(item) or item['policy']['phone'] == 'off':

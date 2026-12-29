@@ -2,9 +2,10 @@
 
 import json
 import re
+import subprocess
 import sys
 import tomllib
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,8 @@ import psycopg
 
 from brain_dongle import config, db
 from brain_dongle.console import ConsoleService
+from brain_dongle.console.boxes import DEFAULT_POLICY, INTERVAL
+from brain_dongle.console.connection import NAME, endpoint
 from brain_dongle.console.ssh import SSHBox, check_box
 from brain_dongle.console.store import fields, validate
 from brain_dongle.console.watches import full
@@ -93,6 +96,84 @@ def show(w):
             print('No verified write access. Use the native client.')
 
 
+SSH_HELP = 'Check the SSH endpoint, login and key outside the console, then rerun setup.'
+REASONS = {
+    'ssh': SSH_HELP,
+    'overdue': 'Roster overdue. Run bdongle console refresh.',
+    'reading': 'Waiting for the current roster.',
+    'python': 'Check that python3 is on the SSH login path.',
+    'login': 'SSH login changed. ' + SSH_HELP,
+    'socket': 'Check Herdr and its socket on this login.',
+    'invalid': 'Herdr returned an invalid snapshot.',
+    'herdr_missing': 'Check that herdr is on the SSH login path.',
+}
+
+
+def show_box(row):
+    target = row['target']
+    print(f'Box {row["id"]}  {row["company"]}  {target["alias"]}  {row["state"]}  {row["status"]}')
+    print(f'{target["user"]}@{target["host"]}:{target["port"]}  Last success {row["last_success"] or "never"}')
+    print(f'Expires {row["expires"]}')
+    if row['status'] != 'ok':
+        print(REASONS.get(row['reason'], 'No current roster.'))
+        return
+    print(f'{len(row["roster"])} agents')
+    for agent in row['roster']:
+        print('  ', *(agent[k] for k in ('agent', 'state', 'herdr_session', 'workspace_id', 'tab_id', 'pane_id')))
+        if agent.get('worktree'):
+            print('    ', agent['worktree'], agent.get('branch', ''), agent.get('head', ''))
+    for tab in row['layout'].get('tabs', []):
+        print('  Tab', tab['workspace_id'], tab['tab_id'], tab.get('label', ''))
+    for pane in row['layout'].get('panes', []):
+        if 'progress' in pane:
+            print('  Seshat', pane['pane_id'], json.dumps(pane['progress']))
+
+
+def setup_box(service, alias):
+    resolved = endpoint(service.box.resolve(alias))
+    print(f'Box {alias}  {resolved["user"]}@{resolved["host"]}:{resolved["port"]}')
+    previous = next((r for r in service.boxes() if r['target']['alias'] == alias), None)
+    if previous:
+        if endpoint(previous['target']) != resolved:
+            print(SSH_HELP, file=sys.stderr)
+            return 1
+        key = previous['id']
+    else:
+        company = input('Company > ').strip()
+        if not fields({'company': company}, 'company'):
+            print('Enter a company name.', file=sys.stderr)
+            return 1
+        expires = service.now() + timedelta(days=30)
+        print(f'{company} · Read now, on refresh and every {INTERVAL}s when the poller runs, until {expires}.')
+        print('Keep the SSH identity and latest Herdr IDs, agent states, folders, branches, commits and Seshat counts.')
+        print('No pane text, messages, Slack, model calls or work assignments. Background delivery is off.')
+        if input('Type approve to register this box > ') != 'approve':
+            print('No change.')
+            return 0
+        target = service.box.verify_host(resolved)
+        if endpoint(target) != resolved:
+            print(SSH_HELP, file=sys.stderr)
+            return 1
+        try:
+            key = service.register_box(
+                target=target | {'company': company}, policy=DEFAULT_POLICY, personal={}, until=expires
+            )
+        except ValueError:
+            print('Check for an existing login or conflicting company in console list.', file=sys.stderr)
+            return 1
+    service.read_box(key)
+    current = next((r for r in service.boxes() if r['id'] == key), None)
+    if not current:
+        return 1
+    show_box(current)
+    return int(current['status'] != 'ok')
+
+
+def is_file(value):
+    path = Path(value)
+    return not NAME.fullmatch(value) or value.lower().endswith('.toml') or path.exists() or path.is_symlink()
+
+
 def handle(args):
     try:
         cfg = config.load()
@@ -100,11 +181,24 @@ def handle(args):
             service = ConsoleService(conn, box=SSHBox())
             action = args.console_action
             if action == 'setup':
-                setup(service, args.path)
-            elif action == 'list':
+                if is_file(args.path):
+                    setup(service, Path(args.path))
+                else:
+                    try:
+                        return setup_box(service, args.path)
+                    except (subprocess.SubprocessError, OSError, ValueError):
+                        print(SSH_HELP, file=sys.stderr)
+                        return 1
+            elif action in ('list', 'refresh'):
+                if action == 'refresh':
+                    for box in service.boxes():
+                        service.read_box(box['id'])
+                boxes = service.boxes()
+                for box in boxes:
+                    show_box(box)
                 watches = service.watches()
-                if not watches:
-                    print('No watches. Use bdongle console setup FILE.')
+                if not watches and not boxes:
+                    print('Use bdongle console setup SSH-NAME or bdongle console setup FILE.')
                 for w in watches:
                     show(w)
             elif action == 'poll':
@@ -114,12 +208,15 @@ def handle(args):
 
                     notify(service, cfg)
             elif action in ('pause', 'resume', 'cancel', 'revoke'):
-                w = next((w for w in service.watches() if w['id'] == args.id), None)
+                grants = service.boxes() if args.box else service.watches()
+                w = next((w for w in grants if w['id'] == args.id), None)
                 if not w:
-                    print('Watch unavailable.', file=sys.stderr)
+                    print('Grant unavailable.', file=sys.stderr)
                     return 1
                 if action == 'revoke':
                     service.revoke(w['company'])
+                elif args.box:
+                    service.control_box(args.id, action)
                 else:
                     service.control(args.id, action)
             elif action == 'receipt':
@@ -142,7 +239,10 @@ def register(subparsers: Any):
     parser = subparsers.add_parser('console', help='review decisions and manage company watches')
     parser.set_defaults(handler=handle)
     actions = parser.add_subparsers(dest='console_action')
-    actions.add_parser('setup', help='review a local TOML grant and register a watch').add_argument('path', type=Path)
+    actions.add_parser('setup', help='register an SSH box or a TOML watch').add_argument(
+        'path', metavar='SSH-NAME|FILE'
+    )
+    actions.add_parser('refresh', help='read and list current box rosters')
     actions.add_parser('poll', help='run due checks and send permitted alerts')
     actions.add_parser('list', help='show grants, capabilities and last contact')
     for name, desc in [
@@ -152,6 +252,7 @@ def register(subparsers: Any):
         ('revoke', 'delete all watches for the same company'),
         ('receipt', 'check a decision receipt without sending again'),
     ]:
-        actions.add_parser(name, help=desc).add_argument(
-            'id', type=int, metavar='ITEM' if name == 'receipt' else 'WATCH'
-        )
+        command = actions.add_parser(name, help=desc)
+        if name != 'receipt':
+            command.add_argument('--box', action='store_true', help='use a box ID instead of a watch ID')
+        command.add_argument('id', type=int, metavar='ITEM' if name == 'receipt' else 'ID')

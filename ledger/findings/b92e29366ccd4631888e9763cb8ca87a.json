@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "unknown-on-read-failure",
+  "occurrence": "interrupted-read",
+  "evidence": "A poller that stopped after claiming a refresh left the previous roster available for actions.",
+  "correction": "Treat pending or overdue reads as unknown until the next successful read. Exclude stale rows from totals and delivery.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "b92e29366ccd4631888e9763cb8ca87a"
+}
