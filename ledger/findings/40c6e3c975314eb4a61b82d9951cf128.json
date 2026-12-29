@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "recheck-before-install",
+  "occurrence": "revoked-during-review",
+  "evidence": "A revoked grant could still install files or recreate the box on undo.",
+  "correction": "Lock and recheck the current grant after confirmation before acting.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "40c6e3c975314eb4a61b82d9951cf128"
+}

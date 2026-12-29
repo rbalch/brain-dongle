@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "preserve-owner-draft",
+  "occurrence": "scheduled-refresh",
+  "evidence": "A routine poll discarded goal edits even on an unchanged connection.",
+  "correction": "Keep edits while reading and revalidate the target before sending.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "32e2586e65ba4ac2a6fc5f3338c75df5"
+}

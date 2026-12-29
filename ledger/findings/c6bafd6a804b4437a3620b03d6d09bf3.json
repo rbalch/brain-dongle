@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "verify-answer-origin",
+  "occurrence": "stale-slack-owner",
+  "evidence": "A removed owner could answer a connected question after the configured owner changed.",
+  "correction": "Require one matching owner and bind completion to the original thread and audience.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "c6bafd6a804b4437a3620b03d6d09bf3"
+}

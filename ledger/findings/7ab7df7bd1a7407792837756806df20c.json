@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "verify-post-receipt",
+  "occurrence": "github-review-status",
+  "evidence": "The GitHub helper rejected a successful HTTP 200 review receipt.",
+  "correction": "Use the documented status code and verify the response against the approved review.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "7ab7df7bd1a7407792837756806df20c"
+}

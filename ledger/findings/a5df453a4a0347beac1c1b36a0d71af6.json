@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "bind-planner-launch",
+  "occurrence": "replacement-before-first-read",
+  "evidence": "A replacement planner could take a goal after a lost reply about setup.",
+  "correction": "Bind the awaiting client to the launch ID as well as the checkout and pane.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "a5df453a4a0347beac1c1b36a0d71af6"
+}

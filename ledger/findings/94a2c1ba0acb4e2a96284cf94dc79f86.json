@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "bind-request-revision",
+  "occurrence": "revised-client-question",
+  "evidence": "A new revision with the original question ID could leave the previous answer controls active.",
+  "correction": "Include revision in the unique key and retire old controls in the same transaction.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "94a2c1ba0acb4e2a96284cf94dc79f86"
+}

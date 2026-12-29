@@ -6,7 +6,7 @@ Use **[** and **]** to page, **Enter** for details, **Esc** to go back
 and **1–3** for Inbox, Agents and Boxes. **?** shows examples.
 `make demo` still opens practice.
 
-## Before registering a box
+## Before setup
 
 Use an owner-only local PostgreSQL database and a private terminal.
 Run `bdongle db migrate` after upgrading. No collection host gets a watch.
@@ -19,6 +19,12 @@ settings live in PostgreSQL until cancellation, revocation or expiry.
 Check backups, terminal recording, SSH audit logs, agent transcripts, hooks
 and downstream collection separately. Do not register the box if its policy
 forbids these copies. Console tables feed neither search nor training.
+
+For SSH aliases, live projects, planning and optional client delivery,
+follow [Add a box](console-roster.md). The rest of this page covers
+file-based watches. Each watch has its own grant.
+
+## File-based watches
 
 Use a real host name, the SSH login and a separately verified Ed25519
 public host key without the trailing comment. The console uses OpenSSH
@@ -124,7 +130,7 @@ Leave `model = false`. No model runs in this flow.
 **Agent delivery** requires `agent_write = true` under `[policy]` and an
 existing trusted client that implements the contract below. Stock terminal
 access alone cannot deliver an answer. Keep the flag off until you verify
-the client. No package, service or script gets installed by the console.
+the client. Watch setup installs no package, service or script.
 
 **Company Slack** uses the approved user token in
 `BDONGLE_COMPANY_SLACK_TOKEN` on the company box only. Verify access to

@@ -418,6 +418,8 @@ TYPES: dict[str, dict[str, str]] = {
 
 UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
     'console_watch': {('settings',)},
+    'console_review': {('assignment',), ('proposal',), ('post_id',)},
+    'console_review_claim': {('assignment',)},
     'console_item': {('watch', 'kind')},
     'console_attempt': {('item', 'revision')},
     'practice_prompts': {('content_hash',)},
@@ -446,6 +448,18 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
 
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     'console_watch': ('id',),
+    'console_box': ('id',),
+    'console_job': ('id',),
+    'console_job_event': ('id',),
+    'console_request': ('id',),
+    'console_coverage': ('id',),
+    'console_review': ('coverage', 'pr', 'head'),
+    'console_review_event': ('coverage', 'event'),
+    'console_worker': ('workspace', 'channel', 'owner'),
+    'console_launch': ('box',),
+    'console_start': ('id',),
+    'console_review_claim': ('fingerprint',),
+    'console_start_message': ('box', 'stamp'),
     'console_item': ('id',),
     'console_revision': ('item', 'revision'),
     'console_attempt': ('request_id',),

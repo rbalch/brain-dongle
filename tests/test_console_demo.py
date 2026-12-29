@@ -414,3 +414,94 @@ def test_brackets_in_draft(console):
     console.key('[')
     console.key(']')
     assert console.edit == '[]'
+
+
+@pytest.fixture(params=[(48, 22), (80, 24)])
+def projects(console, request):
+    def visit(*keys):
+        for key in keys:
+            console.key(key)
+        return frame(console, *request.param)
+
+    visit('p')
+    return visit
+
+
+def test_project_list(projects):
+    assert 'p Projects' in projects('p')
+    view = projects('p')
+    for text in ('4 projects', '2 need you', 'Payments', 'Web', 'Reports', 'Docs', 'North', 'acme-new'):
+        assert text in view
+
+
+def test_project_feedback_needs_a_separate_post_decision(projects):
+    detail = projects('\n')
+    assert 'Proposed feedback' in detail and 'Nothing posted' in detail
+    assert 'Claude 8a71' in detail and 'Suggest changes' in detail
+    assert 'Personal Slack' in projects('s')
+    revision = projects('e', *'Cover duplicate charges.', '\n')
+    assert 'v2' in revision and 'Cover duplicate charges.' in revision
+    assert 'Nothing posted' in revision
+    pending = projects('y', 's', 'y')
+    assert 'Approve post' in pending and 'Acme/payments #42' in pending
+    assert 'Cover duplicate charges.' in pending and 'Nothing posted' in pending
+    posted = projects('a')
+    assert 'Feedback posted' in posted and 'Follow up' in posted
+    assert 'Approve post' not in projects('s', 'a')
+    assert 'Follow-up received' in projects('f', *'Check again.', '\n')
+
+
+def test_give_work_and_answer_once_in_slack(projects):
+    assert 'Give work' in projects('\n')
+    draft = projects('g', *'Check retries.', '\n')
+    assert 'Codex c129' in draft and 'Check retries.' in draft and 'Send' in draft
+    assert 'Reuse the payments table?' in projects('y', 's')
+    pending = projects('v')
+    assert 'Waiting' in pending and 'Idle' not in pending
+    receipt = projects('v', 'r', *'Use it.', '\n')
+    assert 'received' in receipt and 'Working' in receipt
+    assert 'Codex c129' in receipt and 'Reply' not in receipt
+    assert 'Working' in projects('s', 'r')
+    feedback = projects('v')
+    assert 'Proposed feedback' in feedback and 'Working' in feedback and 'Give work' not in feedback
+    assert 'No assignment' in projects('\x1b', *[curses.KEY_DOWN] * 4, '\n')
+
+
+def test_empty_box_starts_only_one_planner(projects):
+    assert 'Start work' in projects(curses.KEY_END, '\n')
+    review = projects('g', *'Update the catalog.', '\n')
+    assert '~/code/catalog' in review and 'read-only' in review and 'acme-new' in review
+    opened = projects('y', 'y', 'g')
+    assert opened.index('Work ') < opened.index('Planner') < opened.index('Seshat') < opened.index('Watch')
+    assert 'Update the catalog.' in opened and 'Reserved' in opened
+    assert 'Catalog' in projects('\x1b')
+    assert 'Start work' in projects('?')
+    assert 'INBOX' in projects('\x1b', 'p')
+
+
+def test_long_feedback_cannot_be_approved_before_reading(projects):
+    projects('\n', 'e', *('漢' * 177 + 'tail'), '\n')
+    if 'Scroll' not in projects():
+        projects('e', *('漢' * 177 + 'tail'), '\n')
+    assert 'Scroll' in projects('y')
+    view = projects(*[curses.KEY_DOWN] * 30)
+    assert 'tail' in view and 'Suggest changes' in view
+    assert 'Scroll' in projects('y')
+    assert 'Feedback posted' not in projects('a')
+
+
+def test_project_help_does_not_cancel_draft(projects):
+    review = projects('\n', 'g', *'Test retries.', '\n')
+    assert 'PROJECT HELP' in projects('?')
+    assert projects('\x1b') == review
+    assert 'Give work' in projects('n')
+    assert 'Rejected' in projects('n', 'a')
+    assert 'Rejected' in projects('\x1b', 'p', 'p', '\n')
+
+
+def test_project_tabs_and_replies(projects):
+    assert 'Choose a rollout date' in projects(curses.KEY_DOWN, '\n')
+    assert 'Working' in projects('s', 'r', *'Tomorrow.', '\n')
+    assert '1 need' in projects('s', '\x1b')
+    assert '3 of 5 tasks complete' in projects(curses.KEY_DOWN, '\n')
+    assert 'Terminal open' in projects('\x1b', curses.KEY_DOWN, '\n')
