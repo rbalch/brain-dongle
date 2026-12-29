@@ -447,6 +447,9 @@ UNIQUE_KEYS: dict[str, set[tuple[str, ...]]] = {
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     'console_watch': ('id',),
     'console_box': ('id',),
+    'console_job': ('id',),
+    'console_job_event': ('id',),
+    'console_request': ('id',),
     'console_item': ('id',),
     'console_revision': ('item', 'revision'),
     'console_attempt': ('request_id',),

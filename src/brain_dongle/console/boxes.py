@@ -12,8 +12,16 @@ from .store import fields
 from .watches import FAILURES, Watches, full
 
 INTERVAL = 60
-DEFAULT_POLICY = {'display': 'status', 'retain': 'status', 'model': False, 'phone': 'off', 'progress': True}
-FLAGS = {'agent_write', 'archive', 'audience', 'labels', 'progress', 'updates'}
+DEFAULT_POLICY = {
+    'display': 'status',
+    'retain': 'status',
+    'model': False,
+    'phone': 'off',
+    'progress': True,
+    'questions': False,
+    'history': False,
+}
+FLAGS = {'history', 'questions', 'agent_write', 'archive', 'audience', 'labels', 'progress', 'updates'}
 
 
 def validate_box(target, policy, personal):
@@ -147,7 +155,7 @@ class Boxes(Watches):
             return False
         row = rows[0]
         facts = remote.clean_roster({'status': 'ok', 'agents': agents}, **options(row))
-        if facts['status'] == 'ok' and full(row) and row['policy'].get('agent_write'):
+        if facts['status'] == 'ok' and full(row) and (row['policy'].get('agent_write') or row['policy'].get('history')):
             for source, agent in zip(agents, facts['agents'], strict=True):
                 if (
                     fields(source, 'account session')
@@ -157,8 +165,10 @@ class Boxes(Watches):
                 ):
                     agent.update(
                         account=source['account'],
-                        can_answer=source.get('can_answer') is True,
-                        can_assign=source.get('can_assign') is True,
+                        can_answer=source.get('can_answer') is True
+                        and row['policy'].get('agent_write') is True
+                        and row['policy'].get('questions', True),
+                        can_assign=source.get('can_assign') is True and row['policy'].get('agent_write') is True,
                     )
         return self._save_read(row, facts)
 

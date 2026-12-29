@@ -174,6 +174,23 @@ def is_file(value):
     return not NAME.fullmatch(value) or value.lower().endswith('.toml') or path.exists() or path.is_symlink()
 
 
+def show_jobs(service):
+    jobs = service.jobs()
+    if not jobs:
+        print('No tracked jobs.')
+    for job in jobs:
+        owner = job['owner']
+        state = 'Outcome unknown' if job['state'] == 'unknown' else job['state']
+        print(f'Job {job["id"]}  {job["company"]}  {state}  {owner["agent"]} on {owner["alias"]}')
+        print(f'Expires {job["expires"]}')
+        for event in job['events']:
+            source = event['source']
+            who = 'Owner' if 'terminal' in source or source.get('owner') else f'{source["agent"]} on {source["alias"]}'
+            if 'to' in source:
+                who += f' to {source["to"]["agent"]} on {source["to"]["alias"]}'
+            print(f'  {event["occurred"]}  {who}  {event["kind"]}  {json.dumps(event["body"], ensure_ascii=False)}')
+
+
 def handle(args):
     try:
         cfg = config.load()
@@ -189,6 +206,8 @@ def handle(args):
                     except (subprocess.SubprocessError, OSError, ValueError):
                         print(SSH_HELP, file=sys.stderr)
                         return 1
+            elif action == 'jobs':
+                show_jobs(service)
             elif action in ('list', 'refresh'):
                 if action == 'refresh':
                     for box in service.boxes():
@@ -242,6 +261,7 @@ def register(subparsers: Any):
     actions.add_parser('setup', help='register an SSH box or a TOML watch').add_argument(
         'path', metavar='SSH-NAME|FILE'
     )
+    actions.add_parser('jobs', help='show tracked jobs and their history')
     actions.add_parser('refresh', help='read and list current box rosters')
     actions.add_parser('poll', help='run due checks and send permitted alerts')
     actions.add_parser('list', help='show grants, capabilities and last contact')

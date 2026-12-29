@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "follow-client-session",
+  "occurrence": "receipt-after-move",
+  "evidence": "A moved session or a new working state hid pending questions and blocked receipt recovery.",
+  "correction": "Match the verified client across location and status changes and recheck after a receipt.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "7e9680577f2149f79b461f0a6ad1785c"
+}

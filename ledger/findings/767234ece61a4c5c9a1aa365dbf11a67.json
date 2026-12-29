@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "separate-company-grants",
+  "occurrence": "history-and-questions",
+  "evidence": "A company could not distinguish job history and question rights.",
+  "correction": "Check history and question flags separately from sending rights.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "767234ece61a4c5c9a1aa365dbf11a67"
+}

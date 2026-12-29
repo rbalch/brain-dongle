@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "retire-job-questions",
+  "occurrence": "closed-job-controls",
+  "evidence": "Closing a job left a pending question on both screens.",
+  "correction": "Close unresolved prompts with the job or a successful handoff.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "4d0c8c85f9e549b689434591304f569f"
+}

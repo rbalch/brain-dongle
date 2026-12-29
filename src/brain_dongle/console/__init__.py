@@ -1,8 +1,9 @@
 """One owner decision service for the terminal and authenticated Socket Mode events."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from .boxes import Boxes
+from .binding import valid_text
+from .requests import Requests
 from .store import fields
 from .watches import CURRENT, FAILURES, full, unpack
 
@@ -15,12 +16,6 @@ def usable(item):
 
 def reviewable(item):
     return usable(item) and item['state'] == 'pending' and item['policy']['phone'] == 'review' and full(item)
-
-
-def valid_text(text):
-    return (
-        isinstance(text, str) and 0 < len(text) <= 4000 and bool(text.strip()) and text.replace('\n', ' ').isprintable()
-    )
 
 
 def identity(item, actor):
@@ -36,7 +31,7 @@ def identity(item, actor):
     return None
 
 
-class ConsoleService(Boxes):
+class ConsoleService(Requests):
     def phone_preview(self, key):
         item = self.detail(key)
         if not usable(item) or item['policy']['phone'] == 'off':
@@ -46,6 +41,8 @@ class ConsoleService(Boxes):
         return {'text': NOTICE, 'revision': item['revision'], 'draft': item['draft']}
 
     def bind_prompt(self, key, revision, **actor):
+        if isinstance(key, UUID):
+            return self.bind_question(key, revision, actor)
         with self.conn.transaction():
             item = self._current(key, revision)
             if not reviewable(item) or item['prompt'] or not fields(actor, 'thread message'):

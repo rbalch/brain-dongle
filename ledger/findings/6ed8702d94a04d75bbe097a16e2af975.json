@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "verify-post-receipt",
+  "occurrence": "unverified-post",
+  "evidence": "Three caller-provided labels counted as proof of a post.",
+  "correction": "Reject posting claims without independent provider evidence.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "6ed8702d94a04d75bbe097a16e2af975"
+}
