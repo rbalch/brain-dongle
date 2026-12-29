@@ -48,3 +48,17 @@ session. Planners must use the owner tool to show a plan. Review
 coverage supports short, same-repo GitHub changes. Check independent
 watchers by hand. Before use, verify SSH, client login, Slack audience
 and archive, stale requests and receipt recovery with synthetic data.
+
+## PR #236 follow-up on background refresh
+
+Ryan asked whether slow runners caused the CI failures. Both failed
+tests passed locally with trust authentication and failed on the same
+disposable PostgreSQL server with password authentication. Psycopg
+omits the password from `conn.info.dsn`. The worker failed to connect
+before it could start the fake box read.
+
+The worker now opens its own connection with the original settings.
+Keep the existing timeouts. The two new regression cases cover opening
+the terminal directly and after setup. Both failed before the fix.
+All 45 focused tests passed with four workers under each authentication
+method. These checks supplement the original 30 examples.

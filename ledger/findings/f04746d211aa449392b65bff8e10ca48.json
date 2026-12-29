@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "reuse-database-settings",
+  "occurrence": "refresh-worker-auth",
+  "evidence": "A background refresh rebuilt the PostgreSQL connection from a string without its password. The worker exited before reading the roster on password-protected databases.",
+  "correction": "Open each worker connection with the original settings. Test both terminal entry points and compare trust with password authentication.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "f04746d211aa449392b65bff8e10ca48"
+}

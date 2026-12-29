@@ -9,6 +9,7 @@ import pytest
 
 from brain_dongle.console import ConsoleService
 from brain_dongle.console.terminal import Console
+from brain_dongle.db import connect
 from tests.test_console import NOW, grant
 from tests.test_console_roster import AGENT, POLICY, TARGET, Peer
 from tests.test_console_terminal import draw
@@ -40,6 +41,11 @@ def live(db, monkeypatch):
     return service
 
 
+@pytest.fixture
+def open_worker(cli_env):
+    return lambda: connect(cli_env.url, connect_timeout=5)
+
+
 def registered(service):
     key = service.register_box(
         target=TARGET, policy=POLICY | {'progress': True}, personal={}, until=NOW + timedelta(hours=1)
@@ -50,10 +56,10 @@ def registered(service):
 
 
 @pytest.mark.parametrize('size', [(80, 24), (48, 22)])
-def test_projects_and_all_agents(live, size):
+def test_projects_and_all_agents(live, open_worker, size):
     registered(live)
     grant(live)
-    app = Console(Mock(), live)
+    app = Console(Mock(), live, open_worker)
     assert app.tab == 1
     page = draw(app, *size)
     assert 'Projects' in page and 'w1' in page and 'w2' in page
@@ -71,8 +77,8 @@ def test_projects_and_all_agents(live, size):
 
 
 @pytest.mark.parametrize('approve', [False, True])
-def test_add_box(live, monkeypatch, approve):
-    app = Console(Mock(), live)
+def test_add_box(live, open_worker, monkeypatch, approve):
+    app = Console(Mock(), live, open_worker)
     assert 'Add box' in draw(app, 48, 22)
     answers = iter(['acme-dev', 'acme', 'approve' if approve else 'no'])
     monkeypatch.setattr('builtins.input', lambda prompt: next(answers))
@@ -84,11 +90,11 @@ def test_add_box(live, monkeypatch, approve):
 
 
 @pytest.mark.parametrize('stale', [False, True])
-def test_manual_login_rechecks_selection(live, stale, monkeypatch):
+def test_manual_login_rechecks_selection(live, open_worker, stale, monkeypatch):
     key = registered(live)
     login = Mock(return_value=True)
     monkeypatch.setattr(live, 'open_agent', login)
-    app = Console(Mock(), live)
+    app = Console(Mock(), live, open_worker)
     app.key('p')
     app.key(c.KEY_END)
     app.key('\n')
@@ -103,9 +109,9 @@ def test_manual_login_rechecks_selection(live, stale, monkeypatch):
         login.assert_called_once_with(key, AGENT)
 
 
-def test_slow_refresh_does_not_block_keys(live, monkeypatch):
+def test_slow_refresh_does_not_block_keys(live, open_worker, monkeypatch):
     registered(live)
-    app = Console(Mock(), live)
+    app = Console(Mock(), live, open_worker)
     started, release = Event(), Event()
 
     def slow(*a, **kw):
@@ -129,12 +135,12 @@ def test_slow_refresh_does_not_block_keys(live, monkeypatch):
             worker.join(5)
 
 
-def test_pending_inbox_before_projects(live):
+def test_pending_inbox_before_projects(live, open_worker):
     registered(live)
     grant(live)
     watch = live.watches()[0]
     live.observe(target=watch['target'], thread=watch['thread'], check='failed', draft='Inspect this failure.')
-    app = Console(Mock(), live)
+    app = Console(Mock(), live, open_worker)
     assert app.tab == 0 and 'Inspect this failure' in draw(app)
     app.key('2')
     assert 'Inbox (1)' in draw(app)
@@ -142,9 +148,9 @@ def test_pending_inbox_before_projects(live):
     assert app.current and app.current['draft'] == 'Inspect this failure.'
 
 
-def test_due_read_only_after_interval(live):
+def test_due_read_only_after_interval(live, open_worker):
     registered(live)
-    app = Console(Mock(), live)
+    app = Console(Mock(), live, open_worker)
     app.refresh_boxes(scheduled=True)
     assert not app.workers
     live.now = lambda: NOW + timedelta(seconds=61)
@@ -171,3 +177,50 @@ def test_interactive_setup_opens_console_only_after_approval(cli_env, monkeypatc
     for count in (0, 1):
         assert cli.main(['console', 'setup', 'acme-dev']) == 0
         assert launch.call_count == count
+
+
+@pytest.mark.parametrize('setup', [False, True])
+def test_refresh_reuses_configured_database_credentials(cli_env, monkeypatch, capsys, setup):
+    """Even a trust-only test cluster must catch a missing password on the second connection."""
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    from brain_dongle import cli
+
+    peer = Peer()
+    password = 'synthetic refresh credential'
+    monkeypatch.setenv('BDONGLE_DATABASE_URL', make_conninfo(cli_env.url, password=password))
+    monkeypatch.setenv('NO_COLOR', '1')
+    monkeypatch.setattr('brain_dongle.commands.console.SSHBox', lambda: peer)
+    answers = iter(['acme', 'approve'])
+    monkeypatch.setattr('builtins.input', lambda prompt: next(answers))
+    monkeypatch.setattr('sys.stdin.isatty', lambda: setup)
+    monkeypatch.setattr('sys.stdout.isatty', lambda: setup)
+    original_connect = psycopg.connect
+    connections = []
+
+    def authenticated(url, **kwargs):
+        if conninfo_to_dict(url).get('password') != password:
+            raise psycopg.OperationalError('missing synthetic credential')
+        conn = original_connect(cli_env.url, **kwargs)
+        connections.append(conn)
+        return conn
+
+    def refresh(main, *args):
+        app = Console(Mock(), *args)
+        app.key('r')
+        for worker in app.workers.values():
+            worker.join(5)
+            assert not worker.is_alive()
+        assert len(peer.reads) == 2
+        assert connections[-1].closed and not app.service.conn.closed
+
+    monkeypatch.setattr(psycopg, 'connect', authenticated)
+    monkeypatch.setattr(c, 'wrapper', refresh)
+    assert cli.main(['console', 'setup', 'acme-dev']) == 0
+    if not setup:
+        monkeypatch.setattr('sys.stdin.isatty', lambda: True)
+        monkeypatch.setattr('sys.stdout.isatty', lambda: True)
+        assert cli.main(['console']) == 0
+    output = capsys.readouterr()
+    assert password not in output.out + output.err + repr(peer.reads)

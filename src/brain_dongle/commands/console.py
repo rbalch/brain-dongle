@@ -353,6 +353,12 @@ def setup_phone(service, cfg, key, mode):
 def handle(args):
     try:
         cfg = config.load()
+
+        # Psycopg omits the password from conn.info.dsn. Reuse the original
+        # settings for each independent worker connection.
+        def open_worker():
+            return db.connect(cfg.database_url, connect_timeout=5)
+
         with db.connect(cfg.database_url) as conn:
             service = ConsoleService(conn, box=SSHBox())
             action = args.console_action
@@ -370,7 +376,7 @@ def handle(args):
                         ):
                             from brain_dongle.console.terminal import run
 
-                            run(service)
+                            run(service, open_worker)
                         return code
                     except (subprocess.SubprocessError, OSError, ValueError):
                         print(SSH_HELP, file=sys.stderr)
@@ -432,7 +438,7 @@ def handle(args):
             else:
                 from brain_dongle.console.terminal import run
 
-                run(service)
+                run(service, open_worker)
     except (
         OSError,
         subprocess.SubprocessError,

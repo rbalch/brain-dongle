@@ -3,15 +3,14 @@
 import psycopg
 
 from brain_dongle.commands.console import REASONS
-from brain_dongle.db import connect
 
 from . import ConsoleService
 
 
-def read_in_background(url, peer, now, key, scheduled):
+def read_in_background(open_worker, peer, now, key, scheduled):
     # Never share the terminal connection or run watch actions on this worker.
     try:
-        with connect(url, connect_timeout=5) as conn:
+        with open_worker() as conn:
             service = ConsoleService(conn, box=peer, now=now)
             if service.read_box(key, scheduled=scheduled):
                 poll_reviews(service, key)

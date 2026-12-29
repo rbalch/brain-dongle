@@ -140,9 +140,10 @@ def details(row):
 
 
 class Console:
-    def __init__(self, screen, service):
+    def __init__(self, screen, service, open_worker):
         self.screen = screen
         self.service = service
+        self.open_worker = open_worker
         self.ink = colors() if 'NO_COLOR' not in os.environ and c.has_colors() else QueueColors()
         self.tab = 0
         self.show_jobs = False
@@ -583,7 +584,7 @@ class Console:
                 break
             worker = Thread(
                 target=read_in_background,
-                args=(self.service.conn.info.dsn, self.service.box, self.service.now, key, due_only),
+                args=(self.open_worker, self.service.box, self.service.now, key, due_only),
                 daemon=True,
             )
             self.requested.discard(key)
@@ -737,13 +738,13 @@ class Console:
         return max(0, min(last, pos + delta.get(k, 0)))
 
 
-def main(screen, service):
+def main(screen, service, open_worker):
     screen.keypad(True)
     screen.timeout(1000)
     c.set_escdelay(35)
     with suppress(c.error):
         c.curs_set(0)
-    app = Console(screen, service)
+    app = Console(screen, service, open_worker)
     updated = time.monotonic()
     while True:
         if time.monotonic() - updated >= 2:
@@ -759,5 +760,5 @@ def main(screen, service):
             return
 
 
-def run(service):
-    c.wrapper(main, service)
+def run(service, open_worker):
+    c.wrapper(main, service, open_worker)

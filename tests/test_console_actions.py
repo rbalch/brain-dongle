@@ -22,7 +22,7 @@ def app(db, monkeypatch):
     key = service.register_box(target=TARGET, policy=POLICY, personal={}, until=NOW + timedelta(hours=1))
     service.enable_clients(key, actor=OWNER, history=True, questions=True, updates=True)
     service.read_box(key)
-    result = Console(Mock(), service)
+    result = Console(Mock(), service, Mock())
     result.key('p')
     return result
 
