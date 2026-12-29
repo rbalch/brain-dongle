@@ -115,7 +115,14 @@ class Connection:
                     raise ValueError('unknown SSH identity')
                 return resolved | {'host_id': key}
             helper = 'remote.py' if request['op'] in ('roster', 'locate') else 'install.py'
+            if request['op'] == 'launch':
+                helper = 'launch_remote.py'
             source = resources.files('brain_dongle.console').joinpath(helper).read_text()
+            if request['op'] == 'provider':
+                # Share the pinned installation and receipt checks without loading
+                # any Python modules from the company checkout.
+                source = source.split("if __name__ == '__main__':")[0]
+                source += resources.files('brain_dongle.console').joinpath('provider.py').read_text()
             if request['deadline'] <= time.time():
                 raise TimeoutError('grant expired')
             with tempfile.TemporaryFile() as response:
@@ -174,6 +181,9 @@ class Connection:
             request['hashes'] = {name: hashlib.sha256(body.encode()).hexdigest() for name, body in sources.items()}
         return self._connect(target, request=request)
 
+    def launch(self, target, *, deadline, action, **params):
+        return self._client_request(target, 'launch', deadline, action=action, **params)
+
     def install_clients(self, target, *, deadline, questions, updates, remove=False):
         return (
             self._client_request(
@@ -200,3 +210,6 @@ class Connection:
         return self._client_request(
             target, 'check_receipt', time.time() + 15, request_id=request_id, kind=kind, revision=revision
         ).get('status', 'unknown')
+
+    def provider(self, target, *, action, deadline, **params):
+        return self._client_request(target, 'provider', deadline, action=action, **params)

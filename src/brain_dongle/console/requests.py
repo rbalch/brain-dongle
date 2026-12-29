@@ -149,6 +149,9 @@ class Requests(Jobs):
             return False
 
     def assign(self, *, target, text, actor, request_id=None):
+        return self._assign(target=target, text=text, actor=actor, request_id=request_id, review_assignment=None)
+
+    def _assign(self, *, target, text, actor, request_id, review_assignment):
         if actor != OWNER or not valid_text(text) or self.conn.info.transaction_status:
             return False
         key = uuid4() if request_id is None else request_id
@@ -160,9 +163,9 @@ class Requests(Jobs):
                 return False
             until = box['expires']
             claim = self.conn.execute(
-                """insert into console_request(id,box,target,kind,revision,created,expires,state)
-                values (%s,%s,%s,'assignment',1,%s,%s,'unknown') on conflict do nothing""",
-                (key, target['box'], Jsonb(target), self.now(), until),
+                """insert into console_request(id,box,target,kind,revision,created,expires,state,review_assignment)
+                values (%s,%s,%s,'assignment',1,%s,%s,'unknown',%s) on conflict do nothing""",
+                (key, target['box'], Jsonb(target), self.now(), until, review_assignment),
             )
             if not claim.rowcount:
                 return False

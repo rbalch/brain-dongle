@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "bind-review-source",
+  "occurrence": "posted-follow-up",
+  "evidence": "A changed provider account did not stop follow-up on a posted review.",
+  "correction": "Verify the original provider account and PR before the follow-up.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "9fcdd5ef52c944beb05508881bcef3b7"
+}

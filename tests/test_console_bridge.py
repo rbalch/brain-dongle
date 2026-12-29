@@ -304,3 +304,20 @@ def test_changed_checkout_after_queue_rejects_before_read(checked_out, monkeypat
     git('switch', '-c', 'other')
     assert client.take() is None
     assert receipt(request) == {'status': 'changed'}
+
+
+def test_feedback_carries_only_the_active_assignment(connected):
+    client, pool, _ = connected
+    request = delivery()
+    sent = pool.submit(bridge.exchange, request)
+    assert client.take() == 'Inspect'
+    client.started()
+    assert sent.result() == {'status': 'received'}
+    for expected in (request['request_id'], None):
+        prompt = pool.submit(client.ask, 'Draft', kind='feedback')
+        wait_for_question()
+        data = row(questions=True)['prompt']
+        assert client.local_answer(data['question'], 'Yes')
+        assert prompt.result(timeout=2) == 'Yes'
+        client.idle()
+        assert data.get('assignment') == expected

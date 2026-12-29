@@ -200,10 +200,14 @@ class Bridge:
             'herdr_session': 'default',
             'state': 'idle',
         }
+        launch_id = os.environ.pop('BDONGLE_LAUNCH_ID', None)
+        if launch_id and _uuid(launch_id):
+            self.info['launch_id'] = launch_id
         self.path = _socket(self.info['connection'])
         self.lock = threading.Condition()
         self.closed = False
         self.receipts = {}
+        self.active_assignment = None
         self.pending = None
         self.payload = None
         self.prompt: dict | None = None
@@ -314,6 +318,7 @@ class Bridge:
         if kind in ('assignment', 'handoff'):
             if self.info['state'] != 'idle' or 'question' in target:
                 return changed
+            self.active_assignment = key
             self.info.pop('update', None)
             self.info.pop('updated', None)
         elif self.grant.get('questions') is not True or not self._matches(target.get('question'), kind, text):
@@ -374,6 +379,7 @@ class Bridge:
 
     def idle(self):
         with self.lock:
+            self.active_assignment = None
             self.info['state'] = 'idle'
             self.pending = None
             self.lock.notify_all()
@@ -408,6 +414,8 @@ class Bridge:
                 'free_reply': free_reply,
                 'deadline': until,
             }
+            if self.active_assignment and kind == 'feedback':
+                self.prompt['assignment'] = self.active_assignment
             self.info['state'] = 'waiting'
             self._show()
             return self._consume(until)

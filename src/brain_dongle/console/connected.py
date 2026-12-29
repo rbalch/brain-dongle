@@ -47,6 +47,8 @@ def join_clients(row, facts, result):
             agents.remove(prior)
         agent = {k: v for k, v in pane.items() if k != 'progress'}
         agent.update({k: item[k] for k in ('session', 'connection', 'agent', 'herdr_session', 'mode', 'state')})
+        if 'launch_id' in item and re.fullmatch(_UUID, item['launch_id']):
+            agent['launch_id'] = item['launch_id']
         # This is a login binding, never a model-provided or transient billing ID.
         agent.update(
             account=row['target']['user'],
@@ -161,6 +163,8 @@ class Connected(Requests):
                 if prompt['kind'] == 'answer':
                     self.question(**args, choices=prompt.get('choices', []), free_reply=prompt.get('free_reply', True))
                 else:
+                    if 'assignment' in prompt:
+                        args['assignment'] = prompt['assignment']
                     self.feedback(**args, state='proposed')
                 saved = self.rows(
                     """select * from console_request where box=%s and state='pending'

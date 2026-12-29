@@ -30,7 +30,11 @@ def same_prompt(saved, target, prompt, deadline):
     if not body or prompt['text'] != body['text']:
         return False
     if saved['kind'] == 'feedback':
-        return not prompt.get('choices') and prompt.get('free_reply', True) is True
+        return (
+            body.get('assignment') == prompt.get('assignment')
+            and not prompt.get('choices')
+            and prompt.get('free_reply', True) is True
+        )
     return (
         saved['kind'] == 'answer'
         and prompt.get('choices', []) == body['choices']
