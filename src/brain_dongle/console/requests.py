@@ -15,7 +15,9 @@ OWNER = {'terminal': 'owner'}
 
 
 def same_client(a, b):
-    return all(a.get(k) == b.get(k) for k in ('box', 'session', 'herdr_session', 'account', 'agent', 'worktree'))
+    return all(
+        a.get(k) == b.get(k) for k in ('box', 'session', 'herdr_session', 'account', 'agent', 'connection', 'worktree')
+    )
 
 
 def phone_allowed(box):

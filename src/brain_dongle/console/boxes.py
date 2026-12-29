@@ -131,6 +131,9 @@ class Boxes(Watches):
             == 1
         )
 
+    def save_connected(self, row, facts):
+        raise ValueError('client integration unavailable')
+
     def read_box(self, key, *, scheduled=False):
         rows = self._claim_read(key, scheduled)
         if not rows:
@@ -140,9 +143,11 @@ class Boxes(Watches):
             flags = options(row)
             result = self.box.roster(row['target'], deadline=row['expires'].timestamp(), **flags)
             facts = remote.clean_roster(result, **flags)
+            if facts['status'] == 'ok' and row['policy'].get('connected'):
+                return self.save_connected(row, facts)
         except subprocess.CalledProcessError as exc:
             facts = {'status': 'unknown', 'reason': 'python' if exc.returncode == 127 else 'ssh'}
-        except (*FAILURES, RecursionError):
+        except (*FAILURES, RecursionError, OverflowError):
             facts = {'status': 'unknown', 'reason': 'ssh'}
         return self._save_read(row, facts)
 
@@ -183,6 +188,8 @@ class Boxes(Watches):
         if not row or row['state'] != 'active' or row['status'] != 'ok':
             return False
         names = ('herdr_session', 'agent', 'session')
+        if 'connection' in selection:
+            names += ('connection',)
         if not fields(selection, ' '.join(names)):
             return False
         identity = {name: selection[name] for name in names}
@@ -190,11 +197,20 @@ class Boxes(Watches):
             return False
         deadline = row['expires'].timestamp()
         try:
+            if 'connection' in selection:
+                if not self.read_box(key):
+                    return False
+                fresh = next((r for r in self.boxes() if r['id'] == key), None)
+                if not fresh or fresh['status'] != 'ok' or fresh['target'] != row['target']:
+                    return False
+                if sum(all(a.get(k) == v for k, v in identity.items()) for a in fresh['roster']) != 1:
+                    return False
+                return self.box.login(row['target'], deadline=deadline) == 0
             result = self.box.locate(row['target'], identity, deadline)
             if result.get('status') != 'ok' or any(result['location'].get(k) != v for k, v in identity.items()):
                 return False
             if row not in self.boxes():
                 return False
             return self.box.login(row['target'], deadline=deadline) == 0
-        except (*FAILURES, RecursionError):
+        except (*FAILURES, RecursionError, OverflowError):
             return False

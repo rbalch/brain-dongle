@@ -53,3 +53,28 @@ without using a late answer. Claude enforced its one-second tool timeout.
 The Codex probe uses a 200 ms deadline in the tool host. A native terminal
 answer racing a remote one and receipt recovery across disconnects still
 need separate checks.
+
+## Test the opt-in connector
+
+In the same network namespace, run both modes through setup, delivery,
+a question, a follow-up and removal.
+
+```sh
+nix develop -c unshare --user --map-root-user --net sh -ec '
+  ip link set dev lo up
+  uv run python scripts/console_bridge_probe.py plan
+  uv run python scripts/console_bridge_probe.py work
+'
+```
+
+These checks use separate profiles outside the checkout. Keep the
+Codex profile outside the worktree. The connector checks the active
+provider, working folder and write permissions. It refuses project
+config, hooks, apps, plugins, notification commands and enabled MCP
+servers that could change the scope of the work. Run an ordinary
+session for setups outside these limits.
+
+The account switch experiment above measures what the API reports.
+The connector always warns that the signed-in account may differ from
+the box owner. Neither a missing billing ID nor a deliberate change
+blocks work on the same approved login and session.

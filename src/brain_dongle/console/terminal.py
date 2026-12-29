@@ -4,11 +4,13 @@ import curses as c
 import os
 import time
 from contextlib import suppress
+from copy import deepcopy
 from datetime import timedelta
 from threading import Thread
 
 from brain_dongle.tag_queue import QueueColors, clip, colors, wrapped
 
+from . import actions as connected
 from .projects import catalog, live_details, read_in_background, summary
 from .watches import FAILURES
 
@@ -21,6 +23,13 @@ HELP = """1 Inbox   2 Agents   3 Boxes
 c changes the preview size. i toggles icons.
 a adds a box from Boxes. r refreshes boxes.
 p switches Projects and Agents.
+j opens Jobs inside Agents. Track job
+from a connected agent. Open a job to
+hand off to another agent or close it.
+Review the destination and text first.
+Tab shows actions such as Give work.
+A reply or choice answers immediately.
+Connect clients from a box's details.
 Press Enter on a project to see its tabs.
 Open in Herdr uses a verified SSH login.
 Choose the session yourself on the box.
@@ -44,12 +53,19 @@ def clean(value):
 
 def box_id(row):
     t = row['target']
+    if row.get('entry') in ('question', 'job'):
+        return ('registered', t['box'])
     if 'entry' in row:
         return ('registered', row['id'])
     return t['company'], t['host'], t['host_id'], t.get('user')
 
 
 def session(row):
+    if row.get('entry') == 'job':
+        return (*box_id(row), ('job', row['id']))
+    if row.get('entry') == 'question':
+        a = row['target']
+        return (*box_id(row), (a['herdr_session'], a['agent'], a.get('session'), a['pane_id']))
     if row.get('entry') == 'project':
         return (*box_id(row), ('workspace', row['workspace']))
     if row.get('entry') == 'agent':
@@ -82,6 +98,9 @@ def agent_state(row):
 
 
 def details(row):
+    if row.get('entry') in ('question', 'job', 'new job'):
+        yield from connected.details(row)
+        return
     if 'entry' in row:
         yield from live_details(row)
         return
@@ -122,6 +141,7 @@ class Console:
         self.service = service
         self.ink = colors() if 'NO_COLOR' not in os.environ and c.has_colors() else QueueColors()
         self.tab = 0
+        self.show_jobs = False
         self.workers = {}
         self.requested = set()
         self.by_project = False
@@ -143,6 +163,8 @@ class Console:
             self.select(0)
 
     def close(self):
+        self.refreshing = False
+        self.review = self.recipient = None
         self.opened = None
         self.editing = ''
         self.text = ''
@@ -170,23 +192,44 @@ class Console:
             [*agents, *live.values()], key=lambda row: (*STATES, 'done', 'unknown').index(agent_state(row))
         )
         self.boxes = [*self.registered, *boxes.values()]
+        questions = self.service.questions()
+        if isinstance(questions, list):
+            self.inbox = [*(r | {'entry': 'question'} for r in questions), *self.inbox]
+        self.jobs = connected.jobs(self.service, self.agents) if self.show_jobs else []
         if self.by_project and not self.registered:
             self.by_project = False
         if self.opened:
             current = self.current
-            if not current or (not self.tab and stamp(current) != stamp(self.opened)):
+            if 'entry' in self.opened and (self.editing or self.review):
+                self.refreshing = connected.refreshing(self.opened, self.registered)
+                if self.refreshing:
+                    self.actions = []
+                    self.menu = None
+                    self.seen = self.scroll = 0
+                    return
+                if connected.same_draft(self.opened, current):
+                    return
+            if (
+                not current
+                or (self.opened.get('entry') == 'question' and current != self.opened)
+                or (not self.tab and 'entry' not in self.opened and stamp(current) != stamp(self.opened))
+            ):
                 self.close()
                 self.notice = 'Request changed or gone. Select again.'
             elif self.tab and current != self.opened:
                 self.close()
-                self.notice = 'Watch changed. Open again.'
+                self.notice = 'Target changed or stale. Open again.'
 
     @property
     def rows(self):
+        if self.tab == 1 and self.show_jobs:
+            return self.jobs
         return (self.inbox, self.projects if self.by_project else self.agents, self.boxes)[self.tab]
 
     @property
     def current(self):
+        if self.opened and self.opened.get('entry') == 'new job':
+            return connected.new_job(self.agents)
         for row in self.rows:
             if not self.tab and self.item_id == row['id']:
                 return row
@@ -250,7 +293,9 @@ class Console:
         end = min(len(rows), start + self.capacity)
         self.put(0, f'BRAIN DONGLE   ·   {start + 1 if rows else 0}-{end} of {len(rows)}', self.ink.key)
         heading = '   '.join(f'{sum(agent_state(r) == s for r in self.agents)} {s}' for s in STATES)
-        if self.tab == 1 and self.by_project:
+        if self.tab == 1 and self.show_jobs:
+            heading = 'Jobs · n New job · j Agents'
+        elif self.tab == 1 and self.by_project:
             heading = 'Projects  ·  p All agents'
         elif self.tab == 2:
             heading = 'a Add box   ·   r Refresh'
@@ -278,7 +323,16 @@ class Console:
             t = row['target']
             style = self.ink.choice if i == pos else self.ink.panel
             self.put(y, '▸ ' if i == pos else '  ', style)
-            if self.tab == 0:
+            if row.get('entry') == 'question':
+                name = {'answer': 'Question', 'feedback': 'Proposal', 'assignment': 'Work'}.get(row['kind'], 'Request')
+                self.put(y, f'{name} · {t["company"]} · {t["agent"]} · {t["alias"]}', style, 2, w - 13)
+                self.put(y, row['state'], style, w - 10)
+                if stride == 3:
+                    self.put(y + 1, (row['body'] or {}).get('text', 'Outcome unknown. Check receipt.'), style, 3)
+                    self.put(y + 2, '─' * (w - 3), self.ink.frame, 2)
+            elif row.get('entry') == 'job':
+                self.put(y, f'{row["id"]} {row["company"]} {row["state"]} · {row["goal"]}', style, 2)
+            elif self.tab == 0:
                 ev = row['evidence']
                 topic = 'Reply' if row['kind'] == 'reply' else ev.get('check', row['kind'])
                 name = destination(row)
@@ -320,6 +374,10 @@ class Console:
         keys = 'p Projects' if self.tab == 1 and self.registered else 'c Compact  i Icons'
         if self.tab == 1 and self.by_project:
             keys = 'p All agents'
+        if self.tab == 1 and self.registered:
+            keys = 'j Jobs  ' + keys
+            if self.show_jobs:
+                keys = 'j Agents  n New job'
         if self.tab == 2:
             keys = 'a Add box'
         self.put(h - 1, keys + '  r Refresh  ? Help  q Quit', self.ink.key)
@@ -334,6 +392,11 @@ class Console:
     def panel(self):
         h, w = self.height, self.width
         row = self.opened or {}
+        if self.refreshing:
+            self.put(h - 1, 'Refreshing target · Wait to send · Esc Cancel', self.ink.warning)
+            if not self.editing:
+                self.put(3, self.review or '')
+                return
         if self.editing:
             self.put(0, self.editing.title() + ' draft', self.ink.key)
             body = self.text[: self.cursor] + '▏' + self.text[self.cursor :]
@@ -343,9 +406,24 @@ class Console:
             for i, line in enumerate(lines[first : first + h - 5]):
                 self.put(3 + i, line.text, self.ink.panel, 1)
             self.put(h - 2, self.notice or '←→ Move   Home/End   Del   Backspace')
-            self.put(h - 1, 'Enter Save draft   Esc Cancel')
+            key = 'Save draft'
+            if self.editing in ('reply', 'suggest changes'):
+                key = 'Send reply'
+            elif self.editing in ('close job', 'track job'):
+                key = self.editing.title()
+            elif 'entry' in row:
+                key = 'Review'
+            if not self.refreshing:
+                self.put(h - 1, 'Enter ' + key + '   Esc Cancel')
             return
         body = HELP if self.help else '\n'.join(details(row))
+        if self.review and not self.help and row.get('entry') == 'new job':
+            body = 'Goal · ' + self.review + '\n' + body
+        elif self.review and not self.help:
+            title = 'Hand off' if row['entry'] == 'job' else 'Give work'
+            body = '\n'.join(
+                [title, *connected.recipient(self.recipient), '── Exact text ──', self.review, '── End ──']
+            )
         if self.tab == 2 and not self.help:
             body += '\n' + '\n'.join(self.roster(row))
         lines = list(wrapped(body, w - 3))
@@ -364,19 +442,21 @@ class Console:
             self.put(h - 2, '←→ ' + self.actions[self.menu].title() + '   Enter Confirm   Esc Back', self.ink.warning)
         elif self.actions:
             caption = 'Tab  ' + ' '.join(a.title() for a in self.actions)
-            if not self.tab and row['state'] == 'pending' and 'approve' not in self.actions:
+            if not self.tab and 'entry' not in row and row['state'] == 'pending' and 'approve' not in self.actions:
                 caption = 'Scroll to review  ·  Tab Actions'
             self.put(h - 2, caption, self.ink.key)
         elif not self.help:
-            self.put(h - 2, 'No actions available.', self.ink.warning)
+            self.put(h - 2, 'Scroll to review' if self.seen < len(lines) else 'No actions available.', self.ink.warning)
         self.put(h - 1, '↑↓ Scroll  [ ] Page  Esc Back  ? Help  q Quit', self.ink.key)
 
     def options(self, complete):
         row = self.opened or {}
+        if row.get('entry') == 'new job':
+            return [f'track {n + 1}' for n in range(len(row['targets']))] if complete else []
+        if self.review:
+            return ['send', 'change draft'] if complete else []
         if 'entry' in row:
-            if row['entry'] == 'agent' and row['agent'].get('session'):
-                return ['open in herdr']
-            return []
+            return connected.options(row, complete)
         if self.tab:
             return ['ssh'] if row['status'] == 'ok' and row['state'] == 'active' else []
         if row['status'] != 'ok' or row['watch_state'] != 'active':
@@ -399,6 +479,10 @@ class Console:
     def act(self, action):
         row = self.opened or {}
         self.menu = None
+        if 'entry' in row and action != 'open in herdr':
+            if self.editing or action in self.actions:
+                connected.act(self, action)
+            return
         if action in ('edit', 'ask') and not self.editing:
             self.overflow = False
             self.editing = action
@@ -443,6 +527,8 @@ class Console:
                 self.notice = 'Draft limit reached. Delete to continue.'
             return
         if k == '\x1b':
+            if self.refreshing or self.editing == 'new job':
+                self.close()
             self.editing = self.text = ''
             return
         p = self.cursor
@@ -510,6 +596,7 @@ class Console:
             if added:
                 self.tab = 1
                 self.by_project = True
+                self.show_jobs = False
                 self.selected = None
                 self.select(next((i for i, r in enumerate(self.projects) if r['id'] == added['id']), 0))
         except (EOFError, KeyboardInterrupt):
@@ -540,6 +627,8 @@ class Console:
         self.notice = ''
         if self.height and (self.width < 47 or self.height < 22):
             return k != 'q'
+        if self.refreshing and k in ENTER:
+            return True
         if self.editing:
             self.edit(k)
             return True
@@ -553,6 +642,8 @@ class Console:
                 self.menu = None
             else:
                 self.close()
+        elif self.refreshing:
+            return True
         elif k == '?':
             self.help = not self.help
             self.menu = None
@@ -584,12 +675,30 @@ class Console:
             self.refresh_boxes(scheduled=False)
         elif k == 'a' and self.tab == 2:
             self.add_box()
+        elif k == 'n' and self.show_jobs and self.tab == 1:
+            self.refresh()
+            new = connected.new_job(self.agents)
+            if new['targets']:
+                self.opened = deepcopy(new)
+                self.editing = 'new job'
+                self.cursor = 0
+                self.overflow = False
+            else:
+                self.notice = 'No connected agents with history access.'
+        elif k == 'j' and self.tab == 1:
+            self.show_jobs = not self.show_jobs
+            self.by_project = False
+            self.selected = None
+            self.starts[1] = 0
+            self.refresh()
+            self.select(0)
         elif k == 'p' and self.tab == 1 and self.registered:
+            self.show_jobs = False
             self.toggle_projects()
         elif k in ENTER and self.current:
             current = self.current
-            if self.tab:
-                self.opened = current
+            if self.tab or current.get('entry') == 'question':
+                self.opened = deepcopy(current)
             else:
                 detail = self.service.detail(current['id'])
                 if detail and stamp(detail) == stamp(current):

@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "follow-client-session",
+  "occurrence": "connector-login",
+  "evidence": "Manual login checked only native session IDs, missing bridge sessions.",
+  "correction": "Check the fresh connector roster and connection ID before login.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "b5195dda6c824318b084b2982fc50c8f"
+}

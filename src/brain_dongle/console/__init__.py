@@ -3,9 +3,9 @@
 from uuid import UUID, uuid4
 
 from .binding import valid_text
+from .connected import Connected
 from .coverage import Coverage
 from .planning import plan_start as plan_start
-from .requests import Requests
 from .store import fields
 from .watches import CURRENT, FAILURES, full, unpack
 
@@ -33,7 +33,7 @@ def identity(item, actor):
     return None
 
 
-class ConsoleService(Coverage, Requests):
+class ConsoleService(Coverage, Connected):
     def phone_preview(self, key):
         item = self.detail(key)
         if not usable(item) or item['policy']['phone'] == 'off':

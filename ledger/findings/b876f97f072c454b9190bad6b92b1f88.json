@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "limit-job-history",
+  "occurrence": "pre-track-update",
+  "evidence": "A box clock ahead of the console could import the last update into a new job.",
+  "correction": "Pin the current update marker on tracking and handoff.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "b876f97f072c454b9190bad6b92b1f88"
+}

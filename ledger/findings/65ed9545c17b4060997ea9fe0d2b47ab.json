@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "bound-client-checkout",
+  "occurrence": "extra-writable-folders",
+  "evidence": "A workspace-write sandbox could allow folders outside the approved worktree.",
+  "correction": "Check the client checkout and writable roots before accepting work.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "65ed9545c17b4060997ea9fe0d2b47ab"
+}

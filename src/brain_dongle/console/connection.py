@@ -1,5 +1,6 @@
 """Use the owner's OpenSSH config and independently pin the negotiated key."""
 
+import hashlib
 import json
 import os
 import re
@@ -113,7 +114,8 @@ class Connection:
                 if result.stdout.rstrip('\n') != resolved['user'] or not KEY.fullmatch(key):
                     raise ValueError('unknown SSH identity')
                 return resolved | {'host_id': key}
-            source = resources.files('brain_dongle.console').joinpath('remote.py').read_text()
+            helper = 'remote.py' if request['op'] in ('roster', 'locate') else 'install.py'
+            source = resources.files('brain_dongle.console').joinpath(helper).read_text()
             if request['deadline'] <= time.time():
                 raise TimeoutError('grant expired')
             with tempfile.TemporaryFile() as response:
@@ -159,3 +161,42 @@ class Connection:
 
     def login(self, target, *, deadline):
         return self._connect(target, login_deadline=deadline)
+
+    def _client_request(self, target, op, deadline, **params):
+        sources = {
+            name: resources.files('brain_dongle.console').joinpath(name).read_text()
+            for name in ('bridge.py', 'client.py')
+        }
+        request = {'target': target, 'op': op, 'deadline': deadline, **params}
+        if op in ('install', 'uninstall'):
+            request['sources'] = sources
+        else:
+            request['hashes'] = {name: hashlib.sha256(body.encode()).hexdigest() for name, body in sources.items()}
+        return self._connect(target, request=request)
+
+    def install_clients(self, target, *, deadline, questions, updates, remove=False):
+        return (
+            self._client_request(
+                target, 'uninstall' if remove else 'install', deadline, questions=questions, updates=updates
+            ).get('status')
+            == 'ok'
+        )
+
+    def clients(self, target, *, deadline, questions, updates):
+        return self._client_request(target, 'clients', deadline, questions=questions, updates=updates)
+
+    def deliver_connected(self, *, target, until, request_id, kind, text, revision):
+        return self._client_request(
+            target,
+            'deliver_connected',
+            until.timestamp(),
+            request_id=request_id,
+            kind=kind,
+            text=text,
+            revision=revision,
+        ).get('status', 'unknown')
+
+    def check_receipt(self, *, target, request_id, kind, revision=1):
+        return self._client_request(
+            target, 'check_receipt', time.time() + 15, request_id=request_id, kind=kind, revision=revision
+        ).get('status', 'unknown')

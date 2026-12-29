@@ -61,6 +61,8 @@ def layout(row):
             yield f'  {pane["pane_id"]}  {status}'
             if pane.get('worktree'):
                 yield f'  {pane["worktree"]}  {pane.get("branch", "")}'
+            if pane.get('update'):
+                yield '  ' + pane['update']
             progress = pane.get('progress')
             if progress and progress['status'] == 'ok':
                 yield f'  Seshat  {progress["integrated"]}/{progress["total"]} done  {progress["reviews"]} in review'
@@ -81,6 +83,16 @@ def live_details(row):
         a = row['agent']
         yield f'{a["agent"]}  {a["state"]}  ·  Visible'
         yield f'{a["herdr_session"]}  {a["workspace_id"]}  {a["tab_id"]}  {a["pane_id"]}'
+        if a.get('connection'):
+            yield f'Connected · {a["mode"]}'
+            if a.get('can_answer'):
+                yield 'Can answer'
+            if a.get('can_assign') and a['state'] == 'idle':
+                yield 'Can take work'
+            yield a['billing_warning']
+            for pane in row['layout'].get('panes', []):
+                if pane['pane_id'] == a['pane_id'] and pane.get('update'):
+                    yield pane['update']
         if a.get('worktree'):
             yield f'{a["worktree"]}  {a.get("branch", "")}'
             yield f'Head  {a.get("head", "unknown")}'

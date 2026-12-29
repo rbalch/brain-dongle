@@ -10,7 +10,18 @@ from .watches import FAILURES, full
 
 OWNER = {'terminal': 'owner'}
 EVENTS = ('question', 'answer', 'feedback', 'decision', 'result', 'progress', 'assignment')
-IDENTITY = ('box', 'company', 'host_id', 'user', 'herdr_session', 'agent', 'session', 'account', 'worktree')
+IDENTITY = (
+    'box',
+    'company',
+    'host_id',
+    'user',
+    'herdr_session',
+    'agent',
+    'session',
+    'account',
+    'connection',
+    'worktree',
+)
 
 
 def same_owner(left, right):
@@ -37,6 +48,14 @@ class Jobs(Boxes):
             (job, kind, Jsonb(source), text, self.now()),
         )
 
+    def _marker(self, target):
+        if target.get('connection'):
+            rows = self.rows('select layout from console_box where id=%s', (target['box'],))
+            for pane in rows[0]['layout'].get('panes', []):
+                if pane['pane_id'] == target['pane_id'] and 'updated' in pane:
+                    return {'updated': pane['updated']}
+        return {}
+
     def track(self, *, target, goal):
         if not valid_text(goal) or 'question' in target:
             return None
@@ -49,7 +68,7 @@ class Jobs(Boxes):
                 values (%s,%s,%s,%s,%s) returning id""",
                 (row['company'], goal, Jsonb(target), [row['id']], row['expires']),
             )[0]['id']
-            self._event(key, target, 'goal', goal)
+            self._event(key, target | self._marker(target), 'goal', goal)
             return key
 
     def _job_event(self, job, target, kind, text):
@@ -150,7 +169,14 @@ class Jobs(Boxes):
             if not until:
                 return None
             request = str(uuid4())
-            pending = {'request': request, 'revision': revision, 'target': target, 'text': text, 'owner': row['owner']}
+            pending = {
+                'request': request,
+                'revision': revision,
+                'target': target,
+                'text': text,
+                'owner': row['owner'],
+                'marker': self._marker(target),
+            }
             self.conn.execute(
                 """update console_job set state='pending', pending=%s,expires=%s,grants=%s where id=%s""",
                 (Jsonb(pending), until, sorted({*row['grants'], target['box']}), job),
@@ -187,7 +213,7 @@ class Jobs(Boxes):
             )
             if outcome == 'received':
                 self._retire_questions(job)
-            self._event(job, target, outcome, pending['request'])
+            self._event(job, target | pending.get('marker', {}), outcome, pending['request'])
             return outcome
 
     def handoff_receipt(self, job):

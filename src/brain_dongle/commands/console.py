@@ -1,6 +1,7 @@
 """Local owner controls for the console and the scheduled watch runner."""
 
 import json
+import logging
 import re
 import subprocess
 import sys
@@ -10,10 +11,12 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from brain_dongle import config, db
 from brain_dongle.console import ConsoleService
 from brain_dongle.console.boxes import DEFAULT_POLICY, INTERVAL
+from brain_dongle.console.connected import WARNING
 from brain_dongle.console.connection import NAME, endpoint
 from brain_dongle.console.ssh import SSHBox, check_box
 from brain_dongle.console.store import fields, validate
@@ -191,6 +194,113 @@ def show_jobs(service):
             print(f'  {event["occurred"]}  {who}  {event["kind"]}  {json.dumps(event["body"], ensure_ascii=False)}')
 
 
+def connect_clients(service, args):
+    row = next((r for r in service.boxes() if r['id'] == args.id), None)
+    if not row or row['state'] != 'active':
+        print('Select an active box.', file=sys.stderr)
+        return 1
+    target = row['target']
+    print(f'{row["company"]} · {target["alias"]} · {target["user"]}@{target["host"]}:{target["port"]}')
+    print('User files in ~/.local/share/brain-dongle/console/ on this box: bridge.py, client.py and grant.json.')
+    if args.undo:
+        print('Remove these files and purge connected questions, jobs and review coverage. Keep read-only discovery.')
+    else:
+        print(WARNING)
+        print('Only sessions launched with the connector receive work or replies. Keep other tabs as they are.')
+        print(
+            f'Read questions and short updates, send work and answers, and keep selected jobs until {row["expires"]}.'
+        )
+        print('Remove untracked question text on answer. Slack requires separate setup. No shell approvals.')
+    if input('Type approve to continue > ') != 'approve':
+        return 0
+    with service.conn.transaction():
+        current = service.rows(
+            """select * from console_box where id=%s and generation=%s
+            and state='active' and expires>%s for update""",
+            (row['id'], row['generation'], service.now()),
+        )
+        if current != [row]:
+            print('Box changed during review. Check console list.', file=sys.stderr)
+            return 1
+        if not service.box.install_clients(
+            target, deadline=row['expires'].timestamp(), questions=True, updates=True, remove=args.undo
+        ):
+            print('Check the approved login and existing connector files. No new permission granted.', file=sys.stderr)
+            return 1
+        if args.undo:
+            with service.conn.transaction():
+                service.control_box(row['id'], 'cancel')
+                service.register_box(target=target, policy=DEFAULT_POLICY, personal={}, until=row['expires'])
+            print('Removed. Run console list for the new read-only box ID.')
+            return 0
+        if not service.enable_clients(
+            row['id'], actor={'terminal': 'owner'}, history=True, questions=True, updates=True
+        ):
+            return 1
+    print('Start a connected client in a Herdr project tab with one of these commands.')
+    for kind in ('Claude', 'Codex'):
+        print(f'python3 -I ~/.local/share/brain-dongle/console/bridge.py {kind} plan')
+    print('Use work in place of plan only for approved implementation. Restart a connected client after an upgrade.')
+    return 0
+
+
+def phone_destination(cfg):
+    from brain_dongle.console import phone
+
+    try:
+        token = phone.secrets.load(cfg).slack_bot_token
+        if not token:
+            return None
+        logger = logging.getLogger('brain_dongle.console.private_slack')
+        logger.disabled = True
+        web = phone.WebClient(token=token, timeout=phone.slack.TIMEOUT, retry_handlers=[], logger=logger)
+        destination = {
+            'workspace': web.auth_test()['team_id'],
+            'user': cfg.slack_allowed_users[0],
+            'channel': cfg.slack_channel,
+        }
+        if phone.private_channel(cfg, destination):
+            return destination
+    except (phone.secrets.SecretsError, *phone.slack.FAILURES):
+        return None
+
+
+def setup_phone(service, cfg, key, mode):
+    row = next((r for r in service.boxes() if r['id'] == key), None)
+    if not row or not row['policy'].get('connected'):
+        print('Connect a box first.', file=sys.stderr)
+        return 1
+    personal = {}
+    if mode != 'off':
+        if len(cfg.slack_allowed_users) != 1 or not cfg.slack_channel:
+            print('Configure one Slack owner and a private bot channel first.', file=sys.stderr)
+            return 1
+        print(f'{row["company"]} · {row["target"]["alias"]} · {mode} · until {row["expires"]}')
+        print(f'Slack channel {cfg.slack_channel} with owner {cfg.slack_allowed_users[0]} and bot only.')
+        print('Private channel events cover every private channel the bot joins. Slack may retain copies after expiry.')
+        if mode == 'review':
+            print(
+                'Share question text, choices, company and destination. The first valid choice or thread reply sends immediately.'
+            )
+        else:
+            print('Send alerts without details or controls.')
+        print('Check bot access now. Verify the poller and Socket Mode separately before relying on replies.')
+        if input('Type approve to continue > ') != 'approve':
+            return 0
+        personal = phone_destination(cfg)
+        if not personal:
+            print('Could not verify the private channel, members or scopes.', file=sys.stderr)
+            return 1
+    policy = row['policy'] | {'phone': mode, 'archive': mode == 'review', 'audience': mode == 'review'}
+    return int(
+        not service.conn.execute(
+            """update console_box set policy=%s,personal=%s,generation=generation+1
+        where id=%s and generation=%s and expires>%s""",
+            (Jsonb(policy), Jsonb(personal), key, row['generation'], service.now()),
+        ).rowcount
+    )
+
+
 def handle(args):
     try:
         cfg = config.load()
@@ -216,6 +326,10 @@ def handle(args):
                     except (subprocess.SubprocessError, OSError, ValueError):
                         print(SSH_HELP, file=sys.stderr)
                         return 1
+            elif action == 'phone':
+                return setup_phone(service, cfg, args.id, args.mode)
+            elif action == 'connect':
+                return connect_clients(service, args)
             elif action == 'jobs':
                 show_jobs(service)
             elif action in ('list', 'refresh'):
@@ -232,7 +346,10 @@ def handle(args):
                     show(w)
             elif action == 'poll':
                 service.poll()
-                if any(w['policy']['phone'] != 'off' and w['state'] == 'active' for w in service.watches()):
+                if any(
+                    w['policy']['phone'] != 'off' and w['state'] == 'active'
+                    for w in [*service.watches(), *service.boxes()]
+                ):
                     from brain_dongle.console.phone import notify
 
                     notify(service, cfg)
@@ -258,7 +375,16 @@ def handle(args):
                 from brain_dongle.console.terminal import run
 
                 run(service)
-    except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, psycopg.Error):
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        EOFError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        psycopg.Error,
+    ):
         print('Console unavailable. Check the watch settings and database migrations.', file=sys.stderr)
         return 1
     return 0
@@ -271,6 +397,12 @@ def register(subparsers: Any):
     actions.add_parser('setup', help='register an SSH box or a TOML watch').add_argument(
         'path', metavar='SSH-NAME|FILE'
     )
+    connect = actions.add_parser('connect', help='review optional client integration')
+    connect.add_argument('id', type=int, metavar='BOX')
+    connect.add_argument('--undo', action='store_true')
+    phone = actions.add_parser('phone', help='set private Slack delivery for a connected box')
+    phone.add_argument('id', type=int, metavar='BOX')
+    phone.add_argument('mode', choices=['off', 'alert', 'review'])
     actions.add_parser('jobs', help='show tracked jobs and their history')
     actions.add_parser('refresh', help='read and list current box rosters')
     actions.add_parser('poll', help='run due checks and send permitted alerts')

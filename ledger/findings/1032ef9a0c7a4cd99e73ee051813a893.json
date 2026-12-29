@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "pin-approved-operation",
+  "occurrence": "changed-prompt-fields",
+  "evidence": "Reusing a question ID after a change to choices or free reply rights could leave old controls active.",
+  "correction": "Bind the complete original prompt, operation, deadline and connection on each read. Retire controls when they change.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "1032ef9a0c7a4cd99e73ee051813a893"
+}
