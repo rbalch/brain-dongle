@@ -301,6 +301,15 @@ def write(request):
 
 
 _READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RecursionError)
+# Match the recognizable credentials filtered by training_sets. This file runs alone on the box.
+_CREDENTIAL = re.compile(
+    r'\bbearer\s+[^\s"\x27,;]{6,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'
+    r'|\b(?:gh[pousr]_|github_pat_|xox[baprs]-|sk-(?:proj-)?)[A-Za-z0-9_-]{12,}'
+    r'|\b(?:password|api[_ -]?key|access[_ -]?token|client[_ -]?secret|secret)'
+    r'\s*[:=]\s*["\x27]?[^\s"\x27,;]{8,}'
+    r'|[a-z][a-z0-9+.-]*://[^\s/:]+:[^\s/@]+@',
+    re.IGNORECASE,
+)
 _SESSION = r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}'
 _UUID = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
 _REASONS = ('herdr_missing', 'socket', 'invalid', 'login', 'expired', 'selection')
@@ -308,7 +317,7 @@ _INVALID = {'status': 'unknown', 'reason': 'invalid'}
 
 
 def _text(value, limit):
-    return isinstance(value, str) and 0 < len(value) <= limit and value.isprintable()
+    return isinstance(value, str) and 0 < len(value) <= limit and value.isprintable() and not _CREDENTIAL.search(value)
 
 
 def _rows(rows):

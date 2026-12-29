@@ -181,3 +181,20 @@ def test_install_scope_rechecked(tmp_path, monkeypatch):
     (folder / 'client.py').write_text('edited')
     with pytest.raises(ValueError):
         wire._allowed(request)
+
+
+def test_unsafe_checkout_stays_on_box(fake):
+    request, calls, _ = fake
+    repo = Path(request['plan']['checkout'])
+    repo.rename(repo.with_name('ghp_' + 'x' * 24 + '-catalog'))
+    with pytest.raises(ValueError):
+        wire.launch(request | {'action': 'lookup', 'project': 'catalog', 'folder': None})
+    assert not calls
+
+
+def test_unsafe_branch_stops_launch_before_mutation(fake):
+    request, calls, _ = fake
+    repo = Path(request['plan']['checkout'])
+    wire._git(repo, 'branch', '-m', 'ghp_' + 'x' * 24)
+    assert wire.launch(request) == {'status': 'changed'}
+    assert not calls

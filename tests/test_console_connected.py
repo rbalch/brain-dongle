@@ -339,3 +339,26 @@ def test_labels_require_explicit_connected_setup(cli_env, monkeypatch, db):
     assert cli.main(['console', 'connect', str(key), '--labels']) == 0
     service.read_box(key)
     assert service.boxes()[0]['layout']['workspaces'][0]['label'] == 'Payments'
+
+
+@pytest.mark.parametrize('kind', ['answer', 'feedback', 'choice', 'update'])
+def test_private_client_content_stays_off_console(session, kind):
+    service, peer, key, _ = session
+    private = 'Authorization: Bearer example-synthetic-token'
+    prompt = {
+        'text': 'Choose' if kind == 'choice' else private,
+        'question': str(uuid4()),
+        'kind': 'feedback' if kind == 'feedback' else 'answer',
+        'revision': 1,
+        'deadline': NOW.timestamp() + 60,
+    }
+    if kind == 'choice':
+        prompt['choices'] = [private]
+    if kind == 'update':
+        peer.client.update(update=private, updated=NOW.timestamp())
+    else:
+        peer.client.update(state='waiting', prompt=prompt)
+    service.read_box(key)
+    assert private not in str(service.boxes())
+    assert not service.questions()
+    assert private not in str(service.rows('select * from console_request'))

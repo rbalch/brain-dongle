@@ -17,6 +17,15 @@ import time
 from pathlib import Path
 from uuid import UUID, uuid4
 
+# Match the recognizable credentials filtered by training_sets. This file runs alone on the box.
+_CREDENTIAL = re.compile(
+    r'\bbearer\s+[^\s"\x27,;]{6,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'
+    r'|\b(?:gh[pousr]_|github_pat_|xox[baprs]-|sk-(?:proj-)?)[A-Za-z0-9_-]{12,}'
+    r'|\b(?:password|api[_ -]?key|access[_ -]?token|client[_ -]?secret|secret)'
+    r'\s*[:=]\s*["\x27]?[^\s"\x27,;]{8,}'
+    r'|[a-z][a-z0-9+.-]*://[^\s/:]+:[^\s/@]+@',
+    re.IGNORECASE,
+)
 NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}')
 CHANGED = {'status': 'changed'}
 
@@ -83,6 +92,8 @@ def _git(root, *args):
 
 
 def _verify(root):
+    if len(str(root)) > 1024 or not str(root).isprintable() or _CREDENTIAL.search(str(root)):
+        raise ValueError('unsafe checkout name')
     if not root.is_absolute() or root.resolve(strict=True) != root or not NAME.fullmatch(root.name):
         raise ValueError('invalid path')
     meta = (root / '.git').lstat()
@@ -268,6 +279,8 @@ def _apply(request, folder):
         return {'status': 'configure'}
     address, instance = _session()
     git = {'branch': _git(root, 'branch', '--show-current'), 'head': _git(root, 'rev-parse', '--verify', 'HEAD')}
+    if len(git['branch']) > 255 or not git['branch'].isprintable() or _CREDENTIAL.search(git['branch']):
+        return CHANGED
     if any(plan.get(k, v) != v for k, v in git.items()):
         return CHANGED
     uid = str(UUID(request['request_id']))

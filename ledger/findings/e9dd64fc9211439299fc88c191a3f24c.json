@@ -1,0 +1,10 @@
+{
+  "feature": "console-roster",
+  "rule": "console-allowed-fields",
+  "occurrence": "credential-content",
+  "evidence": "A label, Git field, prompt, option or progress update could carry recognizable credentials to the console or personal Slack.",
+  "correction": "Reject recognizable credentials in the connector, roster, checkout lookup and launch, then check again on receipt.",
+  "kind": "checkable",
+  "source": "features/console-roster/spec.md",
+  "id": "e9dd64fc9211439299fc88c191a3f24c"
+}

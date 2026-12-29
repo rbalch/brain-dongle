@@ -13,8 +13,19 @@ from uuid import UUID, uuid4
 _GUIDE = (
     'Use ask_owner for decisions. Use propose_feedback for draft PR comments only. '
     'A reply cannot authorize commands or publishing. Use report_progress for short updates and results. '
-    'Keep secrets, code and transcripts out of these tools.'
+    'Keep secrets, code and transcripts out of these tools. Only these tools reach the owner. '
+    'Limit questions and drafts to 4000 characters, updates to 500 and each of up to 12 choices to 256.'
 )
+_PLAN = (
+    ' For a planning goal, present your proposed plan and ask for a decision through ask_owner before '
+    'finishing. Stay read-only even after a reply. For a PR review use propose_feedback instead.'
+)
+
+
+def _guide(mode):
+    return _GUIDE + (_PLAN if mode == 'plan' else '')
+
+
 _TOOLS = {
     'ask_owner': 'Ask the owner a question. Supply choices or allow a free reply.',
     'propose_feedback': 'Propose feedback to the owner for review. This does not publish anything.',
@@ -23,9 +34,12 @@ _TOOLS = {
 
 
 def _schema(name):
-    props = {'question': {'type': 'string'}}
+    props = {'question': {'type': 'string', 'minLength': 1, 'maxLength': 500 if name == 'report_progress' else 4000}}
     if name == 'ask_owner':
-        props.update(choices={'type': 'array', 'items': {'type': 'string'}}, free_reply={'type': 'boolean'})
+        props.update(
+            choices={'type': 'array', 'maxItems': 12, 'items': {'type': 'string', 'minLength': 1, 'maxLength': 256}},
+            free_reply={'type': 'boolean'},
+        )
     return {'type': 'object', 'properties': props, 'required': ['question'], 'additionalProperties': False}
 
 
@@ -134,7 +148,7 @@ def _codex(wire, mode, bridge):
         sandbox='read-only' if mode == 'plan' else 'workspace-write',
         approvalPolicy='never',
         ephemeral=True,
-        developerInstructions=_GUIDE,
+        developerInstructions=_guide(mode),
         dynamicTools=[
             {'name': name, 'description': desc, 'inputSchema': _schema(name)} for name, desc in _TOOLS.items()
         ],
@@ -359,7 +373,7 @@ def run_client(kind, mode, bridge):
             '--session-id',
             session,
             '--append-system-prompt',
-            _GUIDE,
+            _guide(mode),
             '--allowedTools',
             *[f'mcp__owner__{name}' for name in _TOOLS],
         ]

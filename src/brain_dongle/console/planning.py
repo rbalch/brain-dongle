@@ -13,11 +13,11 @@ _CLIENTS = ('Claude', 'Codex')
 
 
 def _name(value):
-    return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}', value)
+    return remote._text(value, 255) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}', value)
 
 
 def _path(value):
-    if not isinstance(value, str) or len(value) > 1024 or not value.isprintable():
+    if not remote._text(value, 1024):
         return False
     path = Path(value)
     return path.anchor == '/' and '..' not in path.parts and str(path) == value and bool(_name(path.name))

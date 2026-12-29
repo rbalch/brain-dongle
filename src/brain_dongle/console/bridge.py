@@ -19,6 +19,15 @@ from contextlib import closing
 from pathlib import Path
 from uuid import UUID, uuid4
 
+# Match the recognizable credentials filtered by training_sets. This file runs alone on the box.
+_CREDENTIAL = re.compile(
+    r'\bbearer\s+[^\s"\x27,;]{6,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'
+    r'|\b(?:gh[pousr]_|github_pat_|xox[baprs]-|sk-(?:proj-)?)[A-Za-z0-9_-]{12,}'
+    r'|\b(?:password|api[_ -]?key|access[_ -]?token|client[_ -]?secret|secret)'
+    r'\s*[:=]\s*["\x27]?[^\s"\x27,;]{8,}'
+    r'|[a-z][a-z0-9+.-]*://[^\s/:]+:[^\s/@]+@',
+    re.IGNORECASE,
+)
 ACK_TIMEOUT = 7
 QUESTION_TIMEOUT = 600
 ERRORS = (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError)
@@ -40,6 +49,7 @@ def _text(value, limit=4000):
         and 0 < len(value) <= limit
         and bool(value.strip())
         and value.replace('\n', ' ').isprintable()
+        and not _CREDENTIAL.search(value)
     )
 
 
@@ -79,6 +89,10 @@ def _allowed(request, grant):
         and type(target.get('port')) is int
         and all(target.get(k) == grant[k] for k in SCOPE)
     )
+
+
+def _checkout_path(value):
+    return _text(value, 1024) and value.isprintable() and value.startswith('/')
 
 
 def _checkout_matches(target):
@@ -165,7 +179,7 @@ def exchange(request):
                     response = _contact(path, request)
                 except (FileNotFoundError, ConnectionRefusedError):
                     continue
-                if response['status'] == 'ok':
+                if response['status'] == 'ok' and _checkout_path(response['client']['worktree']):
                     rows.append(response['client'])
                 if len(rows) > 256:
                     return {'status': 'unknown'}
@@ -184,8 +198,10 @@ class Bridge:
     def __init__(self, kind, mode):
         self.grant = _grant()
         pane = os.environ.get('HERDR_PANE_ID', '')
+        root = os.getcwd()
         if (
-            kind not in ('Claude', 'Codex')
+            not _checkout_path(root)
+            or kind not in ('Claude', 'Codex')
             or mode not in ('work', 'plan')
             or os.environ.get('HERDR_SESSION', 'default') != 'default'
             or not re.fullmatch(r'w[0-9]+:p[0-9]+', pane)
@@ -195,7 +211,7 @@ class Bridge:
             'connection': str(uuid4()),
             'agent': kind,
             'mode': mode,
-            'worktree': os.getcwd(),
+            'worktree': root,
             'pane_id': pane,
             'herdr_session': 'default',
             'state': 'idle',

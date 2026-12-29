@@ -21,9 +21,17 @@ def describe(item):
 def review_menu(service, row=None):
     print('PR feedback · Coverage')
     grants = {str(item['id']): item for item in service.feedback_coverage() if matches(row, item['target'])}
+    outcomes = {}
+    if grants:
+        for review in service.review_evidence():
+            key = str(review['coverage'])
+            if key in grants:
+                outcomes.setdefault(key, []).append(review)
     for key, item in grants.items():
         print('Coverage', key)
         describe(item)
+        for review in outcomes.get(key, []):
+            print('PR', review['pr'], review['head'], review['state'])
     print('Preview checks GitHub access, project rules and existing reviewers on each selected box.')
     print('Only idle connected read-only plan sessions can draft reviews. No automatic posts.')
     print(WARNING)

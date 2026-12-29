@@ -52,3 +52,20 @@ Setup and `bdongle console list` report a recent poll only for a
 connected Socket Mode session that finished checking its boxes within
 30 seconds. A sleeping box can make this check fail. Slack event
 subscriptions still need the private reply test above.
+
+## Start a plan or publish a review
+
+Enable [Planner settings](console-roster.md) separately. With a review
+or posts grant, send one new message in the approved private channel.
+For example, `start acme-dev catalog Update prices` starts a read-only
+plan. Use lowercase `start`, the exact SSH name and the project name.
+The bot checks the original message and ignores edits, thread replies
+and messages a minute old. Use Boxes to choose between matches.
+
+Use `bdongle console phone 1 posts` only if you want to approve public
+GitHub reviews from Slack. Check the destination, account, commit and
+full review. **Yes** accepts a draft. Only the separate **Post** button
+publishes it. A text reply cannot publish. After a confirmed post, you
+can send one follow-up to the same session while the proposal and
+thread remain current. If a receipt goes missing, check the Inbox and
+GitHub before taking any further action.

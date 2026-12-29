@@ -266,6 +266,7 @@ def test_child_receives_no_console_or_other_service_keys(monkeypatch, tmp_path, 
             assert argv[argv.index('--tools') + 1] == 'Read,Grep,Glob'
             assert argv[argv.index('--permission-prompts') + 1] == 'none'
             assert '--restricted' in argv and '--strict-mcp-config' in argv
+            assert 'proposed plan' in argv[argv.index('--append-system-prompt') + 1]
         else:
             assert 'mcp_servers={}' in argv
         raise FileNotFoundError
@@ -328,3 +329,15 @@ def test_profile_inside_checkout_never_launches(tmp_path, monkeypatch, kind, env
     monkeypatch.setattr(client.subprocess, 'Popen', lambda *a, **kw: pytest.fail('unexpected client'))
     with pytest.raises(RuntimeError):
         client.run_client(kind, 'work', None)
+
+
+def test_planning_requires_an_owner_decision_and_prioritizes_pr_drafts(bridge):
+    wire = codex(TURN)
+    client._codex(wire, 'plan', bridge)
+    thread = next(msg['params'] for msg in wire.sent if msg.get('method') == 'thread/start')
+    guide = thread['developerInstructions']
+    assert 'proposed plan' in guide and 'ask_owner' in guide and 'propose_feedback' in guide
+    tools = {t['name']: t['inputSchema']['properties'] for t in thread['dynamicTools']}
+    assert tools['report_progress']['question']['maxLength'] == 500
+    assert tools['ask_owner']['question']['maxLength'] == 4000
+    assert tools['ask_owner']['choices']['items']['maxLength'] == 256

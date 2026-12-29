@@ -1,13 +1,12 @@
 """Bind an operation to one verified client and an unexpired box grant."""
 
+from .bridge import _text
 from .store import fields
 from .watches import FAILURES, full
 
 
 def valid_text(text):
-    return (
-        isinstance(text, str) and 0 < len(text) <= 4000 and bool(text.strip()) and text.replace('\n', ' ').isprintable()
-    )
+    return _text(text)
 
 
 def verified(service, target, capability=None):

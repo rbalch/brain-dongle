@@ -90,3 +90,18 @@ def test_inbox_shows_only_actionable_posts(monkeypatch):
     assert actions.options(pending, True) == ['review post']
     assert actions.options(posted, True) == ['follow up']
     assert not actions.options(posted | {'current_head': False}, True)
+
+
+def test_coverage_shows_outcomes_only_for_selected_box(monkeypatch, capsys):
+    service = Mock()
+    grant = REVIEW | {'id': 5, 'status': 'ok', 'rules': ''}
+    service.feedback_coverage.return_value = [grant, grant | {'id': 6, 'target': TARGET_AGENT | {'box': 2}}]
+    service.review_evidence.return_value = [
+        REVIEW | {'state': 'unsupported'},
+        REVIEW | {'coverage': 6, 'pr': 43, 'state': 'unknown'},
+    ]
+    monkeypatch.setattr('builtins.input', lambda prompt: '')
+    menu.review_menu(service, {'entry': 'box', 'id': 1})
+    out = capsys.readouterr().out
+    assert 'PR 42' in out and REVIEW['head'] in out and 'unsupported' in out
+    assert 'PR 43' not in out and REVIEW['text'] not in out

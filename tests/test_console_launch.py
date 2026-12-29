@@ -286,3 +286,11 @@ def test_unrelated_database_lock_does_not_block_box(setup, cli_env):
     with connect(cli_env.url) as other:
         other.execute('select pg_advisory_lock(%s)', (-key,))
         assert start(setup)['status'] == 'received'
+
+
+def test_unsafe_checkout_is_not_offered_on_receipt(setup):
+    _, _, peer = setup
+    peer.paths = [REPO, '/demo/code/ghp_' + 'x' * 24 + '-catalog']
+    uid = uuid4()
+    assert start(setup, request_id=uid) == {'status': 'unknown', 'request_id': str(uid)}
+    assert not peer.sent

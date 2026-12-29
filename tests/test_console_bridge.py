@@ -321,3 +321,25 @@ def test_feedback_carries_only_the_active_assignment(connected):
         assert prompt.result(timeout=2) == 'Yes'
         client.idle()
         assert data.get('assignment') == expected
+
+
+@pytest.mark.parametrize(
+    'text', ['-----BEGIN PRIVATE KEY-----', 'ghp_' + 'x' * 24, 'Bearer fake-test-token', 'api_key=example123']
+)
+def test_credentials_cannot_cross_the_connector(connected, text, monkeypatch):
+    client, _, _ = connected
+    monkeypatch.setattr(client, '_consume', lambda *args: pytest.fail('opened unsafe prompt'))
+    client.update(text)
+    assert 'update' not in row(updates=True)
+    assert client.ask(text, kind='feedback') is None
+    assert client.ask('Choose', choices=[text]) is None
+
+
+def test_unsafe_checkout_stays_on_box(connected, monkeypatch):
+    client, _, _ = connected
+    path = '/demo/ghp_' + 'x' * 24
+    monkeypatch.setattr(bridge.os, 'getcwd', lambda: path)
+    client.info['worktree'] = path
+    assert bridge.exchange(req()) == {'status': 'ok', 'clients': []}
+    with pytest.raises(ValueError):
+        bridge.Bridge('Claude', 'plan')

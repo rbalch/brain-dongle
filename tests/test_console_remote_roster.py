@@ -220,3 +220,33 @@ def test_skip_empty_agent_slot(snapshot):
 def test_boolean_is_not_a_protocol_version(snapshot):
     snapshot['protocol'] = True
     assert remote.handle(REQUEST) == {'status': 'unknown', 'reason': 'invalid'}
+
+
+def test_roster_filters_credentials_even_with_full_permissions(snapshot):
+    secret = 'Bearer synthetic-example'
+    data = remote.handle(REQUEST)
+    data['workspaces'][0]['label'] = secret
+    data['tabs'][0]['label'] = secret
+    data['tabs'][1]['label'] = 'Plan'
+    data['panes'][0]['progress'] = {
+        'status': 'ok',
+        'total': 2,
+        'integrated': 1,
+        'reviews': 1,
+        'decisions': 0,
+        'update': secret,
+    }
+    data['agents'][0]['worktree'] = '/demo/' + secret
+    clean = remote.clean_roster(data, labels=True, updates=True, progress=True)
+    assert clean['tabs'][1]['label'] == 'Plan'
+    assert clean['panes'][0]['progress']['integrated'] == 1
+    assert secret not in json.dumps(clean)
+
+
+def test_standalone_credential_filters_stay_in_sync():
+    from brain_dongle import training_sets
+    from brain_dongle.console import bridge, launch_remote
+
+    for helper in (bridge, remote, launch_remote):
+        assert helper._CREDENTIAL.pattern == training_sets._CREDENTIAL.pattern
+        assert helper._CREDENTIAL.flags == training_sets._CREDENTIAL.flags

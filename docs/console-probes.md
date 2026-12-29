@@ -78,3 +78,18 @@ The account switch experiment above measures what the API reports.
 The connector always warns that the signed-in account may differ from
 the box owner. Neither a missing billing ID nor a deliberate change
 blocks work on the same approved login and session.
+
+## Check a fresh project
+
+Run this separately with Herdr 0.8.2 and Git on the path.
+
+```sh
+nix develop -c unshare --user --map-root-user --net sh -ec '
+  ip link set dev lo up
+  uv run python -B scripts/console_launch_probe.py
+'
+```
+
+Expect one Work, Planner, Seshat and Watch tab and a receipt from the
+fake planner. The test uses a temporary checkout and Herdr server. It
+does not prove that an SSH login can reach your own session.
